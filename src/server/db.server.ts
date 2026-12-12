@@ -80,7 +80,17 @@ async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
   }
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const { data, error } = await (supabaseAdmin as any).rpc('pp_exec_sql', { query: inline(query, values) });
-  if (error) throw Object.assign(new Error(error.message), { code: error.code, detail: error.details, hint: error.hint });
+  if (error) {
+    const rawMsg = String(error.message || 'Database query failed');
+    const isHtmlOrUpstream = /<!doctype|<html/i.test(rawMsg) || error.code === 'upstream_unavailable' || rawMsg.startsWith('Upstream service temporarily unavailable');
+    if (isHtmlOrUpstream) {
+      throw Object.assign(
+        new Error(rawMsg.startsWith('Upstream service') ? rawMsg : 'Database service is temporarily unavailable. Please retry.'),
+        { status: 503, code: 'database_unavailable' },
+      );
+    }
+    throw Object.assign(new Error(rawMsg), { code: error.code, detail: error.details, hint: error.hint });
+  }
   return (Array.isArray(data) ? data : []) as T[];
 }
 

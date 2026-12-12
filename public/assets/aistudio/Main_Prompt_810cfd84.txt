@@ -1,0 +1,1445 @@
+PLAYPAUSE OS — MASTER SYSTEM-WIDE UPGRADE & IMPLEMENTATION PROMPT
+
+COMPLETE APPLICATION REDESIGN, FEATURE ENHANCEMENT, PERFORMANCE OPTIMIZATION & MULTI-DEVICE SYNCHRONIZATION
+
+PROJECT CONTEXT
+
+You are working on an existing, fully developed application called PLAYPAUSE OS.
+
+PLAYPAUSE is an integrated Kids Area and Café Management Operating System.
+
+The application combines:
+
+* Kids Area ticketing and booking management.
+* Café POS and invoice management.
+* Inventory and stock management.
+* Recipes and ingredient consumption.
+* Financial management and cash tracking.
+* Memberships and customer management.
+* Employee management and permissions.
+* Reports, analytics, and AI-powered insights.
+* Real-time communication between employees.
+* Multi-device synchronization.
+
+This is an existing project with established functionality, database structures, assets, workflows, and business logic.
+
+Your task is to perform a comprehensive system-wide upgrade based on the detailed requirements below.
+
+THIS IS AN ENHANCEMENT OF THE EXISTING APPLICATION, NOT A REBUILD FROM SCRATCH.
+
+Preserve all existing working features unless a specific feature is explicitly requested to be removed or replaced.
+
+⸻
+
+PART 1 — SOURCE FILES, REFERENCES & PROJECT ASSETS
+
+I will upload a ZIP folder containing the project’s source files, assets, and other relevant resources.
+
+I will also upload additional reference images and design specifications for individual features.
+
+Mandatory Reference Rules
+
+1. Thoroughly inspect the uploaded ZIP archive and understand its contents before making changes.
+2. Inspect the existing project architecture, source code, components, database structure, integrations, and assets.
+3. Identify which uploaded reference belongs to each requested feature.
+4. Use the supplied references as the authoritative visual and functional specifications for their respective features.
+5. Use original supplied images, illustrations, icons, logos, and design assets wherever applicable.
+6. Do not replace supplied assets with generic alternatives.
+7. Do not redesign a reference unless explicitly requested.
+8. Do not use reference screenshots as flattened backgrounds for interfaces that require functional controls.
+9. Reconstruct referenced interfaces using real, functional application components while preserving their visual appearance.
+10. Never invent missing business data, prices, records, or operational rules.
+
+When a feature has a dedicated reference image, follow that reference rather than introducing an alternative design.
+
+⸻
+
+PART 2 — GLOBAL PROJECT PRESERVATION & DEVELOPMENT RULES
+
+Before implementing anything, conduct a complete review of the existing application.
+
+Preserve Existing Functionality
+
+* Preserve all existing features.
+* Preserve all existing working workflows.
+* Preserve existing authentication and authorization logic.
+* Preserve existing database records and relationships.
+* Preserve existing integrations.
+* Preserve existing operational calculations.
+* Preserve existing navigation unless a change is explicitly requested.
+* Preserve existing project configurations and deployment settings.
+
+Do not delete, replace, or simplify existing functionality just because a different implementation appears easier.
+
+Only remove the specific features explicitly identified for removal in this specification.
+
+Development Quality
+
+Implement changes using clean, maintainable, reusable, production-quality code.
+
+Avoid:
+
+* Duplicate components.
+* Hardcoded business data.
+* Mock functionality.
+* Simulated synchronization.
+* Fake financial records.
+* Temporary UI-only implementations.
+* Unnecessary database duplication.
+* Breaking changes to existing workflows.
+
+All new functionality must be connected to the actual application backend and database.
+
+⸻
+
+PART 3 — LOGIN PAGE & GLOBAL THEME IMPLEMENTATION
+
+A separate dedicated Login Page and Theme Design Prompt will be provided alongside its corresponding reference images.
+
+Treat that separate prompt and its uploaded images as the official and final specification for:
+
+* Login page composition.
+* Original PLAYPAUSE branding.
+* Robot mascot.
+* Background.
+* Login card.
+* Input fields.
+* Buttons.
+* Light Mode.
+* Dark Mode.
+* Day/Night theme toggle.
+
+Implement that separate specification exactly.
+
+Do not reinterpret or redesign the approved login images.
+
+Global Theme Requirements
+
+Apply the approved design system throughout the entire application.
+
+The application must support:
+
+* Light Theme.
+* Dark Theme.
+
+The default theme must be LIGHT MODE.
+
+The default application language must be ARABIC.
+
+Users must be able to switch to English and Dark Mode at any time.
+
+Persist theme and language preferences across sessions and devices according to the existing user-preference architecture.
+
+Theme switching must happen instantly without reloading the application.
+
+All pages, modals, forms, tables, buttons, cards, charts, and interactive elements must support both themes.
+
+⸻
+
+PART 4 — PERMANENT SERVER CONNECTION & REAL-TIME MULTI-DEVICE SYNCHRONIZATION
+
+THIS IS ONE OF THE HIGHEST-PRIORITY REQUIREMENTS.
+
+PLAYPAUSE OS must maintain a reliable, persistent connection to its backend server.
+
+The application must synchronize operational information across all authorized devices.
+
+Core Requirements
+
+1. Maintain a reliable server connection whenever network connectivity is available.
+2. Implement real-time synchronization across all connected devices.
+3. Ensure that data entered on one device becomes visible on other authorized devices without requiring manual refresh.
+4. Synchronize Kids Area bookings and tickets.
+5. Synchronize Café orders and invoices.
+6. Synchronize financial transactions.
+7. Synchronize inventory movements and stock levels.
+8. Synchronize employee shifts and attendance.
+9. Synchronize customer and membership information.
+10. Synchronize notifications and messages.
+11. Synchronize relevant dashboard statistics and reports.
+12. Preserve data after application restarts, device restarts, and user logout.
+13. Ensure that closing or reopening the application never causes existing operational records to disappear.
+
+Connection Architecture
+
+Inspect the existing backend and implement the most appropriate production-ready synchronization architecture.
+
+Use WebSockets, real-time subscriptions, or another appropriate persistent communication mechanism supported by the existing infrastructure.
+
+Implement:
+
+* Connection monitoring.
+* Automatic reconnection.
+* Retry mechanisms.
+* Connection status indicators.
+* Reliable event delivery.
+* Duplicate-event protection.
+* Conflict handling.
+* Transaction integrity.
+* Offline-safe local queuing where appropriate.
+* Automatic synchronization after connectivity is restored.
+
+Do not rely on frontend-only synchronization or local browser storage as the primary database.
+
+The server must remain the authoritative source of operational data.
+
+Data Integrity
+
+Prevent:
+
+* Duplicate bookings.
+* Duplicate invoices.
+* Duplicate financial transactions.
+* Conflicting stock movements.
+* Lost updates.
+* Incorrect financial balances.
+
+Use appropriate database transactions and unique identifiers.
+
+Offline Behavior
+
+When a device temporarily loses connectivity:
+
+* Display its connection status.
+* Preserve permitted local operations safely.
+* Queue supported changes.
+* Synchronize pending operations when connectivity returns.
+* Prevent duplicate submissions.
+
+Do not claim synchronization succeeded until the server confirms it.
+
+⸻
+
+PART 5 — DASHBOARD REDESIGN & CONSOLIDATED BUSINESS OVERVIEW
+
+The Dashboard must become the main operational control center.
+
+Its purpose is to provide the most important live business information without requiring the user to navigate through multiple tabs.
+
+A. Dashboard Shortcut Icons
+
+Replace the existing dashboard shortcut icons with the new icons supplied in the uploaded reference assets.
+
+Use the exact corresponding illustrations.
+
+IMPORTANT:
+
+Do NOT place these icons inside individual cards or boxed containers.
+
+Display the icons directly against the dashboard background.
+
+Each shortcut should consist of:
+
+* The original illustrated icon.
+* A clear label.
+* A clickable interaction area.
+* A subtle hover animation.
+
+Keep the appearance clean and organized.
+
+Ensure that every shortcut navigates to its correct existing system destination.
+
+B. Integrate Reports into the Dashboard
+
+Bring the important information and widgets from the existing Reports page directly into the Dashboard.
+
+Do not simply add a link to the Reports page.
+
+Display the relevant report data as dashboard sections and live widgets.
+
+Preserve the full Reports functionality and its dedicated page if it already exists.
+
+The dashboard should provide an at-a-glance summary of the business.
+
+C. Current Kids Area Session Overview
+
+Display live operational statistics including:
+
+* Total children currently inside.
+* Active tickets.
+* Children approaching their session expiration.
+* Expired tickets.
+* Expected revenue from active sessions.
+* Collected revenue.
+* Outstanding amounts where applicable.
+
+D. Today’s Financial Overview
+
+Display today’s total financial movement across the entire business.
+
+Clearly separate:
+
+* Kids Area revenue.
+* Café revenue.
+* Total combined revenue.
+* Cash payments.
+* InstaPay payments.
+* Other configured payment methods.
+
+Use actual recorded transactions.
+
+Do not confuse revenue with outstanding or expected amounts.
+
+E. Employee Online Status
+
+Display:
+
+* Currently online employees.
+* Employee names.
+* Assigned roles.
+* Relevant operational status.
+
+This information must update in real time.
+
+F. Alerts and Insights
+
+Include:
+
+* Low-stock alerts.
+* Operational warnings.
+* Financial summaries.
+* Important notifications.
+* AI-powered business insights.
+
+Provide quick navigation to the relevant records when the user selects a widget.
+
+The Dashboard should minimize unnecessary clicks and provide immediate access to the most important operational information.
+
+⸻
+
+PART 6 — KIDS AREA ENHANCEMENTS
+
+The Kids Area is one of the application’s most important operational modules.
+
+Its interface must prioritize speed, readability, session visibility, ticket accuracy, and financial clarity.
+
+A. Booking Input Layout
+
+The existing Kids Area main view has been modified to display the Current Session list.
+
+However, the booking input section has become excessively wide.
+
+Restore a balanced two-column layout.
+
+Left Column — Booking Input
+
+The ticket booking form should occupy approximately 50% of the available horizontal space.
+
+Keep the existing booking fields and functionality.
+
+Right Column — Current Session Insights
+
+Use the remaining horizontal space for a dedicated Current Session Insights panel.
+
+Display:
+
+* Number of children currently inside.
+* Current session revenue.
+* Expected outstanding revenue.
+* Number of children approaching expiration.
+* Number of expired sessions.
+* Other useful live operational statistics.
+
+Ticket Preview
+
+Include a live ticket preview in the booking area.
+
+The preview should display the ticket’s actual information and update as booking details are entered.
+
+When no new booking is being prepared, optionally display the most recently created ticket.
+
+Ensure the preview uses the existing official ticket format.
+
+Main Session Table
+
+Position the main Current Session table below the booking and insights sections.
+
+Keep the existing search bar above the table.
+
+⸻
+
+B. Current Session Sorting
+
+Change the current sorting behavior.
+
+The newest booking must always appear at the TOP of the list.
+
+Older bookings must appear below newer bookings.
+
+Use booking creation time or the existing reliable booking timestamp.
+
+Do not sort primarily by remaining session duration.
+
+Ensure the sorting updates correctly when new tickets are created.
+
+⸻
+
+C. Session Table Alignment & Readability
+
+Improve the visual alignment of every row.
+
+Center the content inside its respective table cells rather than aligning all text to the right.
+
+Apply this to:
+
+* Child name.
+* Parent name.
+* Phone number.
+* Check-in time.
+* Expected checkout time.
+* Remaining time.
+* Ticket information.
+* Financial information.
+
+Make check-in and checkout times significantly easier to distinguish.
+
+Use stronger typography, clear labels, and appropriate spacing.
+
+⸻
+
+D. Session Status Colors
+
+Improve the visibility of the session status indicators.
+
+Use clear, recognizable colors:
+
+GREEN:
+Normal active session with sufficient remaining time.
+
+ORANGE / YELLOW:
+Session approaching expiration, particularly when less than 30 minutes remain.
+
+RED:
+Session expired or overtime.
+
+The yellow/orange status must be bright and clearly visible.
+
+Avoid dark, muddy yellow colors.
+
+Visual Status Effects
+
+Add a subtle glow effect to the status indicators.
+
+Apply corresponding visual emphasis to:
+
+* Status badges.
+* Remaining-time indicators.
+* Session progress bars.
+
+The session progress bar must dynamically change its color according to the remaining time and current status.
+
+The visualization should make it immediately obvious which child is:
+
+* Within the normal session.
+* Approaching expiration.
+* Already overtime.
+
+Avoid excessive flashing or distracting effects.
+
+⸻
+
+E. Ticket Details Popup
+
+Improve the appearance and usability of the ticket details popup.
+
+When a session row or ticket is clicked, display a polished, well-organized ticket details interface.
+
+Preserve existing WhatsApp and session-extension functionality.
+
+Add Notes Field
+
+Introduce an additional Notes field.
+
+Allow authorized users to enter and save notes related to the ticket or child session.
+
+Display saved notes when reopening the ticket.
+
+Session Extension Units
+
+Correct the session extension duration options.
+
+The current system incorrectly displays extensions in minutes.
+
+Use the application’s standard half-hour/hour units:
+
+* ½ Hour.
+* 1 Hour.
+* 1½ Hours.
+* 2 Hours.
+* And so on.
+
+Do not display 30 minutes, 60 minutes, or 90 minutes as the primary extension labels.
+
+Ensure all related duration calculations, pricing, and checkout times remain accurate.
+
+⸻
+
+F. Kids Area Visual Enhancement
+
+Improve the entire Current Session table and ticket popup using premium visual treatments.
+
+Introduce:
+
+* Subtle 3D depth.
+* Refined shadows.
+* Carefully controlled elevation.
+* Rounded surfaces.
+* Clear visual hierarchy.
+* Smooth transitions.
+* Improved row separation.
+* Responsive layouts.
+
+Rows should be visually distinct and easy to scan.
+
+Emphasize the most important information:
+
+1. Child identity.
+2. Remaining session time.
+3. Expected checkout time.
+4. Overtime status.
+5. Amount payable.
+
+The operator must be able to identify the most urgent sessions immediately.
+
+Do not sacrifice readability for decorative effects.
+
+⸻
+
+PART 7 — CAFÉ POS & TABLE MANAGEMENT
+
+The Café module must be redesigned to reduce unnecessary navigation and clicks.
+
+Its primary purpose is to make taking orders, editing invoices, and settling payments fast and straightforward.
+
+A. Table Settings Management
+
+Currently, the admin/owner interface permanently displays the settings for all 16 café tables.
+
+This consumes too much screen space.
+
+Change this behavior.
+
+Normal Café View
+
+Display only the 16 café tables.
+
+Do not permanently display the table configuration and editing fields.
+
+Table Settings Button
+
+Add a dedicated Table Settings button.
+
+When clicked:
+
+* Open a modal or popup window.
+* Display all 16 tables.
+* Allow authorized users to edit table names.
+* Allow saving and updating table names.
+* Close the popup when finished.
+
+When the popup is closed, return to the clean table-selection interface.
+
+Persist the saved table names.
+
+Do not require users to scroll through table settings during normal operations.
+
+⸻
+
+B. Remove Kitchen & Order Workflow Completely
+
+Remove the Kitchen / Orders workflow from the Café operational interface.
+
+Specifically remove:
+
+* The separate Kitchen tab or page.
+* The kitchen order queue.
+* The send-to-kitchen option.
+* The preparation-status workflow.
+* The Ready / Preparing / Delivered stages.
+* The additional navigation steps associated with kitchen processing.
+
+This workflow is intentionally being removed to simplify operations.
+
+Do not leave unused navigation items or inactive kitchen controls.
+
+If existing historical order records are stored in the database, preserve them unless a separate migration is explicitly required.
+
+⸻
+
+C. Direct POS Invoice Workflow
+
+Implement a direct table-based POS workflow.
+
+The intended workflow is:
+
+1. Open a café table.
+2. Display its invoice.
+3. Select an item from the menu.
+4. Automatically add the selected item to the table’s invoice.
+5. Continue adding products.
+6. Edit the invoice.
+7. Change quantities.
+8. Remove items.
+9. Add notes or customizations.
+10. Hold the invoice for later.
+11. Reopen the held invoice.
+12. Add more items.
+13. Settle the invoice directly.
+
+No kitchen workflow or additional processing stages should be required.
+
+The invoice must update immediately as products are added or removed.
+
+Important
+
+Maintain the ability to hold an open invoice without settling it.
+
+When reopening the same table, restore its existing invoice and allow additional items to be added.
+
+Do not accidentally create duplicate invoices for the same open table session.
+
+⸻
+
+D. Menu Item Interaction
+
+Improve the visual appearance of menu items.
+
+Use the supplied product/category images where available.
+
+Each menu item should have:
+
+* Product image.
+* Product name.
+* Price in EGP.
+* Clear visual hierarchy.
+* Attractive 3D depth.
+* Soft shadows.
+* Rounded corners.
+* Smooth hover interactions.
+
+Add to Cart
+
+Clicking a menu item should automatically add it to the active table invoice.
+
+Also provide a clearly visible Add to Cart action where appropriate.
+
+Support:
+
+* Quantity adjustment.
+* Plus/minus controls.
+* Item removal.
+* Item customization.
+* Notes.
+* Real-time invoice updates.
+
+The menu must work consistently in both Light and Dark themes.
+
+⸻
+
+PART 8 — MENU IMPORT & AUTOMATIC DATA EXTRACTION
+
+The existing PDF and Excel menu-import functionality is not working reliably.
+
+Fix and substantially improve it.
+
+Supported Formats
+
+Allow the user to upload:
+
+* PDF menu files.
+* Excel files, including XLSX.
+
+Automatic Extraction
+
+The application must automatically extract:
+
+1. Menu item names.
+2. Categories.
+3. Prices.
+4. Currency.
+5. Relevant product information where available.
+
+Prices must support Egyptian Pounds (EGP).
+
+Bulk Import
+
+The current workflow sometimes fails to extract all items or requires manually approving each individual item.
+
+This is unacceptable for large menus.
+
+The menu may contain approximately 149 items or more.
+
+Implement reliable bulk extraction and import.
+
+Required Workflow
+
+1. Upload the PDF or Excel file.
+2. Automatically analyze the document.
+3. Extract all identifiable categories and items.
+4. Extract their corresponding prices.
+5. Organize the extracted products into categories.
+6. Display a bulk import preview.
+7. Highlight uncertain or ambiguous entries.
+8. Allow bulk confirmation.
+9. Import all valid records together.
+10. Allow the user to edit individual items afterward.
+
+Do not require manual confirmation of every item.
+
+Data Accuracy
+
+Preserve the relationship between each item and its original price and category.
+
+Never silently assign incorrect prices.
+
+Use appropriate document parsing, OCR, or AI extraction techniques when necessary.
+
+Implement duplicate detection and clear error reporting.
+
+Do not lose previously existing menu items during an import.
+
+⸻
+
+PART 9 — RECIPE MANAGEMENT & INVENTORY INTEGRATION
+
+THIS IS A CORE BUSINESS REQUIREMENT.
+
+The Café menu and Inventory modules must become tightly integrated.
+
+The purpose is to monitor actual ingredient consumption, stock levels, and waste.
+
+A. Recipe Management
+
+Each sellable café menu item must support a customizable recipe.
+
+For every menu item, allow authorized users to define:
+
+* Ingredients.
+* Ingredient quantities.
+* Units of measurement.
+* Consumption quantities.
+* Optional recipe notes.
+* Relevant preparation specifications.
+
+The recipe editor should be accessible through the menu item management interface.
+
+B. Inventory Connection
+
+Connect every recipe ingredient to its corresponding inventory item.
+
+When an order is added to an invoice and reaches the appropriate committed transaction state, the system must account for its ingredient consumption.
+
+Use a consistent inventory transaction policy.
+
+For example:
+
+* An item added to an open invoice should be handled according to the configured reservation/consumption policy.
+* A removed item should reverse the relevant reserved quantity where appropriate.
+* A settled invoice should finalize the corresponding consumption.
+* A canceled invoice should reverse applicable inventory movements.
+
+Prevent duplicate stock deductions.
+
+Example
+
+If one café product requires:
+
+* 100 ml milk.
+* 20 g chocolate.
+* 1 cup.
+
+And the customer orders two units, calculate the corresponding ingredient quantities automatically.
+
+Deduct or reserve those quantities according to the configured inventory transaction policy.
+
+C. Inventory Tracking
+
+Track:
+
+* Opening stock.
+* Purchased quantities.
+* Consumed quantities.
+* Current stock.
+* Adjustments.
+* Wastage.
+* Damaged goods.
+* Stock transfers.
+* Remaining stock.
+
+All movements must be traceable.
+
+D. Waste Management
+
+The system must support recording and monitoring inventory waste.
+
+Provide reports that help management identify:
+
+* Most frequently wasted ingredients.
+* Waste quantities.
+* Waste cost.
+* Differences between expected and actual stock.
+* Unusual consumption patterns.
+
+The goal is to control stock and reduce operational waste.
+
+⸻
+
+PART 10 — INVENTORY LOW-STOCK ALERTS
+
+Implement automatic low-stock notifications.
+
+Allow authorized users to configure a minimum stock threshold for each inventory item.
+
+When an item’s stock reaches or falls below its configured threshold:
+
+1. Generate an alert.
+2. Display the alert on the main Dashboard.
+3. Identify the affected inventory item.
+4. Display the current quantity.
+5. Display its minimum threshold.
+6. Provide a shortcut to the relevant inventory record.
+
+Alerts must update automatically when inventory changes.
+
+Avoid duplicate notification spam.
+
+Support notification status and acknowledgment where appropriate.
+
+⸻
+
+PART 11 — FLOATING COMMUNICATION BUTTON & MESSENGER
+
+Replace the existing floating chat/communication button icon with the new Communication icon supplied in the uploaded reference assets.
+
+Use the original icon.
+
+Do not use a generic chat icon.
+
+A. Floating Button
+
+* Keep the button floating above the application interface.
+* Ensure it does not obstruct important controls.
+* Apply the approved 3D visual treatment.
+* Add a subtle hover animation.
+* Show an unread-message indicator when necessary.
+
+B. Messenger Interface
+
+Redesign the internal messaging interface using the separately uploaded 3D Messenger reference image.
+
+The reference defines the intended layout.
+
+Create a familiar, modern messaging interface.
+
+Layout
+
+LEFT PANEL:
+
+* Conversation list.
+* Employee names.
+* Profile images or avatars.
+* Latest message preview.
+* Last message time.
+* Unread message count.
+* Online/offline indicators.
+* Search conversations.
+
+RIGHT PANEL:
+
+* Selected conversation.
+* Message history.
+* Sender information.
+* Message timestamps.
+* Message input field.
+* Send button.
+* Relevant messaging actions.
+
+C. Real-Time Messaging
+
+Fix the current missing notification problem.
+
+When an employee sends a message:
+
+* The recipient must receive it in real time.
+* The conversation list must update.
+* The unread count must update.
+* The message must appear without manual refresh.
+* An appropriate notification must be generated.
+
+When the recipient is online, show the message immediately.
+
+When offline, preserve the message and display it when the recipient reconnects.
+
+Support:
+
+* Message persistence.
+* Read/unread status.
+* Unread counters.
+* Message timestamps.
+* Conversation history.
+* Notification synchronization.
+* Reliable delivery.
+
+Use the existing authentication and employee permissions.
+
+Do not expose private conversations to unauthorized employees.
+
+⸻
+
+PART 12 — MEMBERSHIP MANAGEMENT & LIVE CARD DESIGNER
+
+Redesign the Membership feature using the uploaded official PLAYPAUSE membership card reference.
+
+The uploaded card defines the visual appearance and layout of the membership card.
+
+Do not replace it with a generic membership template.
+
+A. Membership Card Fields
+
+Support the following information:
+
+* Child’s full name.
+* Child’s age.
+* Parent/guardian name.
+* Parent phone number.
+* Unique membership reference code.
+* Child photo (optional).
+
+The child photo must be optional.
+
+Users must be able to create a membership without uploading a photo.
+
+Unique Reference Code
+
+Generate a unique membership code for every child.
+
+Allow searching and retrieving a membership using this code.
+
+Prevent duplicate membership codes.
+
+B. Live Membership Card Preview
+
+Implement the membership card as a reusable dynamic template.
+
+As the user enters or edits membership information, the card preview must update instantly.
+
+The preview must reflect:
+
+* Child’s name.
+* Age.
+* Parent information.
+* Phone number.
+* Membership code.
+* Optional photo.
+
+The preview must preserve the original uploaded card design.
+
+C. Customizable Membership System
+
+Implement a flexible membership management architecture.
+
+Allow authorized administrators to configure membership types and their available benefits.
+
+Support future expansion, including:
+
+* Different membership plans.
+* Different validity periods.
+* Visit-based memberships.
+* Hour-based memberships.
+* Discount benefits.
+* Special offers.
+* Membership activation and expiration.
+* Renewal.
+* Suspension.
+* Cancellation.
+* Customer and child account relationships.
+
+Do not hardcode the membership system to a single plan.
+
+Make the architecture extensible for future membership types.
+
+Preserve existing membership data.
+
+⸻
+
+PART 13 — GLOBAL SETTINGS & FINANCIAL CONFIGURATION
+
+The application must default to:
+
+* Language: Arabic.
+* Theme: Light Mode.
+
+Users must be able to switch to:
+
+* English.
+* Dark Mode.
+
+A. Café Service Charge
+
+Add a configurable setting for a 12% Café service charge.
+
+Provide an ON/OFF toggle.
+
+When enabled:
+
+* Apply the configured service charge to eligible Café invoices.
+* Display it clearly on the invoice.
+* Include it correctly in the final total.
+
+When disabled:
+
+* Do not apply the service charge.
+
+The setting must be manageable by authorized administrators.
+
+B. VAT Configuration
+
+Add a configurable 14% VAT setting.
+
+Provide an ON/OFF toggle.
+
+The VAT configuration must support both:
+
+* Café.
+* Kids Area.
+
+Allow administrators to enable or disable VAT independently for each business section.
+
+Display the applicable VAT clearly on invoices and receipts.
+
+C. Financial Accuracy
+
+Ensure:
+
+* Correct calculations.
+* No duplicate charges.
+* Clear tax breakdowns.
+* Correct rounding.
+* Accurate invoice totals.
+* Consistent reports.
+
+Do not silently change historical financial transactions when a configuration setting is modified.
+
+Apply configuration changes according to a clear transaction-effective policy.
+
+Keep all calculations centralized and consistent across the application.
+
+⸻
+
+PART 14 — AI-POWERED BUSINESS INTELLIGENCE
+
+Improve the AI-powered insights and business analytics capabilities of PLAYPAUSE OS.
+
+The objective is to help management understand business performance using actual operational data.
+
+AI Insights
+
+Use available business records to generate useful insights about:
+
+* Revenue trends.
+* Kids Area occupancy.
+* Average session duration.
+* Café sales performance.
+* Popular menu items.
+* Inventory consumption.
+* Waste patterns.
+* Low-stock risks.
+* Employee operational activity.
+* Financial performance.
+* Customer and membership trends.
+
+AI Recommendations
+
+Provide actionable recommendations when supported by actual data.
+
+Examples:
+
+* Identify products with unusually high waste.
+* Identify ingredients approaching stock depletion.
+* Identify high-performing menu items.
+* Identify unusual revenue changes.
+* Identify operational bottlenecks.
+* Suggest opportunities to improve stock purchasing.
+
+Data Access & Integrity
+
+AI insights must be based on authorized application data.
+
+Respect employee permissions.
+
+Do not expose sensitive information to unauthorized users.
+
+Clearly distinguish:
+
+* Verified financial records.
+* Calculated metrics.
+* AI-generated estimates.
+* AI recommendations.
+
+Never invent missing business data or present estimates as confirmed financial results.
+
+⸻
+
+PART 15 — COMPLETE VISUAL REDESIGN & PREMIUM 3D EXPERIENCE
+
+Apply the official PLAYPAUSE visual identity consistently throughout the entire application.
+
+I will upload the approved references for:
+
+* Login page.
+* Light Theme.
+* Dark Theme.
+* Dashboard icons.
+* Buttons.
+* Messenger.
+* Membership card.
+* Other relevant components.
+
+Use these references as the authoritative design specifications.
+
+A. Visual Quality
+
+Improve the overall visual presentation using:
+
+* Premium 3D component treatments.
+* Refined Claymorphism.
+* Subtle Glassmorphism.
+* Realistic soft shadows.
+* Layered surfaces.
+* Controlled depth.
+* Elegant gradients.
+* Consistent rounded corners.
+* High-quality typography.
+* Professional icon placement.
+
+The interface must feel modern, premium, polished, and visually distinctive.
+
+B. 3D Components
+
+Improve:
+
+* Dashboard shortcut interactions.
+* Cards.
+* Tables.
+* Buttons.
+* Menu products.
+* Ticket rows.
+* Popups.
+* Modals.
+* Navigation elements.
+* Status indicators.
+
+Use realistic depth and subtle shadows.
+
+Avoid excessive effects that reduce readability or slow down the application.
+
+C. Animation & Transitions
+
+Introduce polished animations throughout the application.
+
+Include:
+
+* Smooth page transitions.
+* Navigation animations.
+* Hover effects.
+* Button interaction feedback.
+* Card elevation on hover.
+* Modal opening and closing transitions.
+* Dropdown animations.
+* Scroll-based reveal effects where appropriate.
+* Smooth tab switching.
+* Subtle loading animations.
+
+Animations must feel premium and responsive.
+
+Avoid excessive movement, distracting effects, or unnecessary animation loops.
+
+Respect reduced-motion accessibility preferences.
+
+D. Performance
+
+Visual enhancements must not negatively affect operational performance.
+
+Use optimized animations, efficient rendering, and reusable components.
+
+Prioritize smooth operation on cashier devices and management computers.
+
+⸻
+
+PART 16 — BUG FIXING, TESTING & AUTOMATIC QUALITY ASSURANCE
+
+After completing the requested implementation, perform a comprehensive quality review.
+
+Do not stop after making the UI look correct.
+
+A. Automatic Error Detection
+
+Review and fix:
+
+* Runtime errors.
+* Type errors.
+* Build errors.
+* Broken imports.
+* Missing assets.
+* Invalid database queries.
+* Backend integration failures.
+* Authentication problems.
+* Permission errors.
+* Synchronization failures.
+* Broken navigation.
+* Calculation errors.
+* UI responsiveness issues.
+
+B. Functional Testing
+
+Test all critical workflows.
+
+KIDS AREA:
+
+* Create a booking.
+* Generate a ticket.
+* Display the ticket preview.
+* Open ticket details.
+* Extend a session.
+* Add notes.
+* Update remaining time.
+* Process checkout.
+* Calculate payments.
+* Verify session sorting and status colors.
+
+CAFÉ:
+
+* Open a table.
+* Add products.
+* Modify quantities.
+* Remove products.
+* Hold an invoice.
+* Reopen an invoice.
+* Settle an invoice.
+* Verify service charge and VAT calculations.
+
+INVENTORY:
+
+* Import menu data.
+* Configure recipes.
+* Record stock purchases.
+* Process ingredient consumption.
+* Record waste.
+* Trigger low-stock alerts.
+
+COMMUNICATION:
+
+* Send messages.
+* Receive messages.
+* Verify real-time notifications.
+* Verify unread counters.
+
+MEMBERSHIPS:
+
+* Create a membership.
+* Generate a unique code.
+* Upload an optional child photo.
+* Verify live card preview.
+* Search by membership code.
+
+MULTI-DEVICE:
+
+* Create a booking on one device.
+* Verify it appears on another device.
+* Create a Café transaction.
+* Verify synchronized invoice and financial data.
+* Change inventory.
+* Verify updated stock across connected devices.
+
+C. Regression Testing
+
+Verify that existing functionality continues to work.
+
+Do not introduce regressions in previously working features.
+
+Fix discovered bugs before considering the task complete.
+
+⸻
+
+PART 17 — GITHUB INTEGRATION & PROJECT SYNCHRONIZATION
+
+The project is connected to GitHub.
+
+I work with two development environments:
+
+* Lovable.
+* Google AI Studio.
+
+GitHub is the shared source-control repository between these environments.
+
+Required Workflow
+
+After completing and validating the implementation:
+
+1. Inspect the existing GitHub connection.
+2. Ensure all intended changes are saved in the actual project files.
+3. Review the changes.
+4. Run the available build and validation checks.
+5. Commit the completed changes using a clear, descriptive commit message.
+6. Push the changes to the existing connected GitHub repository and the intended branch.
+7. Verify that the push succeeded.
+8. Preserve the existing repository structure and configuration.
+
+The purpose is to allow changes made through GitHub or Google AI Studio to be synchronized back into Lovable through the existing Git integration.
+
+Critical GitHub Rules
+
+* Do not create a new repository unless explicitly required.
+* Do not overwrite unrelated work.
+* Do not delete existing branches.
+* Do not force-push.
+* Do not commit secrets, API keys, credentials, or environment files containing sensitive information.
+* Do not claim a successful push unless GitHub confirms it.
+* If repository permissions or integration limitations prevent pushing, clearly report the issue and the exact remaining action.
+
+Keep the GitHub repository as the shared source of truth for the project source code.
+
+⸻
+
+PART 18 — ADDITIONAL IMPROVEMENTS & DEVELOPMENT AUTHORITY
+
+You are authorized to make additional improvements beyond the explicitly listed tasks.
+
+Use professional engineering judgment to identify opportunities to improve:
+
+* Application architecture.
+* Performance.
+* Reliability.
+* Database efficiency.
+* User experience.
+* Accessibility.
+* Visual hierarchy.
+* Data integrity.
+* Security.
+* Responsive behavior.
+* 3D visual quality.
+* Animation quality.
+* Real-time synchronization.
+
+You may implement additional improvements when they genuinely benefit the application.
+
+However:
+
+1. Do not remove existing working functionality.
+2. Do not change business rules without authorization.
+3. Do not invent financial calculations.
+4. Do not change the approved visual references.
+5. Do not introduce unnecessary complexity.
+6. Do not make destructive database changes.
+7. Do not compromise security or user permissions.
+
+Your authority is to improve the application, not to change its business identity or operational objectives.
+
+⸻
+
+PART 19 — IMPLEMENTATION STRATEGY
+
+Follow this implementation sequence.
+
+PHASE 1 — PROJECT AUDIT
+
+Inspect the entire project, source archive, existing assets, backend, database, and integrations.
+
+Identify dependencies and potential implementation risks.
+
+PHASE 2 — DESIGN SYSTEM & LOGIN
+
+Implement the approved login page, Light/Dark themes, global design tokens, reusable buttons, icons, and visual components.
+
+PHASE 3 — SERVER & SYNCHRONIZATION
+
+Verify and improve persistent server connectivity, multi-device synchronization, data integrity, and reconnection mechanisms.
+
+PHASE 4 — DASHBOARD
+
+Implement the redesigned dashboard, direct shortcut icons, integrated report widgets, financial overview, Current Session summary, and employee online status.
+
+PHASE 5 — KIDS AREA
+
+Implement the booking layout, session insights, ticket preview, sorting, visual enhancements, session status indicators, ticket popup improvements, and extension units.
+
+PHASE 6 — CAFÉ POS
+
+Implement table settings popup, remove the kitchen workflow, and implement direct invoice-based ordering.
+
+PHASE 7 — MENU & INVENTORY
+
+Fix bulk PDF/Excel extraction, implement recipe management, ingredient consumption, stock tracking, and low-stock notifications.
+
+PHASE 8 — MESSENGER & MEMBERSHIPS
+
+Implement the new Messenger interface, real-time notifications, membership card designer, and extensible membership architecture.
+
+PHASE 9 — SETTINGS & AI
+
+Implement default language/theme settings, service charge, VAT configuration, and AI business insights.
+
+PHASE 10 — QUALITY ASSURANCE
+
+Run comprehensive functional, visual, integration, synchronization, and regression tests.
+
+PHASE 11 — GITHUB DELIVERY
+
+Commit and push the validated project changes to the existing connected GitHub repository.
+
+⸻
+
+PART 20 — FINAL ACCEPTANCE CRITERIA
+
+The project is not considered complete simply because the interface has changed.
+
+The following conditions must be satisfied:
+
+1. All existing working features are preserved.
+2. The approved login page and theme references are implemented faithfully.
+3. Light Mode is the default theme.
+4. Arabic is the default language.
+5. English and Dark Mode remain available.
+6. The application maintains reliable server connectivity.
+7. Operational data synchronizes across authorized devices.
+8. The Dashboard provides a comprehensive live business overview.
+9. Dashboard shortcuts use the exact supplied icon assets without card containers.
+10. Kids Area booking and session management work correctly.
+11. The Kids Area layout is balanced and readable.
+12. New bookings appear at the top of the session list.
+13. Session status indicators are clear and visually distinguishable.
+14. Ticket extension uses half-hour/hour units.
+15. Café tables have a dedicated settings popup.
+16. The Kitchen/Orders workflow is completely removed from the active operational interface.
+17. Café orders are added directly to table invoices.
+18. Open invoices can be held, reopened, and edited.
+19. PDF and Excel menu imports support reliable bulk extraction.
+20. Café recipes are connected to inventory ingredients.
+21. Stock consumption and wastage are traceable.
+22. Low-stock alerts appear on the Dashboard.
+23. Messenger supports real-time communication and notifications.
+24. Membership cards support live preview and unique child reference codes.
+25. Service charge and VAT are configurable.
+26. AI insights use actual authorized business data.
+27. The entire application follows the approved visual identity.
+28. Animations and 3D treatments are polished and performant.
+29. Critical bugs and regressions are fixed.
+30. The completed changes are committed and pushed to the existing GitHub repository, with successful push verification.
+
+⸻
+
+FINAL DIRECTIVE
+
+Take ownership of the entire implementation.
+
+Do not merely provide recommendations, mockups, screenshots, or a list of suggested changes.
+
+Work directly on the existing project and implement the requested improvements.
+
+Inspect first, plan carefully, execute systematically, validate thoroughly, and deliver a fully functional application.
+
+Prioritize operational reliability, data integrity, persistent server connectivity, real-time multi-device synchronization, professional visual quality, and preservation of existing functionality.
+
+The ultimate objective is to make PLAYPAUSE OS a unified, reliable, premium, production-ready Kids Area and Café Management Operating System.
+
+DO NOT STOP AT THE DESIGN STAGE. COMPLETE THE ACTUAL IMPLEMENTATION, TESTING, AND VERIFIED GITHUB DELIVERY.

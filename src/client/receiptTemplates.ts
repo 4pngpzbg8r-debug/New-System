@@ -1,7 +1,7 @@
 import { formatMoney } from './api.js';
 
 export type ReceiptLanguage = 'ar' | 'en';
-export type ReceiptPaper = 'a4' | 'roll';
+export type ReceiptPaper = 'roll' | 'roll58' | 'a4';
 
 const escapeHtml = (value: unknown) => String(value ?? '—').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -33,30 +33,64 @@ function detail(label: string, value: unknown) {
   return `<div class="receipt-row"><span class="receipt-label">${escapeHtml(label)}</span><strong class="receipt-value">${escapeHtml(value)}</strong></div>`;
 }
 
-function kidsTicketStub(snapshot: any, lang: ReceiptLanguage, ticketNumber: string, title: string, branded: boolean) {
-  const siblingNames = Array.isArray(snapshot.siblingNames) ? snapshot.siblingNames : [];
-  const childNames = [snapshot.childName, ...siblingNames].filter(Boolean).join(lang === 'ar' ? '، ' : ', ');
-  const childrenCount = 1 + (siblingNames.length || Number(snapshot.siblings || 0));
-  const currency = String(snapshot.currency || 'EGP');
-  const totalMinor = Number(snapshot.totalMinor || 0);
-  const rows = [
-    detail(lang === 'ar' ? 'التاريخ:' : 'Date:', dateText(snapshot.businessDate || snapshot.startedAt, lang)),
-    detail(lang === 'ar' ? 'وقت الدخول:' : 'Entry time:', dateText(snapshot.startedAt, lang, true)),
-    detail(lang === 'ar' ? 'وقت الخروج:' : 'Exit time:', dateText(snapshot.expectedEndAt, lang, true)),
-    detail(lang === 'ar' ? 'مدة التذكرة:' : 'Duration:', durationText(snapshot.durationMinutes, lang)),
-    detail(lang === 'ar' ? 'سعر التذكرة:' : 'Ticket price:', formatMoney(totalMinor, currency, lang)),
-    detail(lang === 'ar' ? 'عدد الأطفال:' : 'Children:', childrenCount),
-    detail(lang === 'ar' ? 'اسم الطفل:' : 'Child name(s):', childNames),
-    detail(lang === 'ar' ? 'ولي الأمر:' : 'Guardian:', snapshot.parentName || '—'),
-    detail(lang === 'ar' ? 'رقم الهاتف:' : 'Phone:', snapshot.parentPhone || '—'),
-  ].join('');
-  const brand = branded
-    ? '<div class="ticket-wordmark">PLAYPAUSE</div><div class="ticket-submark">TICKET</div>'
-    : '<div class="ticket-submark">TICKET</div>';
-  return `<section class="ticket-stub ${branded ? 'ticket-stub-branded' : 'ticket-stub-plain'}" aria-label="${escapeHtml(title)}"><header class="ticket-brand">${brand}</header><div class="ticket-fields">${rows}</div><aside class="ticket-number"><strong>${escapeHtml(ticketNumber)}</strong><span>TICKET NUMBER</span></aside></section>`;
+export function receiptPaperOptions(lang: ReceiptLanguage): Array<{ value: ReceiptPaper; label: string }> {
+  return [
+    {
+      value: 'roll',
+      label: lang === 'ar' ? 'طابعة حرارية U.POS · 80 مم (رول 72 مم)' : 'U.POS Thermal Printer · 80 mm (72 mm roll)',
+    },
+    {
+      value: 'roll58',
+      label: lang === 'ar' ? 'طابعة حرارية U.POS · 58 مم (رول 48 مم)' : 'U.POS Thermal Printer · 58 mm (48 mm roll)',
+    },
+    {
+      value: 'a4',
+      label: lang === 'ar' ? 'ورق A4 عادي' : 'A4 sheet',
+    },
+  ];
 }
 
-export function kidsReceiptMarkup(ticket: any, lang: ReceiptLanguage, paper: ReceiptPaper = 'a4') {
+function kidsTicketStub(snapshot: any, ticket: any, lang: ReceiptLanguage, ticketNumber: string, title: string, branded: boolean) {
+  const siblingNames = Array.isArray(snapshot.siblingNames) ? snapshot.siblingNames : (Array.isArray(ticket?.siblingNames) ? ticket.siblingNames : []);
+  const childNames = [snapshot.childName ?? ticket?.childName, ...siblingNames].filter(Boolean).join(lang === 'ar' ? '، ' : ', ');
+  const childrenCount = 1 + (siblingNames.length || Number(snapshot.siblings ?? ticket?.siblings ?? 0));
+  const currency = String(snapshot.currency || ticket?.currency || 'EGP');
+  const vatMinor = Number(snapshot.vatMinor ?? ticket?.vatMinor ?? 0);
+  const vatEnabled = Boolean(snapshot.vatEnabled ?? ticket?.vatEnabled ?? vatMinor > 0);
+  const vatPercent = Number(snapshot.vatPercent ?? ticket?.vatPercent ?? 14);
+  const totalMinor = Number(snapshot.totalMinor ?? ticket?.totalMinor ?? 0);
+  const paidMinor = Number(snapshot.paidMinor ?? ticket?.paidMinor ?? 0);
+  const dueMinor = Math.max(0, totalMinor - paidMinor);
+  const subtotalMinor = Math.max(0, totalMinor - vatMinor);
+  const notes = snapshot.notes ?? ticket?.notes;
+  const copyTag = branded
+    ? (lang === 'ar' ? 'نسخة العميل' : 'CUSTOMER RECEIPT')
+    : (lang === 'ar' ? 'نسخة البوابة / الكاشير' : 'GATE / COUNTER COPY');
+  const rows = [
+    detail(lang === 'ar' ? 'التاريخ:' : 'Date:', dateText(snapshot.businessDate || snapshot.startedAt || ticket?.startedAt, lang)),
+    detail(lang === 'ar' ? 'وقت الدخول:' : 'Entry:', dateText(snapshot.startedAt || ticket?.startedAt, lang, true)),
+    detail(lang === 'ar' ? 'وقت الخروج:' : 'Exit:', dateText(snapshot.expectedEndAt || ticket?.expectedEndAt, lang, true)),
+    detail(lang === 'ar' ? 'المدة:' : 'Duration:', durationText(snapshot.durationMinutes ?? ticket?.durationMinutes, lang)),
+    ...(vatEnabled ? [
+      detail(lang === 'ar' ? 'قبل الضريبة:' : 'Subtotal:', formatMoney(subtotalMinor, currency, lang)),
+      detail(lang === 'ar' ? `ضريبة (${vatPercent}٪):` : `VAT (${vatPercent}%):`, formatMoney(vatMinor, currency, lang)),
+    ] : []),
+    detail(lang === 'ar' ? 'الإجمالي:' : 'Total:', formatMoney(totalMinor, currency, lang)),
+    detail(lang === 'ar' ? 'المدفوع:' : 'Paid:', formatMoney(paidMinor, currency, lang)),
+    ...(dueMinor > 0 ? [detail(lang === 'ar' ? 'المتبقي:' : 'Due:', formatMoney(dueMinor, currency, lang))] : []),
+    detail(lang === 'ar' ? 'عدد الأطفال:' : 'Children:', childrenCount),
+    detail(lang === 'ar' ? 'اسم الطفل:' : 'Child:', childNames || '—'),
+    detail(lang === 'ar' ? 'ولي الأمر:' : 'Guardian:', snapshot.parentName || ticket?.parentName || '—'),
+    detail(lang === 'ar' ? 'الهاتف:' : 'Phone:', snapshot.parentPhone || ticket?.parentPhone || '—'),
+    ...(notes ? [detail(lang === 'ar' ? 'ملاحظات:' : 'Notes:', notes)] : []),
+  ].join('');
+  const brand = branded
+    ? `<div class="ticket-wordmark">PLAYPAUSE</div><div class="ticket-submark">KIDS AREA TICKET</div><div class="ticket-copy-tag">${escapeHtml(copyTag)}</div>`
+    : `<div class="ticket-wordmark-sm">PLAYPAUSE</div><div class="ticket-copy-tag">${escapeHtml(copyTag)}</div>`;
+  return `<section class="ticket-stub ${branded ? 'ticket-stub-branded' : 'ticket-stub-plain'}" aria-label="${escapeHtml(title)}"><header class="ticket-brand">${brand}</header><div class="ticket-fields">${rows}</div><aside class="ticket-number"><strong>#${escapeHtml(ticketNumber)}</strong><span>${lang === 'ar' ? 'رقم التذكرة' : 'TICKET NO.'}</span></aside></section>`;
+}
+
+export function kidsReceiptMarkup(ticket: any, lang: ReceiptLanguage, paper: ReceiptPaper = 'roll') {
   const snapshot = ticket?.receiptSnapshot || ticket || {};
   const ticketNumber = String(snapshot.ticketNumber ?? snapshot.dailyNumber ?? ticket?.ticketNumber ?? ticket?.dailyNumber ?? ticket?.code ?? '—');
   const configuredGrace = Number(
@@ -70,20 +104,20 @@ export function kidsReceiptMarkup(ticket: any, lang: ReceiptLanguage, paper: Rec
   const graceMinutes = Number.isFinite(configuredGrace) && configuredGrace >= 0 ? configuredGrace : 15;
   const terms = lang === 'ar'
     ? [
-      `بعد انتهاء التذكرة، يتم منح ${graceMinutes} دقيقة إضافية كفترة سماح لمغادرة الطفل، وبعد ${graceMinutes} دقيقة يضيف النظام تلقائياً تكلفة نصف ساعة إضافية على الفاتورة.`,
-      'لا يسمح بخروج أي طفل من البوابة أو عودته إليها إلا بحضور واستلام ولي الأمر شخصياً.',
+      `بعد انتهاء التذكرة، تُمنح ${graceMinutes} دقيقة سماح لمغادرة الطفل، وبعدها تُضاف تلقائياً تكلفة نصف ساعة إضافية.`,
+      'لا يُسمح بخروج أي طفل أو عودته إلا بحضور واستلام ولي الأمر شخصياً.',
       'يرجى الاحتفاظ بالسوار والإيصال حتى الخروج النهائي.',
     ]
     : [
-      `A ${graceMinutes}-minute grace period is provided after the scheduled ticket end for collecting the child. After the ${graceMinutes}-minute grace period, a half-hour charge is added according to the published pricing policy.`,
-      'Children may not leave or re-enter through the gate unless personally accompanied and collected by their guardian.',
+      `A ${graceMinutes}-minute grace period follows the scheduled exit time; afterward an extra half-hour charge is added automatically.`,
+      'Children may only exit or re-enter accompanied by their guardian.',
       'Please keep the wristband and receipt until final exit.',
     ];
   const footer = lang === 'ar'
-    ? 'هدفنا أن الأولاد يلعبوا بأمان والأهالي يرتاحوا شوية .. وعشان كده سميناها: PLAYPAUSE.'
-    : 'Our aim is for children to play safely while parents relax — that is why we are called PLAYPAUSE.';
+    ? 'هدفنا أن الأولاد يلعبوا بأمان والأهالي يرتاحوا شوية — PLAYPAUSE'
+    : 'Where kids play safely and parents pause — PLAYPAUSE';
   const stubTitle = lang === 'ar' ? 'تذكرة منطقة الأطفال' : 'Kids Area ticket';
-  return `<article class="receipt-sheet kids-receipt" data-paper="${paper}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">${kidsTicketStub(snapshot, lang, ticketNumber, stubTitle, false)}${kidsTicketStub(snapshot, lang, ticketNumber, stubTitle, true)}<section class="ticket-terms"><h2>${lang === 'ar' ? 'الشروط والأحكام:' : 'Terms & Conditions'}</h2><ul>${terms.map((term) => `<li>${escapeHtml(term)}</li>`).join('')}</ul><p>${escapeHtml(footer)}</p></section></article>`;
+  return `<article class="receipt-sheet kids-receipt" data-paper="${paper}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">${kidsTicketStub(snapshot, ticket, lang, ticketNumber, stubTitle, true)}${kidsTicketStub(snapshot, ticket, lang, ticketNumber, stubTitle, false)}<section class="ticket-terms"><h2>${lang === 'ar' ? 'الشروط والأحكام:' : 'Terms & Conditions'}</h2><ul>${terms.map((term) => `<li>${escapeHtml(term)}</li>`).join('')}</ul><p>${escapeHtml(footer)}</p></section></article>`;
 }
 
 function cafeItemLine(item: any, lang: ReceiptLanguage, currency: string) {
@@ -96,7 +130,7 @@ function cafeItemLine(item: any, lang: ReceiptLanguage, currency: string) {
   return `<div class="cafe-receipt-line"><span>${escapeHtml(name)} × ${escapeHtml(quantity)}</span><strong>${escapeHtml(formatMoney(priceMinor, currency, lang))}</strong>${modifiers ? `<small>${escapeHtml(modifiers)}</small>` : ''}${item.variant ? `<small>${escapeHtml(item.variant)}</small>` : ''}${Array.isArray(item.addons) && item.addons.length ? `<small>${escapeHtml(item.addons.join(', '))}</small>` : ''}${item.notes ? `<small>${escapeHtml(item.notes)}</small>` : ''}</div>`;
 }
 
-export function cafeReceiptMarkup(snapshot: any, lang: ReceiptLanguage, paper: ReceiptPaper = 'a4') {
+export function cafeReceiptMarkup(snapshot: any, lang: ReceiptLanguage, paper: ReceiptPaper = 'roll') {
   const receipt = snapshot?.receiptSnapshot || snapshot || {};
   const currency = String(receipt.currency || 'EGP');
   const items = Array.isArray(receipt.items) ? receipt.items : [];
@@ -126,32 +160,114 @@ export function cafeReceiptMarkup(snapshot: any, lang: ReceiptLanguage, paper: R
   return `<article class="receipt-sheet cafe-receipt" data-paper="${paper}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">${previewBanner}<header class="cafe-receipt-brand"><img src="/assets/playpause-mark.png" alt="PLAYPAUSE"><h1>${title}</h1></header><section class="cafe-receipt-meta">${metaRows}</section><div class="cafe-receipt-items">${items.map((item: any) => cafeItemLine(item, lang, currency)).join('')}</div><section class="cafe-receipt-totals">${detail(lang === 'ar' ? 'الإجمالي قبل الخصم:' : 'Subtotal:', subtotal)}${discountMinor ? detail(lang === 'ar' ? 'الخصم:' : 'Discount:', `−${discount}`) : ''}${receipt.serviceEnabled || serviceMinor ? detail(lang === 'ar' ? `رسوم الخدمة (${receipt.serviceRatePercent ?? 0}٪):` : `Service charge (${receipt.serviceRatePercent ?? 0}%):`, formatMoney(serviceMinor, currency, lang)) : ''}${receipt.vatEnabled || taxMinor ? detail(lang === 'ar' ? `ضريبة القيمة المضافة (${receipt.vatRatePercent ?? 0}٪):` : `VAT (${receipt.vatRatePercent ?? 0}%):`, formatMoney(taxMinor, currency, lang)) : ''}<div class="cafe-grand-total"><span>${lang === 'ar' ? 'الإجمالي النهائي:' : 'Grand total:'}</span><strong>${total}</strong></div>${detail(lang === 'ar' ? 'المدفوع:' : 'Paid:', paid)}${detail(lang === 'ar' ? 'المتبقي:' : 'Due:', due)}${detail(lang === 'ar' ? 'طريقة الدفع:' : 'Payment method:', paymentText)}</section><footer class="cafe-receipt-footer">${lang === 'ar' ? 'شكراً لزيارتكم PLAYPAUSE' : 'Thank you for visiting PLAYPAUSE'}</footer></article>`;
 }
 
-export function openReceiptPrint(markup: string, title: string, existingWindow?: Window | null) {
-  const popup = existingWindow === undefined ? window.open('', '_blank', 'width=520,height=820') : existingWindow;
-  if (!popup || popup.closed) return false;
-  const cssUrl = new URL('/assets/receipt-print.css', window.location.href).href;
-  popup.document.open();
-  popup.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${escapeHtml(cssUrl)}"></head><body class="receipt-print-page">${markup}</body></html>`);
-  popup.document.close();
-  try { popup.opener = null; } catch { /* some browser policies make this read-only */ }
+function detectPaper(markup: string, explicit?: ReceiptPaper): ReceiptPaper | null {
+  if (explicit) return explicit;
+  const match = /data-paper="(roll58|roll|a4)"/.exec(markup);
+  return match ? (match[1] as ReceiptPaper) : null;
+}
 
-  let printScheduled = false;
-  const printWhenReady = () => {
-    if (printScheduled) return;
-    printScheduled = true;
-    const images = Array.from(popup.document.images);
-    Promise.all(images.map((image) => image.complete
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => { image.onload = () => resolve(); image.onerror = () => resolve(); })))
-      .then(() => window.setTimeout(() => {
-        try { popup.focus(); popup.print(); } catch { /* the opened preview remains printable by the user */ }
-      }, 120));
+function dynamicPageRule(paper: ReceiptPaper | null): string {
+  if (paper === 'roll') {
+    return '@page { size: 80mm auto; margin: 0mm; } html, body { width: 80mm; margin: 0; padding: 0; background: #fff; }';
+  }
+  if (paper === 'roll58') {
+    return '@page { size: 58mm auto; margin: 0mm; } html, body { width: 58mm; margin: 0; padding: 0; background: #fff; }';
+  }
+  if (paper === 'a4') {
+    return '@page { size: A4 portrait; margin: 8mm; } html, body { margin: 0; padding: 0; background: #fff; }';
+  }
+  return '';
+}
+
+export function openReceiptPrint(markup: string, title: string, existingWindow?: Window | null, paper?: ReceiptPaper) {
+  const cssUrl = new URL('/assets/receipt-print.css', window.location.href).href;
+  const resolvedPaper = detectPaper(markup, paper);
+  const pageStyle = dynamicPageRule(resolvedPaper);
+  const htmlDoc = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap"><link rel="stylesheet" href="${escapeHtml(cssUrl)}" id="pp-receipt-css"><style>${pageStyle}</style></head><body class="receipt-print-page" data-paper="${escapeHtml(resolvedPaper || 'auto')}">${markup}</body></html>`;
+
+  const triggerWhenReady = (win: Window, onDone?: () => void) => {
+    let fired = false;
+    const cleanup = () => {
+      if (onDone) onDone();
+    };
+    const fire = () => {
+      if (fired) return;
+      fired = true;
+      try {
+        if (onDone) {
+          win.addEventListener('afterprint', cleanup, { once: true });
+          window.setTimeout(cleanup, 60_000);
+        }
+        win.focus();
+        win.print();
+      } catch {
+        cleanup();
+      }
+    };
+    const cssLink = win.document.getElementById('pp-receipt-css');
+    const waitAndFire = () => {
+      const imgs = Array.from(win.document.images || []);
+      const pending = imgs.filter((img) => !img.complete);
+      if (pending.length === 0) {
+        window.setTimeout(fire, 100);
+        return;
+      }
+      let settled = 0;
+      const bump = () => {
+        settled += 1;
+        if (settled >= pending.length) window.setTimeout(fire, 80);
+      };
+      pending.forEach((img) => {
+        img.addEventListener('load', bump, { once: true });
+        img.addEventListener('error', bump, { once: true });
+      });
+    };
+    if (cssLink) {
+      cssLink.addEventListener('load', waitAndFire, { once: true });
+      cssLink.addEventListener('error', waitAndFire, { once: true });
+    }
+    window.setTimeout(fire, 900);
   };
-  const stylesheet = popup.document.querySelector('link[rel="stylesheet"]');
-  if (stylesheet && !(stylesheet as HTMLLinkElement).sheet) {
-    stylesheet.addEventListener('load', printWhenReady, { once: true });
-    stylesheet.addEventListener('error', printWhenReady, { once: true });
-    window.setTimeout(printWhenReady, 2500);
-  } else printWhenReady();
-  return true;
+
+  if (existingWindow && !existingWindow.closed) {
+    existingWindow.document.open();
+    existingWindow.document.write(htmlDoc);
+    existingWindow.document.close();
+    try { existingWindow.opener = null; } catch { /* ignore */ }
+    triggerWhenReady(existingWindow);
+    return true;
+  }
+
+  try {
+    const existingFrame = document.getElementById('pp-thermal-print-frame');
+    if (existingFrame) existingFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'pp-thermal-print-frame';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+    const frameWin = iframe.contentWindow;
+    const doc = frameWin?.document;
+    if (!frameWin || !doc) {
+      iframe.remove();
+      return false;
+    }
+    doc.open();
+    doc.write(htmlDoc);
+    doc.close();
+    triggerWhenReady(frameWin, () => {
+      if (iframe.isConnected) iframe.remove();
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

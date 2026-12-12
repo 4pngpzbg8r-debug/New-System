@@ -67,7 +67,7 @@ const itemSchema = z.object({
 }).strict();
 const movementKind = z.enum(['purchase', 'adjustment', 'damage', 'waste', 'return', 'stocktake']);
 const recipeLineSchema = z.object({ inventoryItemId: z.string().uuid(), amount: quantityText.refine((value) => Number(value) > 0), unit: z.string().trim().min(1).max(32), wastePercent: z.number().min(0).max(100).default(0) }).strict();
-const recipeSchema = z.object({ expectedVersion: z.number().int().safe().min(0), wastePercent: z.number().min(0).max(100).default(0), lines: z.array(recipeLineSchema).min(1).max(60) }).strict();
+const recipeSchema = z.object({ expectedVersion: z.number().int().safe().min(0), wastePercent: z.number().min(0).max(100).default(0), notes: z.string().trim().max(1000).nullable().optional(), lines: z.array(recipeLineSchema).min(1).max(60) }).strict();
 
 function quantityMilli(value: string) { return toMilli(value); }
 function q(value: number | string | null) { return value == null ? null : Number(value).toFixed(3); }
@@ -76,17 +76,25 @@ function sha(value: string) { return createHash('sha256').update(value).digest('
 function parseKey(req: any, res: any) { try { return requiredIdempotencyKey({ headers: req.headers } as Request); } catch (error: any) { res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); return null; } }
 function csv(value: unknown) { const raw = String(value ?? ''); return `"${raw.replace(/"/g, '""')}"`; }
 
-function itemView(row: any) {
+function itemView(row: any, reservedMilli = 0) {
   const quantity = Number(row.quantity);
   const reorder = row.reorder_level == null ? null : Number(row.reorder_level);
+  const belowReorder = Boolean(row.active && reorder !== null && quantity <= reorder);
+  const ackAt = row.low_stock_acknowledged_at || null;
+  const availableMilli = Math.max(0, Math.round(quantity * 1000) - reservedMilli);
   return {
     id: String(row.id), name: String(row.name), unit: String(row.unit), quantity: q(quantity),
+    reserved: fromMilli(reservedMilli), available: fromMilli(availableMilli),
     reorderLevel: q(reorder), active: Boolean(row.active), version: Number(row.version),
     category: row.category ?? null, sku: row.sku ?? null, supplier: row.supplier ?? null,
     description: row.description ?? null, costMinor: row.cost_minor == null ? null : Number(row.cost_minor),
     costCurrency: row.cost_currency || 'EGP', imageKey: row.image_key ?? null,
     imageUrl: row.image_key ? publicImageUrl(String(row.image_key)) : null,
-    belowReorder: Boolean(row.active && reorder !== null && quantity <= reorder), updatedAt: row.updated_at,
+    belowReorder,
+    lowStockAckAt: ackAt,
+    lowStockAckBy: row.low_stock_acknowledged_by ?? null,
+    alertUnacknowledged: Boolean(belowReorder && !ackAt),
+    updatedAt: row.updated_at,
   };
 }
 
@@ -109,21 +117,49 @@ async function stocktakeView(connection: TxConnection, id: string) {
 register('GET', '/api/inventory', async (req, res, next) => {
   try {
     const rows = await db.rows(
-      'SELECT id,name,unit,quantity,reorder_level,active,version,updated_at,category,sku,supplier,description,cost_minor,cost_currency,image_key FROM inventory_items ORDER BY active DESC,name,id LIMIT 500',
+      'SELECT id,name,unit,quantity,reorder_level,active,version,updated_at,category,sku,supplier,description,cost_minor,cost_currency,image_key,low_stock_acknowledged_at,low_stock_acknowledged_by,low_stock_acknowledged_version FROM inventory_items ORDER BY active DESC,name,id LIMIT 500',
     );
-    const items = (rows as any[]).map(itemView);
+    const openLines = await db.rows(
+      `SELECT oi.quantity,oi.recipe_snapshot_json
+       FROM cafe_order_items oi
+       JOIN cafe_orders o ON o.id=oi.order_id
+       WHERE o.status IN ('open','sent','preparing','ready','served')
+         AND oi.recipe_deducted_at IS NULL
+         AND oi.recipe_snapshot_json IS NOT NULL`,
+    );
+    const reservedByItem = new Map<string, number>();
+    for (const line of openLines as any[]) {
+      const snap = typeof line.recipe_snapshot_json === 'string'
+        ? (() => { try { return JSON.parse(line.recipe_snapshot_json); } catch { return null; } })()
+        : line.recipe_snapshot_json;
+      const qty = Number(line.quantity || 0);
+      if (!snap || !Array.isArray(snap.ingredients) || qty <= 0) continue;
+      for (const ing of snap.ingredients) {
+        const perServing = Number(ing.amountMilli || 0);
+        const waste = Number(ing.wastePercent || 0);
+        if (!ing.inventoryItemId || perServing <= 0) continue;
+        const milli = Math.round(perServing * qty * (100 + waste) / 100);
+        reservedByItem.set(String(ing.inventoryItemId), (reservedByItem.get(String(ing.inventoryItemId)) || 0) + milli);
+      }
+    }
+    const items = (rows as any[]).map((row) => itemView(row, reservedByItem.get(String(row.id)) || 0));
     const active = items.filter((item) => item.active);
     const recentRows = await db.rows(
       `SELECT m.id,m.item_id,m.delta_milli,m.before_milli,m.after_milli,m.reason,m.movement_type,m.order_id,m.created_by,m.created_at,i.name AS item_name,i.unit
        FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id ORDER BY m.created_at DESC,m.id DESC LIMIT 100`,
     );
     const recipeRows = await db.rows(
-      `SELECT r.id,r.menu_item_id,r.version,r.waste_percent,r.active,r.created_at,m.name AS menu_item_name
+      `SELECT r.id,r.menu_item_id,r.version,r.waste_percent,r.active,r.notes,r.created_at,m.name AS menu_item_name
        FROM inventory_recipes r JOIN menu_items m ON m.id=r.menu_item_id WHERE r.active=TRUE ORDER BY m.name,r.version DESC LIMIT 500`,
     );
     return res.json({
       items,
-      stats: { totalItems: active.length, lowStock: active.filter((x) => x.belowReorder).length, outOfStock: active.filter((x) => Number(x.quantity) === 0).length },
+      stats: {
+        totalItems: active.length,
+        lowStock: active.filter((x) => x.belowReorder).length,
+        lowStockUnacknowledged: active.filter((x) => x.alertUnacknowledged).length,
+        outOfStock: active.filter((x) => Number(x.quantity) === 0).length,
+      },
       recentMovements: (recentRows as any[]).map((x) => ({ id: String(x.id), itemId: String(x.item_id), itemName: String(x.item_name), unit: String(x.unit), delta: fromMilli(Number(x.delta_milli)), before: fromMilli(Number(x.before_milli)), after: fromMilli(Number(x.after_milli)), reason: String(x.reason), type: String(x.movement_type), orderId: x.order_id ?? null, createdBy: String(x.created_by), createdAt: x.created_at })),
       recipeCount: (recipeRows as any[]).length,
     });
@@ -247,7 +283,12 @@ register('POST', '/api/inventory/:id/movements', async (req, res, next) => {
         `INSERT INTO inventory_movements (id,item_id,delta_milli,before_milli,after_milli,reason,idempotency_key,created_by,movement_type)
          VALUES (?,?,?,?,?,?,?,?,?)`, [randomUUID(), id, change, before, after, input.reason, key, actor.id, input.type],
       );
-      await connection.execute('UPDATE inventory_items SET quantity=?,version=version+1,updated_by=? WHERE id=? AND version=?', [fromMilli(after), actor.id, id, input.expectedVersion]);
+      const reorderMilli = item.reorder_level == null ? null : Math.round(Number(item.reorder_level) * 1000);
+      const resetAck = reorderMilli !== null && after > reorderMilli;
+      await connection.execute(
+        `UPDATE inventory_items SET quantity=?,version=version+1,updated_by=?${resetAck ? ',low_stock_acknowledged_at=NULL,low_stock_acknowledged_by=NULL' : ''} WHERE id=? AND version=?`,
+        [fromMilli(after), actor.id, id, input.expectedVersion],
+      );
       const response = { item: { id, name: item.name, unit: item.unit, quantity: fromMilli(after), version: input.expectedVersion + 1 } };
       await writeEvent(connection, actor.id, 'inventory', id, 'quantity_changed', { id, before: fromMilli(before), after: fromMilli(after), delta: fromMilli(change), unit: item.unit, type: input.type });
       const event = true;
@@ -262,7 +303,7 @@ register('POST', '/api/inventory/:id/movements', async (req, res, next) => {
 register('GET', '/api/inventory/recipes', async (req, res, next) => {
   try {
     const rows = await db.rows(
-      `SELECT r.id,r.menu_item_id,r.version,r.waste_percent,r.active,r.created_at,m.name AS menu_item_name
+      `SELECT r.id,r.menu_item_id,r.version,r.waste_percent,r.active,r.notes,r.created_at,m.name AS menu_item_name
        FROM inventory_recipes r JOIN menu_items m ON m.id=r.menu_item_id WHERE r.active=TRUE ORDER BY m.name,r.version DESC`,
     );
     const ids = (rows as any[]).map((x) => String(x.id));
@@ -272,7 +313,7 @@ register('GET', '/api/inventory/recipes', async (req, res, next) => {
     ) : [];
     const lineMap = new Map<string, any[]>();
     for (const line of lines as any[]) { const list = lineMap.get(String(line.recipe_id)) || []; list.push({ inventoryItemId: String(line.inventory_item_id), name: String(line.item_name), amount: String(line.amount), unit: String(line.unit), inventoryUnit: String(line.item_unit), wastePercent: Number(line.waste_percent) }); lineMap.set(String(line.recipe_id), list); }
-    return res.json({ recipes: (rows as any[]).map((row) => ({ id: String(row.id), menuItemId: String(row.menu_item_id), menuItemName: String(row.menu_item_name), version: Number(row.version), wastePercent: Number(row.waste_percent), active: Boolean(row.active), createdAt: row.created_at, lines: lineMap.get(String(row.id)) || [] })) });
+    return res.json({ recipes: (rows as any[]).map((row) => ({ id: String(row.id), menuItemId: String(row.menu_item_id), menuItemName: String(row.menu_item_name), version: Number(row.version), wastePercent: Number(row.waste_percent), notes: row.notes ?? null, active: Boolean(row.active), createdAt: row.created_at, lines: lineMap.get(String(row.id)) || [] })) });
   } catch (error) { next(error); }
 });
 
@@ -301,15 +342,15 @@ register('PUT', '/api/inventory/recipes/:menuItemId', async (req, res, next) => 
       }
       if (prior) await connection.execute('UPDATE inventory_recipes SET active=FALSE WHERE id=?', [prior.id]);
       const id = randomUUID(); const version = priorVersion + 1;
-      await connection.execute('INSERT INTO inventory_recipes (id,menu_item_id,version,waste_percent,active,created_by) VALUES (?,?,?,?,TRUE,?)', [id, menuItemId, version, input.wastePercent, actor.id]);
+      await connection.execute('INSERT INTO inventory_recipes (id,menu_item_id,version,waste_percent,notes,active,created_by) VALUES (?,?,?,?,?,TRUE,?)', [id, menuItemId, version, input.wastePercent, textOrNull(input.notes), actor.id]);
       for (const line of input.lines) await connection.execute(
         'INSERT INTO inventory_recipe_lines (id,recipe_id,inventory_item_id,amount,unit,waste_percent) VALUES (?,?,?,?,?,?)',
         [randomUUID(), id, line.inventoryItemId, line.amount, line.unit, line.wastePercent],
       );
-      const response = { recipe: { id, menuItemId, menuItemName: String(menuRows[0].name), version, wastePercent: input.wastePercent, lines: input.lines.map((line) => ({ ...line, name: String(itemMap.get(line.inventoryItemId)?.name), inventoryUnit: String(itemMap.get(line.inventoryItemId)?.unit) })) } };
+      const response = { recipe: { id, menuItemId, menuItemName: String(menuRows[0].name), version, wastePercent: input.wastePercent, notes: textOrNull(input.notes), lines: input.lines.map((line) => ({ ...line, name: String(itemMap.get(line.inventoryItemId)?.name), inventoryUnit: String(itemMap.get(line.inventoryItemId)?.unit) })) } };
       await writeEvent(connection, actor.id, 'inventory', menuItemId, 'recipe_updated', { menuItemId, version, ingredientCount: input.lines.length }, ['management']);
       const event = true;
-      await writeAudit(connection, actor.id, 'inventory.recipe_updated', 'menu_item', menuItemId, prior ? { version: priorVersion } : null, { version, wastePercent: input.wastePercent, lines: input.lines });
+      await writeAudit(connection, actor.id, 'inventory.recipe_updated', 'menu_item', menuItemId, prior ? { version: priorVersion } : null, { version, wastePercent: input.wastePercent, notes: textOrNull(input.notes), lines: input.lines });
       await saveIdempotent(connection, key, actor.id, 'inventory.recipe.update', response);
       return { response, event };
     });
@@ -409,7 +450,7 @@ register('POST', '/api/inventory/stocktakes/:id/finalize', async (req, res, next
              VALUES (?,?,?,?,?,?,?,?, 'stocktake')`,
             [randomUUID(), item.id, delta, before, counted, String(line.reason).trim(), movementKey, actor.id],
           );
-          await connection.execute('UPDATE inventory_items SET quantity=?,version=version+1,updated_by=? WHERE id=? AND version=?', [fromMilli(counted), actor.id, item.id, Number(item.version)]);
+          await connection.execute('UPDATE inventory_items SET quantity=?,version=version+1,updated_by=?,low_stock_acknowledged_at=CASE WHEN reorder_level IS NOT NULL AND ? > reorder_level THEN NULL ELSE low_stock_acknowledged_at END WHERE id=? AND version=?', [fromMilli(counted), actor.id, counted / 1000, item.id, Number(item.version)]);
           events.push(await writeEvent(connection, actor.id, 'inventory', String(item.id), 'stocktake_adjustment', { stocktakeId, itemId: String(item.id), before: fromMilli(before), after: fromMilli(counted), delta: fromMilli(delta), unit: item.unit }, ['management']));
           await writeAudit(connection, actor.id, 'inventory.stocktake_adjustment', 'inventory_item', String(item.id), { quantity: fromMilli(before) }, { quantity: fromMilli(counted), stocktakeId, reason: String(line.reason).trim() });
         }
@@ -422,4 +463,106 @@ register('POST', '/api/inventory/stocktakes/:id/finalize', async (req, res, next
     });
     return res.json(result.response);
   } catch (error: any) { if (error?.status) return res.status(error.status).json({ error: error.code || 'stocktake_finalize_failed', message: error.message }); return next(error); }
+});
+
+register('POST', '/api/inventory/:id/acknowledge-alert', async (req, res, next) => {
+  const id = typeof req.params.id === 'string' ? req.params.id : '';
+  if (!z.string().uuid().safeParse(id).success) return res.status(400).json({ error: 'invalid_inventory_id' });
+  const actor = req.actor;
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const rows = await connection.rows('SELECT id,name,version,quantity,reorder_level FROM inventory_items WHERE id=? FOR UPDATE', [id]);
+      const item = rows[0];
+      if (!item) throw Object.assign(new Error('Inventory item not found.'), { status: 404, code: 'inventory_not_found' });
+      const now = new Date();
+      await connection.execute('UPDATE inventory_items SET low_stock_acknowledged_at=?,low_stock_acknowledged_by=?,low_stock_acknowledged_version=? WHERE id=?', [now, actor.id, Number(item.version), id]);
+      await writeAudit(connection, actor.id, 'inventory.low_stock_acknowledged', 'inventory_item', id, null, { version: Number(item.version), quantity: item.quantity, reorderLevel: item.reorder_level });
+      return { id, acknowledgedAt: now.toISOString(), acknowledgedBy: actor.id, acknowledgedVersion: Number(item.version) };
+    });
+    return res.json(result);
+  } catch (error: any) { if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
+});
+
+register('GET', '/api/inventory/waste-report', async (_req, res, next) => {
+  try {
+    const wasted = await db.rows(
+      `SELECT m.item_id,i.name,i.unit,i.cost_minor,i.cost_currency,
+              SUM(ABS(m.delta_milli)) AS total_waste_milli,
+              COUNT(*) AS waste_events,
+              MAX(m.created_at) AS last_waste_at
+       FROM inventory_movements m
+       JOIN inventory_items i ON i.id=m.item_id
+       WHERE m.movement_type IN ('waste','damage')
+       GROUP BY m.item_id,i.name,i.unit,i.cost_minor,i.cost_currency
+       ORDER BY total_waste_milli DESC
+       LIMIT 100`,
+    );
+    const variances = await db.rows(
+      `SELECT sl.inventory_item_id AS item_id,i.name,i.unit,
+              sl.expected_milli,sl.counted_milli,(sl.counted_milli - sl.expected_milli) AS variance_milli,
+              sl.reason,s.finalized_at
+       FROM inventory_stocktake_lines sl
+       JOIN inventory_stocktakes s ON s.id=sl.stocktake_id
+       JOIN inventory_items i ON i.id=sl.inventory_item_id
+       WHERE s.status='finalized' AND sl.counted_milli IS NOT NULL AND sl.counted_milli <> sl.expected_milli
+       ORDER BY s.finalized_at DESC
+       LIMIT 100`,
+    );
+    const consumption = await db.rows(
+      `SELECT m.item_id,i.name,i.unit,
+              SUM(CASE WHEN m.created_at >= now() - interval '7 days' THEN ABS(m.delta_milli) ELSE 0 END) AS last7d_milli,
+              SUM(CASE WHEN m.created_at >= now() - interval '35 days' AND m.created_at < now() - interval '7 days' THEN ABS(m.delta_milli) ELSE 0 END) AS prior28d_milli
+       FROM inventory_movements m
+       JOIN inventory_items i ON i.id=m.item_id
+       WHERE m.movement_type IN ('sale','waste','damage')
+       GROUP BY m.item_id,i.name,i.unit`,
+    );
+    const spikes = (consumption as any[]).filter((row) => {
+      const recent = Number(row.last7d_milli || 0);
+      const baselineWeekly = Number(row.prior28d_milli || 0) / 4;
+      return recent > 0 && baselineWeekly > 0 && recent >= baselineWeekly * 1.5;
+    }).map((row) => ({
+      itemId: String(row.item_id),
+      name: String(row.name),
+      unit: String(row.unit),
+      last7dQty: fromMilli(Number(row.last7d_milli)),
+      weeklyBaselineQty: fromMilli(Math.round(Number(row.prior28d_milli) / 4)),
+      ratio: Number((Number(row.last7d_milli) / Math.max(1, Number(row.prior28d_milli) / 4)).toFixed(2)),
+    }));
+    const topWasted = (wasted as any[]).map((row) => {
+      const qtyMilli = Number(row.total_waste_milli || 0);
+      const unitCostMinor = row.cost_minor == null ? null : Number(row.cost_minor);
+      return {
+        itemId: String(row.item_id),
+        name: String(row.name),
+        unit: String(row.unit),
+        wasteQty: fromMilli(qtyMilli),
+        wasteCount: Number(row.waste_events || 0),
+        estimatedCostMinor: unitCostMinor == null ? null : Math.round((qtyMilli / 1000) * unitCostMinor),
+        costCurrency: String(row.cost_currency || 'EGP'),
+        lastWasteAt: row.last_waste_at,
+      };
+    });
+    return res.json({
+      topWasted,
+      variances: (variances as any[]).map((v) => ({
+        itemId: String(v.item_id),
+        name: String(v.name),
+        unit: String(v.unit),
+        expectedQty: fromMilli(Number(v.expected_milli)),
+        countedQty: fromMilli(Number(v.counted_milli)),
+        varianceQty: fromMilli(Number(v.variance_milli)),
+        reason: v.reason,
+        finalizedAt: v.finalized_at,
+      })),
+      consumptionSpikes: spikes,
+      summary: {
+        totalWasteEvents: topWasted.reduce((sum, x) => sum + x.wasteCount, 0),
+        knownWasteCostMinor: topWasted.some((x) => x.estimatedCostMinor !== null) ? topWasted.reduce((sum, x) => sum + (x.estimatedCostMinor || 0), 0) : null,
+        varianceRecords: variances.length,
+        spikeAlerts: spikes.length,
+      },
+    });
+  } catch (error) { next(error); }
 });

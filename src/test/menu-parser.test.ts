@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractMenuDocument, normalizedMenuName, parseMenuText } from '../server/domain/menuParser.server';
+import { extractMenuDocument, extractSpreadsheetMenu, normalizedMenuName, parseMenuText } from '../server/domain/menuParser.server';
 
 function textPdf(text: string) {
   const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
@@ -38,6 +38,16 @@ describe('menu parser', () => {
     expect(candidates.map((item) => item.name)).toEqual(['Espresso', 'Latte', 'Iced Tea']);
     expect(candidates.map((item) => item.priceMinor)).toEqual([4500, 6000, 5500]);
     expect(normalizedMenuName('  ESPRESSO  ')).toBe('espresso');
+  });
+
+  it('extracts structured items from CSV/Excel spreadsheets', () => {
+    const csv = 'Category,Name,Arabic Name,Price\nCoffee,Flat White,فلات وايت,75\nDesserts,Cheese Cake,تشيز كيك,95.50\n';
+    const result = extractSpreadsheetMenu(new TextEncoder().encode(csv), 'EGP');
+
+    expect(result.candidates.map((c) => c.name)).toEqual(['Flat White', 'Cheese Cake']);
+    expect(result.candidates.map((c) => c.priceMinor)).toEqual([7500, 9550]);
+    expect(result.candidates[0]?.category).toBe('Coffee');
+    expect(result.candidates[0]?.nameAr).toBe('فلات وايت');
   });
 
   it('accepts pre-extracted text without interpreting bytes as PDF', async () => {

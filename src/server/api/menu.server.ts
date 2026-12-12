@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { rows, fromJson, withTransaction, type TxConnection } from '@/server/db.server';
 import { requireUser, requiredIdempotencyKey as requestKey, lockAppState, findIdempotent, saveIdempotent, writeAudit, writeEvent as recordEvent, readJson, HttpError, type Role, type AppUser } from '@/server/http.server';
 import { publicImageUrl } from '@/server/api/storage.server';
-import { parseMenuText, normalizedMenuName, extractMenuDocument, type MenuCandidate } from '@/server/domain/menuParser.server';
+import { parseMenuText, normalizedMenuName, extractMenuDocument, extractSpreadsheetMenu, type MenuCandidate } from '@/server/domain/menuParser.server';
 import type { ApiRoute } from './router.server';
 
 const UUID = z.string().uuid();
@@ -28,7 +31,7 @@ async function writeEvent(...args: Parameters<typeof recordEvent>) {
 interface LegacyRequest {
   request: Request; actor: AppUser; params: Record<string, string>; query: Record<string, string>;
   body: any;
-  file?: { originalname: string; mimetype: string; buffer: Uint8Array; plainText: boolean };
+  file?: { originalname: string; mimetype: string; buffer: Uint8Array; plainText: boolean; spreadsheet: boolean };
 }
 interface Reply { status(code: number): Reply; json(body: unknown): Response; }
 type Handler = (req: LegacyRequest, res: Reply, next: (error: unknown) => never) => Promise<Response | void>;
@@ -42,7 +45,7 @@ function add(method: string, pattern: string, roles: Role[], handler: Handler) {
       for (const [id, window] of uploadWindows) if (now - window.start >= 900000) uploadWindows.delete(id);
       const window = uploadWindows.get(actor.id) || { start: now, count: 0 };
       uploadWindows.set(actor.id, window);
-      if (++window.count > 6) return Response.json({ error: 'menu_upload_rate_limited' }, { status: 429 });
+      if (++window.count > 12) return Response.json({ error: 'menu_upload_rate_limited' }, { status: 429 });
       const length = Number(request.headers.get('content-length'));
       if (length > 33 * 1024 * 1024) throw new HttpError(413, 'LIMIT_FILE_SIZE');
       let form: FormData;
@@ -54,7 +57,8 @@ function add(method: string, pattern: string, roles: Role[], handler: Handler) {
           files++;
           if (name !== 'file' || files > 1) throw new HttpError(400, 'LIMIT_UNEXPECTED_FILE');
           if (value.size > 32 * 1024 * 1024) throw new HttpError(413, 'LIMIT_FILE_SIZE');
-          req.file = { originalname: value.name, mimetype: value.type, buffer: new Uint8Array(await value.arrayBuffer()), plainText: value.type === 'text/plain' || /\.txt$/i.test(value.name) };
+          const spreadsheet = /\.(?:xlsx|xls|csv)$/i.test(value.name) || value.type.includes('spreadsheet') || value.type.includes('excel') || value.type === 'text/csv';
+          req.file = { originalname: value.name, mimetype: value.type, buffer: new Uint8Array(await value.arrayBuffer()), plainText: value.type === 'text/plain' || /\.txt$/i.test(value.name), spreadsheet };
         }
       }
       if (fields > 5 || fields + files > 6) throw new HttpError(400, 'LIMIT_PART_COUNT');
@@ -94,7 +98,23 @@ function importPayload(row: any, items: any[]) {
   return { id: row.id, filename: row.filename, sourceSha256: row.source_sha256, status: row.status, extractedCount: Number(row.extracted_count), summary: fromJson(row.summary_json, {}), version: Number(row.version), createdAt: row.created_at, createdBy: row.created_by || null, createdByName: row.created_by_name || null, confirmedAt: row.confirmed_at, confirmedBy: row.confirmed_by || null, confirmedByName: row.confirmed_by_name || null, items: items.map((x) => ({ id: x.id, ...fromJson(x.extracted_json, {}), action: x.action, matchMenuItemId: x.match_menu_item_id, confidence: Number(x.confidence), warnings: fromJson(x.warnings_json, []), reviewed: Boolean(x.reviewed_by), reviewedBy: x.reviewed_by, reviewedAt: x.reviewed_at, version: Number(x.version) })) };
 }
 
-register.get('/api/menu/source-pdf', manager, async (_req, res) => res.status(404).json({ error: 'source_menu_unavailable', message: 'The supplied source PDF was not included in this deployment.' }));
+register.get('/api/menu/source-pdf', manager, async (_req, res) => {
+  const candidates = [
+    join(process.cwd(), 'src/images/OUR NEW MENU.pdf'),
+    join(process.cwd(), 'public/assets/OUR NEW MENU.pdf'),
+  ];
+  const found = candidates.find((path) => existsSync(path));
+  if (!found) return res.status(404).json({ error: 'source_menu_unavailable', message: 'The supplied source PDF was not included in this deployment.' });
+  const bytes = await readFile(found);
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'inline; filename="OUR NEW MENU.pdf"',
+      'Cache-Control': 'private, max-age=300',
+    },
+  });
+});
 
 register.get('/api/menu', cafeUser, async (req, res, next) => {
   try {
@@ -187,17 +207,30 @@ register.put('/api/menu/items/:id', manager, async (req, res, next) => {
 
 register.post('/api/menu/imports', manager, async (req, res, next) => {
   const file = req.file; const currencyCheck = z.string().regex(/^[A-Z]{3}$/).safeParse(req.body?.currency || 'EGP');
-  if (!file) return res.status(400).json({ error: 'menu_pdf_required' });
+  if (!file) return res.status(400).json({ error: 'menu_file_required' });
   if (!currencyCheck.success) return res.status(400).json({ error: 'invalid_import_currency' });
-  if (!file.plainText && (file.mimetype !== 'application/pdf' || file.buffer.length < 8 || new TextDecoder().decode(file.buffer.subarray(0, 5)) !== '%PDF-')) return res.status(415).json({ error: 'valid_pdf_required' });
+  const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname);
+  if (!file.plainText && !file.spreadsheet && (!isPdf || file.buffer.length < 8 || new TextDecoder().decode(file.buffer.subarray(0, 5)) !== '%PDF-')) {
+    return res.status(415).json({ error: 'valid_pdf_or_excel_required', message: 'Upload a valid PDF menu or Excel (.xlsx/.xls/.csv) spreadsheet.' });
+  }
   let key: string;
   try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
   const actor = userOf(req); const sourceSha = createHash('sha256').update(file.buffer).digest('hex');
   try {
-    let extracted: Awaited<ReturnType<typeof extractMenuDocument>> | null = null; let parseError: any = null;
-    try { extracted = await extractMenuDocument(file.buffer, file.plainText, req.body.text); } catch (error: any) { parseError = error; }
-    const textCandidates: MenuCandidate[] = extracted ? parseMenuText(extracted.text, currencyCheck.data) : [];
-    const existingRows = await pool.rows("SELECT i.id,i.name,i.name_ar,i.description,i.price_minor,i.currency,i.variants_json,i.addons_json,c.name AS category,c.name_ar AS category_ar FROM menu_items i JOIN menu_categories c ON c.id=i.category_id WHERE i.active=TRUE ORDER BY c.name,i.name LIMIT 1000");
+    let extracted: { text: string; pageCount: number; unreadablePages: number[]; ocrUsed: boolean; ocrAvailable: boolean; textExtractor: string } | null = null;
+    let textCandidates: MenuCandidate[] = [];
+    let parseError: any = null;
+    try {
+      if (file.spreadsheet) {
+        const sheetResult = extractSpreadsheetMenu(file.buffer, currencyCheck.data);
+        textCandidates = sheetResult.candidates;
+        extracted = { text: sheetResult.text, pageCount: sheetResult.sheetCount, unreadablePages: [], ocrUsed: false, ocrAvailable: true, textExtractor: 'xlsx-sheet' };
+      } else {
+        extracted = await extractMenuDocument(file.buffer, file.plainText, req.body.text);
+        textCandidates = parseMenuText(extracted.text, currencyCheck.data);
+      }
+    } catch (error: any) { parseError = error; }
+    const existingRows = await pool.rows("SELECT i.id,i.name,i.name_ar,i.description,i.price_minor,i.currency,i.variants_json,i.addons_json,c.name AS category,c.name_ar AS category_ar FROM menu_items i JOIN menu_categories c ON c.id=i.category_id WHERE i.active=TRUE ORDER BY c.name,i.name LIMIT 1500");
     const existing = existingRows as any[];
     const candidateGroups = new Map<string, number>();
     for (const item of textCandidates) { const norm = normalizedMenuName(item.name); candidateGroups.set(norm, (candidateGroups.get(norm) || 0) + 1); }
@@ -212,17 +245,38 @@ register.post('/api/menu/imports', manager, async (req, res, next) => {
       if (sameName.length > 1) warnings.push('several_existing_items_share_this_name_choose_match_manually');
       else if (sameName.length === 1 && !match) warnings.push('possible_existing_item_in_another_category_check_before_adding');
       if ((candidateGroups.get(normalized) || 0) > 1) warnings.push('duplicate_names_in_source_document_check_prices_and_variants');
-      if (match) { warnings.push('possible_existing_menu_item_review_update_or_ignore'); matchedIds.add(String(match.id)); }
-      const extractedData = { ...candidate, nameAr: null, categoryAr: null, variants: [], addons: [], warningsAcknowledged: false };
-      staged.push({ id: randomUUID(), extracted: extractedData, action: 'review', matchId: match ? String(match.id) : null, confidence: match ? 0.9 : candidate.confidence, warnings: [...new Set(warnings)] });
+      if (match) { warnings.push('existing_menu_item_matched_update_or_ignore'); matchedIds.add(String(match.id)); }
+      const defaultAction: MenuAction = candidate.priceMinor === null ? 'review' : match ? 'update' : 'add';
+      const extractedData = {
+        ...candidate,
+        nameAr: candidate.nameAr ?? null,
+        categoryAr: candidate.categoryAr ?? null,
+        variants: candidate.variants || [],
+        addons: [],
+        warningsAcknowledged: warnings.length === 0,
+      };
+      staged.push({ id: randomUUID(), extracted: extractedData, action: defaultAction, matchId: match ? String(match.id) : null, confidence: match ? 0.92 : candidate.confidence, warnings: [...new Set(warnings)] });
     }
     for (const item of extracted ? existing : []) {
       if (matchedIds.has(String(item.id))) continue;
       if (textCandidates.some((x) => normalizedMenuName(x.name) === normalizedMenuName(item.name))) continue;
-      const data = { name: item.name, nameAr: item.name_ar, category: item.category, categoryAr: item.category_ar, description: item.description, priceMinor: Number(item.price_minor), currency: item.currency, variants: fromJson(item.variants_json, []), addons: fromJson(item.addons_json, []), existingItem: true, warningsAcknowledged: false };
-      staged.push({ id: randomUUID(), extracted: data, action: 'review', matchId: String(item.id), confidence: 0, warnings: ['not_seen_in_uploaded_menu_possible_removal_review_optional_deactivation'] });
+      const data = { name: item.name, nameAr: item.name_ar, category: item.category, categoryAr: item.category_ar, description: item.description, priceMinor: Number(item.price_minor), currency: item.currency, variants: fromJson(item.variants_json, []), addons: fromJson(item.addons_json, []), existingItem: true, warningsAcknowledged: true };
+      // Preserve previously existing menu items automatically unless manager manually flags them for deactivation.
+      staged.push({ id: randomUUID(), extracted: data, action: 'ignore', matchId: String(item.id), confidence: 1, warnings: ['not_seen_in_uploaded_menu_preserved_by_default'] });
     }
-    const summary = { pageCount: extracted?.pageCount || 0, candidateCount: textCandidates.length, pricedCandidates: textCandidates.filter((x) => x.priceMinor !== null).length, uncertainCandidates: textCandidates.filter((x) => x.warnings.length > 0 || x.priceMinor === null).length, possibleRemovals: staged.filter((x) => x.warnings.includes('not_seen_in_uploaded_menu_possible_removal_review_optional_deactivation')).length, unreadablePages: extracted?.unreadablePages || [], ocrUsed: Boolean(extracted?.ocrUsed), ocrAvailable: Boolean(extracted?.ocrAvailable), textExtractor: extracted?.textExtractor || null, parser: 'text-extraction-conservative-v1', parseError: parseError ? 'PDF could not be safely parsed' : null };
+    const summary = {
+      pageCount: extracted?.pageCount || 0,
+      candidateCount: textCandidates.length,
+      pricedCandidates: textCandidates.filter((x) => x.priceMinor !== null).length,
+      uncertainCandidates: staged.filter((x) => !x.extracted.existingItem && (x.warnings.length > 0 || x.extracted.priceMinor === null)).length,
+      possibleRemovals: staged.filter((x) => Boolean(x.extracted.existingItem)).length,
+      unreadablePages: extracted?.unreadablePages || [],
+      ocrUsed: Boolean(extracted?.ocrUsed),
+      ocrAvailable: Boolean(extracted?.ocrAvailable),
+      textExtractor: extracted?.textExtractor || null,
+      parser: file.spreadsheet ? 'spreadsheet-structured-v2' : 'pdf-ocr-column-v2',
+      parseError: parseError ? (parseError?.message || 'File could not be safely parsed') : null,
+    };
     const result = await withTransaction(async (connection) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, 'menu.import.create');
@@ -230,15 +284,29 @@ register.post('/api/menu/imports', manager, async (req, res, next) => {
       const importId = randomUUID(); const filename = fileLabel(file.originalname);
       const status = parseError || textCandidates.length === 0 ? 'failed' : 'draft';
       await connection.execute('INSERT INTO menu_imports (id,filename,source_sha256,status,extracted_count,summary_json,version,created_by) VALUES (?,?,?,?,?,?,1,?)', [importId, filename, sourceSha, status, textCandidates.length, JSON.stringify(summary), actor.id]);
-      for (const row of staged) await connection.execute('INSERT INTO menu_import_items (id,import_id,extracted_json,action,match_menu_item_id,confidence,warnings_json,version) VALUES (?,?,?,\'review\',?,?,?,1)', [row.id, importId, JSON.stringify(row.extracted), row.matchId, row.confidence, JSON.stringify(row.warnings)]);
-      const response = { import: { id: importId, filename, sourceSha256: sourceSha, status, extractedCount: textCandidates.length, summary, version: 1, items: staged.map((x) => ({ id: x.id, ...x.extracted, action: x.action, matchMenuItemId: x.matchId, confidence: x.confidence, warnings: x.warnings, reviewed: false, version: 1 })) } };
+      for (const row of staged) {
+        const autoReviewed = row.action !== 'review' && row.warnings.length === 0 && row.extracted.priceMinor !== null;
+        await connection.execute(
+          'INSERT INTO menu_import_items (id,import_id,extracted_json,action,match_menu_item_id,confidence,warnings_json,reviewed_by,reviewed_at,version) VALUES (?,?,?,?,?,?,?,?,?,1)',
+          [row.id, importId, JSON.stringify(row.extracted), row.action, row.matchId, row.confidence, JSON.stringify(row.warnings), autoReviewed ? actor.id : null, autoReviewed ? new Date() : null],
+        );
+      }
+      const response = {
+        import: {
+          id: importId, filename, sourceSha256: sourceSha, status, extractedCount: textCandidates.length, summary, version: 1,
+          items: staged.map((x) => ({
+            id: x.id, ...x.extracted, action: x.action, matchMenuItemId: x.matchId, confidence: x.confidence, warnings: x.warnings,
+            reviewed: x.action !== 'review' && x.warnings.length === 0 && x.extracted.priceMinor !== null, version: 1,
+          })),
+        },
+      };
       const event = status === 'failed' ? null : await writeEvent(connection, actor.id, 'menu_import', importId, 'draft_created', { id: importId, candidateCount: textCandidates.length, possibleRemovals: summary.possibleRemovals }, ['management']);
       await writeAudit(connection, actor.id, status === 'failed' ? 'menu.import_failed' : 'menu.import_draft_created', 'menu_import', importId, null, summary);
       await saveIdempotent(connection, key, actor.id, 'menu.import.create', response);
       return { response, event };
     });
     if (result.event) publishCommittedEvent(result.event);
-    if (result.response.import.status === 'failed') return res.status(422).json({ error: 'menu_pdf_unparseable', import: result.response.import });
+    if (result.response.import.status === 'failed') return res.status(422).json({ error: 'menu_file_unparseable', import: result.response.import });
     return res.status(201).json(result.response);
   } catch (error: any) { if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
 });
@@ -297,9 +365,52 @@ register.patch('/api/menu/imports/:id/items/:itemId', manager, async (req, res, 
   } catch (error: any) { if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
 });
 
+register.post('/api/menu/imports/:id/bulk-approve', manager, async (req, res, next) => {
+  const importId = typeof req.params.id === 'string' ? req.params.id : '';
+  const body = z.object({ expectedVersion: z.number().int().min(1), ignoreMissingPrice: z.boolean().default(false), acknowledgeWarnings: z.boolean().default(true) }).strict().safeParse(req.body);
+  if (!UUID.safeParse(importId).success || !body.success) return res.status(400).json({ error: 'invalid_bulk_approve' });
+  const actor = userOf(req);
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const imports = await connection.rows('SELECT * FROM menu_imports WHERE id=? FOR UPDATE', [importId]);
+      const importRow = imports[0];
+      if (!importRow || importRow.status !== 'draft') throw Object.assign(new Error('Only a draft import can be bulk-approved.'), { status: 409, code: 'import_not_editable' });
+      if (Number(importRow.version) !== body.data.expectedVersion) throw Object.assign(new Error('This import changed on another device; reload before approving.'), { status: 409, code: 'import_version_conflict' });
+      const rows = await connection.rows('SELECT * FROM menu_import_items WHERE import_id=? ORDER BY id FOR UPDATE', [importId]);
+      let approved = 0; let skipped = 0;
+      for (const row of rows as any[]) {
+        const extracted = fromJson<any>(row.extracted_json, {});
+        const hasValidPrice = typeof extracted.priceMinor === 'number' && Number.isSafeInteger(extracted.priceMinor) && extracted.priceMinor >= 0;
+        const hasValidName = typeof extracted.name === 'string' && extracted.name.trim().length > 0 && typeof extracted.category === 'string' && extracted.category.trim().length > 0;
+        let nextAction = row.action as MenuAction;
+        if (extracted.existingItem) {
+          nextAction = 'ignore';
+        } else if (hasValidPrice && hasValidName) {
+          if (nextAction === 'review') nextAction = row.match_menu_item_id ? 'update' : 'add';
+        } else if (body.data.ignoreMissingPrice) {
+          nextAction = 'ignore';
+        } else {
+          skipped++;
+          continue;
+        }
+        extracted.warningsAcknowledged = body.data.acknowledgeWarnings || fromJson<string[]>(row.warnings_json, []).length === 0;
+        await connection.execute('UPDATE menu_import_items SET extracted_json=?,action=?,reviewed_by=?,reviewed_at=now(),version=version+1 WHERE id=?', [JSON.stringify(extracted), nextAction, actor.id, row.id]);
+        approved++;
+      }
+      await connection.execute('UPDATE menu_imports SET version=version+1 WHERE id=?', [importId]);
+      await writeAudit(connection, actor.id, 'menu.import_bulk_approved', 'menu_import', importId, { version: Number(importRow.version) }, { approved, skipped, version: Number(importRow.version) + 1 });
+      const updatedImports = await connection.rows('SELECT i.*,creator.display_name AS created_by_name,confirmer.display_name AS confirmed_by_name FROM menu_imports i JOIN app_users creator ON creator.id=i.created_by LEFT JOIN app_users confirmer ON confirmer.id=i.confirmed_by WHERE i.id=? LIMIT 1', [importId]);
+      const updatedItems = await connection.rows('SELECT * FROM menu_import_items WHERE import_id=? ORDER BY id LIMIT 2500', [importId]);
+      return { approved, skipped, import: importPayload(updatedImports[0], updatedItems) };
+    });
+    return res.json(result);
+  } catch (error: any) { if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
+});
+
 register.post('/api/menu/imports/:id/confirm', manager, async (req, res, next) => {
   const importId = typeof req.params.id === 'string' ? req.params.id : '';
-  const body = z.object({ expectedVersion: z.number().int().min(1), confirmDeactivations: z.boolean().default(false) }).strict().safeParse(req.body);
+  const body = z.object({ expectedVersion: z.number().int().min(1), confirmDeactivations: z.boolean().default(false), autoApproveValid: z.boolean().default(false), ignoreIncomplete: z.boolean().default(false) }).strict().safeParse(req.body);
   if (!UUID.safeParse(importId).success || !body.success) return res.status(400).json({ error: 'invalid_import_confirmation' });
   let key: string;
   try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
@@ -316,8 +427,28 @@ register.post('/api/menu/imports/:id/confirm', manager, async (req, res, next) =
       const rows = await connection.rows('SELECT * FROM menu_import_items WHERE import_id=? ORDER BY id FOR UPDATE', [importId]);
       const items = rows as any[];
       if (!items.length) throw Object.assign(new Error('This import contains no reviewable menu entries.'), { status: 409, code: 'empty_import' });
+      if (body.data.autoApproveValid) {
+        for (const row of items) {
+          const data = fromJson<any>(row.extracted_json, {});
+          const valid = typeof data.name === 'string' && data.name.trim() && typeof data.category === 'string' && data.category.trim() && typeof data.priceMinor === 'number' && Number.isSafeInteger(data.priceMinor) && data.priceMinor >= 0;
+          if (data.existingItem) {
+            row.action = 'ignore';
+            row.reviewed_by = actor.id;
+            data.warningsAcknowledged = true;
+          } else if (valid) {
+            if (row.action === 'review') row.action = row.match_menu_item_id ? 'update' : 'add';
+            row.reviewed_by = row.reviewed_by || actor.id;
+            data.warningsAcknowledged = true;
+          } else if (body.data.ignoreIncomplete) {
+            row.action = 'ignore';
+            row.reviewed_by = actor.id;
+            data.warningsAcknowledged = true;
+          }
+          row.extracted_json = JSON.stringify(data);
+        }
+      }
       const incomplete = items.filter((x) => x.action === 'review' || !x.reviewed_by);
-      if (incomplete.length) throw Object.assign(new Error(`${incomplete.length} row(s) still need an explicit review decision.`), { status: 409, code: 'review_incomplete' });
+      if (incomplete.length) throw Object.assign(new Error(`${incomplete.length} row(s) still need an explicit review decision or price.`), { status: 409, code: 'review_incomplete' });
       const acknowledged = items.filter((x) => fromJson<any>(x.extracted_json, {}).warningsAcknowledged !== true && fromJson<string[]>(x.warnings_json, []).length > 0);
       if (acknowledged.length) throw Object.assign(new Error(`${acknowledged.length} row(s) still have unacknowledged parser or matching warnings.`), { status: 409, code: 'warnings_unacknowledged' });
       const deactivations = items.filter((x) => x.action === 'deactivate');

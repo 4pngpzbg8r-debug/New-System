@@ -15,7 +15,10 @@ const ownerSchema = z.object({ username: usernameRule, displayName: z.string().t
 export const syntheticEmail = (username: string) => `${username.toLowerCase()}@users.playpause.app`;
 
 function publicAuthClient() {
-  return import('@supabase/supabase-js').then(({ createClient }) => createClient(process.env['SUPABASE_URL']!, process.env['SUPABASE_PUBLISHABLE_KEY']!, { auth: { persistSession: false, autoRefreshToken: false } }));
+  const key = process.env['SUPABASE_PUBLISHABLE_KEY']!;
+  return Promise.all([import('@supabase/supabase-js'), import('../supabase.server')]).then(([{ createClient }, { createOpaqueKeyFetch }]) =>
+    createClient(process.env['SUPABASE_URL']!, key, { global: { fetch: createOpaqueKeyFetch(key) }, auth: { persistSession: false, autoRefreshToken: false } }),
+  );
 }
 
 export const routes: ApiRoute[] = [
@@ -88,8 +91,7 @@ export const routes: ApiRoute[] = [
     if (!parsed.success) return Response.json({ error: 'invalid_local_credentials', message: 'Use a display name of 1–191 characters and a password of at least 12 characters.' }, { status: 400 });
     const { displayName, password, currentPassword } = parsed.data;
     if (!currentPassword || !actor.email) return Response.json({ error: 'current_password_required', message: 'Enter the current password before changing local credentials.' }, { status: 403 });
-    const { createClient } = await import('@supabase/supabase-js');
-    const verification = createClient(process.env['SUPABASE_URL']!, process.env['SUPABASE_PUBLISHABLE_KEY']!, { auth: { persistSession: false, autoRefreshToken: false } });
+    const verification = await publicAuthClient();
     const verified = await verification.auth.signInWithPassword({ email: actor.email!, password: currentPassword });
     if (verified.error || verified.data.user?.id !== actor.id) return Response.json({ error: 'current_password_required', message: 'Enter the current password before changing local credentials.' }, { status: 403 });
     try {

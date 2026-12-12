@@ -1,72 +1,309 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { MessageCircle, Send, Users, X } from 'lucide-react';
+import { CheckCheck, Search, Send, Users, WifiOff, X } from 'lucide-react';
 import { api, idempotencyKey } from './api.js';
-import { Badge, Button, EmptyState, Field, Select, Textarea, formatDate } from './components.js';
+import { brandAssets } from './assets.js';
+import { Badge, Button, EmptyState, Input, Textarea, formatDate } from './components.js';
+import { enqueueSafeOperation, isOfflineTransportError } from './offlineQueue.js';
 import type { ViewProps } from './types.js';
 
-const txt = (lang: string, en: string, ar: string) => lang === 'ar' ? ar : en;
+const txt = (lang: string, en: string, ar: string) => (lang === 'ar' ? ar : en);
 type Recipient = { id: string; name: string; role: string };
 
-export function MessengerWidget({ user, data, lang, text, refresh, notify }: ViewProps) {
-  const [open, setOpen] = useState(false); const [channel, setChannel] = useState<'team' | 'kids' | 'cafe' | 'direct'>('team');
-  const [recipientId, setRecipientId] = useState(''); const [recipients, setRecipients] = useState<Recipient[]>([]); const [body, setBody] = useState(''); const [busy, setBusy] = useState(false); const [recipientError, setRecipientError] = useState('');
-  const listRef = useRef<HTMLDivElement>(null); const markedIds = useRef(new Set<string>());
-  const channels = user.role === 'management' ? ['team', 'kids', 'cafe'] as const : ['team', user.role === 'kids_cashier' ? 'kids' : 'cafe'] as const;
+type ActiveThread =
+  | { kind: 'channel'; channel: 'team' | 'kids' | 'cafe' }
+  | { kind: 'direct'; recipientId: string };
+
+export function MessengerWidget({ user, data, lang, text, refresh, notify, onlineStaff = [] }: ViewProps) {
+  const [open, setOpen] = useState(false);
+  const [thread, setThread] = useState<ActiveThread>({ kind: 'channel', channel: 'team' });
+  const [threadSearch, setThreadSearch] = useState('');
+  const [recipients, setRecipients] = useState<Recipient[]>([]);
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [recipientError, setRecipientError] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
+  const markedIds = useRef(new Set<string>());
+
+  const channels = useMemo(
+    () => (user.role === 'management' ? (['team', 'kids', 'cafe'] as const) : (['team', user.role === 'kids_cashier' ? 'kids' : 'cafe'] as const)),
+    [user.role],
+  );
   const messages = data.messages || [];
-  const visible = useMemo(() => messages.filter((message: any) => channel === 'direct'
-    ? message.channel === 'direct' && (message.senderId === recipientId || message.recipientId === recipientId)
-    : message.channel === channel), [messages, channel, recipientId]);
-  const selectedRecipient = recipients.find((entry) => entry.id === recipientId);
-  const unreadCount = messages.filter((message: any) => message.unread).length;
+
+  const onlineUserIds = useMemo(() => new Set((onlineStaff || []).map((m) => m.userId)), [onlineStaff]);
+
+  const visibleMessages = useMemo(() => {
+    if (thread.kind === 'direct') {
+      return messages.filter(
+        (message: any) =>
+          message.channel === 'direct' &&
+          (message.senderId === thread.recipientId || message.recipientId === thread.recipientId),
+      );
+    }
+    return messages.filter((message: any) => message.channel === thread.channel);
+  }, [messages, thread]);
+
+  const unreadCount = useMemo(() => messages.filter((m: any) => m.unread && m.senderId !== user.id).length, [messages, user.id]);
+
+  const channelMeta = useMemo(
+    () =>
+      channels.map((ch) => {
+        const chMsgs = messages.filter((m: any) => m.channel === ch);
+        const latest = chMsgs[chMsgs.length - 1];
+        const unread = chMsgs.filter((m: any) => m.unread && m.senderId !== user.id).length;
+        const label = ch === 'team' ? txt(lang, 'All staff', 'كل الفريق') : text(`${ch}Channel`);
+        return { channel: ch, label, latest, unread };
+      }),
+    [channels, messages, lang, text, user.id],
+  );
+
+  const directMeta = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase();
+    return recipients
+      .filter((r) => !q || `${r.name} ${text(r.role)}`.toLowerCase().includes(q))
+      .map((r) => {
+        const dm = messages.filter((m: any) => m.channel === 'direct' && (m.senderId === r.id || m.recipientId === r.id));
+        const latest = dm[dm.length - 1];
+        const unread = dm.filter((m: any) => m.unread && m.senderId !== user.id).length;
+        const isOnline = onlineUserIds.has(r.id);
+        return { ...r, latest, unread, isOnline };
+      })
+      .sort((a, b) => Number(b.isOnline) - Number(a.isOnline) || b.unread - a.unread);
+  }, [recipients, threadSearch, messages, onlineUserIds, text, user.id]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    api<any>('/api/public/messages/recipients').then((result) => {
-      if (cancelled) return;
-      const list = result.recipients || []; setRecipients(list); setRecipientError('');
-      setRecipientId((current) => current || list[0]?.id || '');
-    }).catch((error: any) => { if (!cancelled) setRecipientError(error.message || txt(lang, 'Could not load staff recipients.', 'تعذر تحميل مستلمي الرسائل.')); });
-    return () => { cancelled = true; };
+    api<any>('/api/public/messages/recipients')
+      .then((result) => {
+        if (cancelled) return;
+        setRecipients(result.recipients || []);
+        setRecipientError('');
+      })
+      .catch((error: any) => {
+        if (!cancelled) setRecipientError(error.message || txt(lang, 'Could not load staff recipients.', 'تعذر تحميل قائمة الموظفين.'));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, lang]);
 
   useEffect(() => {
     if (!open) return;
-    const unread = visible.filter((message: any) => message.senderId !== user.id && message.unread && !markedIds.current.has(message.id));
+    const unread = visibleMessages.filter((message: any) => message.senderId !== user.id && message.unread && !markedIds.current.has(message.id));
     if (unread.length === 0) return;
     unread.forEach((message: any) => markedIds.current.add(message.id));
-    void api('/api/public/messages/read', { method: 'POST', body: JSON.stringify({ ids: unread.map((message: any) => message.id) }) })
+    void api('/api/public/messages/read', {
+      method: 'POST',
+      body: JSON.stringify({ ids: unread.map((message: any) => message.id) }),
+    })
       .then(() => refresh())
       .catch(() => unread.forEach((message: any) => markedIds.current.delete(message.id)));
-  }, [open, visible, user.id, refresh]);
+  }, [open, visibleMessages, user.id, refresh]);
 
-  useEffect(() => { if (open && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [open, visible.length, channel, recipientId]);
-  const send = async (event: FormEvent) => {
-    event.preventDefault(); const message = body.trim(); if (!message || busy) return;
-    if (channel === 'direct' && !recipientId) return notify(txt(lang, 'Choose an employee first.', 'اختر موظفاً أولاً.'), 'error');
+  useEffect(() => {
+    if (open && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [open, visibleMessages.length, thread]);
+
+  const activeDirectRecipient = thread.kind === 'direct' ? recipients.find((r) => r.id === thread.recipientId) : null;
+  const activeTitle =
+    thread.kind === 'direct'
+      ? activeDirectRecipient?.name || txt(lang, 'Direct chat', 'محادثة مباشرة')
+      : thread.channel === 'team'
+        ? txt(lang, 'All staff', 'كل الفريق')
+        : text(`${thread.channel}Channel`);
+
+  const send = async (event?: FormEvent) => {
+    if (event) event.preventDefault();
+    const message = body.trim();
+    if (!message || busy) return;
+    if (thread.kind === 'direct' && !thread.recipientId) {
+      return notify(txt(lang, 'Choose an employee first.', 'اختر موظفاً أولاً.'), 'error');
+    }
+    const payload =
+      thread.kind === 'direct'
+        ? { channel: 'direct', body: message, recipientId: thread.recipientId }
+        : { channel: thread.channel, body: message };
+
     setBusy(true);
     try {
-      const payload = channel === 'direct' ? { channel, body: message, recipientId } : { channel, body: message };
-      await api('/api/public/messages', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey() }, body: JSON.stringify(payload) });
-      setBody(''); await refresh(); notify(txt(lang, 'Message saved and delivered to its authorized audience.', 'تم حفظ الرسالة وإرسالها إلى الجمهور المصرح به.'), 'success');
-    } catch (error: any) { notify(error.message || txt(lang, 'The message was not confirmed by the server.', 'لم يؤكد الخادم حفظ الرسالة.'), 'error'); }
-    finally { setBusy(false); }
+      await api('/api/public/messages', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify(payload),
+      });
+      setBody('');
+      await refresh();
+    } catch (error: any) {
+      if (isOfflineTransportError(error)) {
+        enqueueSafeOperation({
+          kind: 'team_message',
+          endpoint: '/api/public/messages',
+          method: 'POST',
+          body: payload,
+          label: txt(lang, 'Team message', 'رسالة فريق'),
+        });
+        setBody('');
+        notify(txt(lang, 'Offline: message queued and will send automatically on reconnect.', 'غير متصل: تم حفظ الرسالة وستُرسل تلقائياً عند عودة الاتصال.'), 'warning');
+      } else {
+        notify(error.message || txt(lang, 'The message was not confirmed by the server.', 'لم يؤكد الخادم حفظ الرسالة.'), 'error');
+      }
+    } finally {
+      setBusy(false);
+    }
   };
-  const roleName = (role: string) => text(role);
 
-  return <div className="messenger-widget" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-    {open && <section className="messenger-panel" role="dialog" aria-label={text('messages')} aria-modal="false">
-      <header className="messenger-header"><div><strong>{text('messages')}</strong><small>{txt(lang, 'Saved across PLAYPAUSE devices', 'محفوظة ومتزامنة عبر أجهزة PLAYPAUSE')}</small></div><button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label={text('close')}><X size={17}/></button></header>
-      <div className="messenger-audience" role="tablist" aria-label={txt(lang, 'Conversation type', 'نوع المحادثة')}>
-        {channels.map((entry) => <button role="tab" aria-selected={channel === entry} type="button" key={entry} className={channel === entry ? 'active' : ''} onClick={() => setChannel(entry)}>{entry === 'team' ? txt(lang, 'All staff', 'كل الفريق') : text(`${entry}Channel`)}</button>)}
-        <button role="tab" aria-selected={channel === 'direct'} type="button" className={channel === 'direct' ? 'active' : ''} onClick={() => setChannel('direct')}><Users size={14}/>{txt(lang, 'Direct', 'مباشرة')}</button>
-      </div>
-      {channel === 'direct' && <Field label={txt(lang, 'Employee', 'الموظف')}><Select value={recipientId} onChange={(event) => setRecipientId(event.target.value)} disabled={recipients.length === 0}><option value="">{txt(lang, 'Choose an employee', 'اختر موظفاً')}</option>{recipients.map((recipient) => <option key={recipient.id} value={recipient.id}>{recipient.name} · {roleName(recipient.role)}</option>)}</Select></Field>}
-      {recipientError && <p className="messenger-error">{recipientError}</p>}
-      <p className="messenger-delivery-note">{txt(lang, 'Messages are saved centrally. Authorized staff can read them after they reconnect.', 'تُحفظ الرسائل مركزياً ويقرأها الموظفون المصرح لهم بعد عودتهم للاتصال.')}</p>
-      <div ref={listRef} className="messenger-message-list" aria-live="polite">{visible.length === 0 ? <EmptyState title={txt(lang, 'No messages yet', 'لا توجد رسائل بعد')} detail={channel === 'direct' && !selectedRecipient ? txt(lang, 'Choose an authorized staff member.', 'اختر موظفاً مصرحاً به.') : txt(lang, 'Your saved conversation will appear here.', 'ستظهر المحادثة المحفوظة هنا.')}/> : visible.map((message: any) => <article key={message.id} className={`messenger-message ${message.senderId === user.id ? 'mine' : 'theirs'}`}><div className="messenger-message-meta"><b>{message.senderName || txt(lang, 'Staff', 'فريق العمل')}</b><time>{formatDate(message.createdAt, lang)}</time></div><p>{message.body}</p>{channel === 'direct' && message.senderId === user.id && <small className="read-receipt">{message.readAt ? txt(lang, 'Read', 'مقروءة') : txt(lang, 'Sent', 'مرسلة')}</small>}</article>)}</div>
-      <form className="messenger-compose" onSubmit={(event) => void send(event)}><Field label={txt(lang, 'Write a message', 'اكتب رسالة')}><Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={2} maxLength={2000} placeholder={txt(lang, 'Write a message for this audience…', 'اكتب رسالة لهذا الجمهور…')} required/></Field><Button type="submit" disabled={busy || !body.trim() || (channel === 'direct' && !recipientId)} loading={busy}><Send size={15}/>{text('sendMessage')}</Button></form>
-    </section>}
-    <button type="button" className={`floating-messenger-button ${open ? 'open' : ''}`} onClick={() => setOpen((current) => !current)} aria-label={text('messages')} aria-expanded={open} title={text('messages')}><MessageCircle size={22}/><span>{open ? txt(lang, 'Close', 'إغلاق') : text('messages')}</span>{unreadCount > 0 && <i className="messenger-unread">{Math.min(unreadCount, 99)}</i>}</button>
-  </div>;
+  return (
+    <div className="messenger-widget" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+      {open && (
+        <section className="messenger-panel-two" role="dialog" aria-label={text('messages')} aria-modal="false">
+          <header className="messenger-two-header">
+            <div className="inline-actions" style={{ gap: '10px' }}>
+              <img src={brandAssets.chatIcon} alt="" width={34} height={34} decoding="async" style={{ width: '34px', height: '34px', objectFit: 'contain' }} />
+              <div>
+                <strong style={{ display: 'block', fontSize: '.95rem' }}>{text('messages')}</strong>
+                <small style={{ color: 'var(--muted-2)', fontSize: '.72rem' }}>
+                  {onlineStaff.length} {txt(lang, 'staff online', 'متصلون الآن')} · {txt(lang, 'Real-time team hub', 'تواصل فوري للفريق')}
+                </small>
+              </div>
+            </div>
+            <button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label={text('close')}>
+              <X size={17} />
+            </button>
+          </header>
+
+          {/* Left Navigation Column: Channels & Direct Staff Threads */}
+          <aside className="messenger-sidebar-list" aria-label={txt(lang, 'Conversations', 'المحادثات')}>
+            <label className="search-control" style={{ marginBottom: '6px' }}>
+              <Search size={14} />
+              <Input
+                value={threadSearch}
+                onChange={(e) => setThreadSearch(e.target.value)}
+                placeholder={txt(lang, 'Search staff or channel…', 'بحث موظف أو قناة…')}
+              />
+            </label>
+
+            <small style={{ fontSize: '.68rem', fontWeight: 800, color: 'var(--muted-2)', padding: '2px 6px' }}>
+              {txt(lang, 'AREA CHANNELS', 'قنوات الأقسام')}
+            </small>
+            {channelMeta.map((ch) => (
+              <button
+                key={ch.channel}
+                type="button"
+                className={`messenger-thread-btn ${thread.kind === 'channel' && thread.channel === ch.channel ? 'active' : ''}`}
+                onClick={() => setThread({ kind: 'channel', channel: ch.channel })}
+              >
+                <span className="status-dot status-online" />
+                <span className="messenger-thread-main">
+                  <b>{ch.label}</b>
+                  <small>{ch.latest ? `${ch.latest.senderName || ''}: ${ch.latest.body}` : txt(lang, 'No messages yet', 'لا رسائل بعد')}</small>
+                </span>
+                {ch.unread > 0 && <Badge kind="warning">{ch.unread}</Badge>}
+              </button>
+            ))}
+
+            <small style={{ fontSize: '.68rem', fontWeight: 800, color: 'var(--muted-2)', padding: '6px 6px 2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <Users size={11} /> {txt(lang, 'DIRECT STAFF', 'رسائل الموظفين المباشرة')}
+            </small>
+            {recipientError && <p className="messenger-error">{recipientError}</p>}
+            {directMeta.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={`messenger-thread-btn ${thread.kind === 'direct' && thread.recipientId === r.id ? 'active' : ''}`}
+                onClick={() => setThread({ kind: 'direct', recipientId: r.id })}
+              >
+                <span className={`status-dot ${r.isOnline ? 'status-online' : 'status-offline'}`} title={r.isOnline ? 'Online' : 'Offline'} />
+                <span className="messenger-thread-main">
+                  <b>{r.name}</b>
+                  <small>{r.latest ? r.latest.body : text(r.role)}</small>
+                </span>
+                {r.unread > 0 && <Badge kind="danger">{r.unread}</Badge>}
+              </button>
+            ))}
+          </aside>
+
+          {/* Right Thread Pane */}
+          <div className="messenger-chat-pane">
+            <div className="inline-actions" style={{ justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--border)' }}>
+              <div>
+                <strong style={{ fontSize: '.92rem' }}>{activeTitle}</strong>
+                {activeDirectRecipient && (
+                  <small style={{ display: 'block', fontSize: '.72rem', color: 'var(--muted-2)' }}>
+                    {text(activeDirectRecipient.role)} · {onlineUserIds.has(activeDirectRecipient.id) ? txt(lang, 'Online now', 'متصل الآن') : txt(lang, 'Offline (receives when back)', 'غير متصل (سيستلم عند العودة)')}
+                  </small>
+                )}
+              </div>
+              {typeof navigator !== 'undefined' && navigator.onLine === false && (
+                <Badge kind="warning"><WifiOff size={12} /> {txt(lang, 'Offline Queue', 'وضع عدم الاتصال')}</Badge>
+              )}
+            </div>
+
+            <div ref={listRef} className="messenger-message-list" style={{ flex: 1, minHeight: 0 }} aria-live="polite">
+              {visibleMessages.length === 0 ? (
+                <EmptyState
+                  title={txt(lang, 'No messages yet', 'لا توجد رسائل بعد')}
+                  detail={txt(lang, 'Send a message to start collaborating with your team.', 'أرسل رسالة لبدء المحادثة مع الفريق.')}
+                />
+              ) : (
+                visibleMessages.map((message: any) => {
+                  const mine = message.senderId === user.id;
+                  return (
+                    <article key={message.id} className={`messenger-message ${mine ? 'mine' : 'theirs'}`}>
+                      <div className="messenger-message-meta">
+                        <b>{message.senderName || txt(lang, 'Staff', 'فريق العمل')}</b>
+                        <time>{formatDate(message.createdAt, lang)}</time>
+                      </div>
+                      <p>{message.body}</p>
+                      {thread.kind === 'direct' && mine && (
+                        <small className="read-receipt" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <CheckCheck size={12} />
+                          {message.readAt ? txt(lang, 'Read', 'مقروءة') : txt(lang, 'Sent', 'مرسلة')}
+                        </small>
+                      )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+
+            <form className="messenger-compose" onSubmit={(event) => void send(event)}>
+              <Textarea
+                value={body}
+                onChange={(event) => setBody(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+                rows={2}
+                maxLength={2000}
+                placeholder={txt(lang, 'Write a message… (Enter to send)', 'اكتب رسالة… (Enter للإرسال)')}
+                required
+              />
+              <Button type="submit" disabled={busy || !body.trim()} loading={busy}>
+                <Send size={15} />
+                {text('sendMessage')}
+              </Button>
+            </form>
+          </div>
+        </section>
+      )}
+
+      <button
+        type="button"
+        className={`floating-messenger-art-btn${unreadCount > 0 ? ' has-unread' : ''}${open ? ' is-open' : ''}`}
+        onClick={() => setOpen((current) => !current)}
+        aria-label={text('messages')}
+        aria-expanded={open}
+        title={text('messages')}
+      >
+        <img src={brandAssets.chatIcon} alt={text('messages')} width={72} height={72} decoding="async" />
+        {unreadCount > 0 && <i className="messenger-unread">{Math.min(unreadCount, 99)}</i>}
+      </button>
+    </div>
+  );
 }

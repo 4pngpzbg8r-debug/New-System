@@ -1,7 +1,7 @@
 import { rows, fromJson } from '@/server/db.server';
 import { json, requireUser, type Role } from '@/server/http.server';
 import { publicImageUrl } from '@/server/api/storage.server';
-import { buildBusinessInsights } from '@/server/domain/businessInsights';
+import { buildBusinessInsights, buildExpandedInsights } from '@/server/domain/businessInsights';
 import type { ApiRoute } from '@/server/api/router.server';
 
 function jsonValue(value: unknown, fallback: any = []) { return fromJson(value, fallback); }
@@ -38,71 +38,492 @@ function isIsoBusinessDate(value: string) {
   return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day;
 }
 
+const formatQty = (milli: number) => (milli / 1000).toFixed(3);
+
+function computeReservedByItem(openLines: any[]) {
+  const reserved = new Map<string, number>();
+  for (const line of openLines) {
+    const snap = jsonValue(line.recipe_snapshot_json, null);
+    const qty = Number(line.quantity || 0);
+    if (!snap || !Array.isArray(snap.ingredients) || qty <= 0) continue;
+    for (const ing of snap.ingredients) {
+      const perServing = Number(ing.amountMilli || 0);
+      const waste = Number(ing.wastePercent || 0);
+      if (!ing.inventoryItemId || perServing <= 0) continue;
+      const milli = Math.round(perServing * qty * (100 + waste) / 100);
+      reserved.set(String(ing.inventoryItemId), (reserved.get(String(ing.inventoryItemId)) || 0) + milli);
+    }
+  }
+  return reserved;
+}
+
+function computeKidsLiveMetrics(activeTickets: any[], completedTodayTickets: any[] = []) {
+  const now = Date.now();
+  let insideChildren = 0;
+  let approachingCount = 0;
+  let expiredCount = 0;
+  let expectedRevenueMinor = 0;
+  let collectedActiveMinor = 0;
+  let outstandingActiveMinor = 0;
+
+  for (const t of activeTickets) {
+    const kidsCount = 1 + Number(t.siblings || 0);
+    insideChildren += kidsCount;
+    const endMs = Date.parse(String(t.expected_end_at || ''));
+    if (Number.isFinite(endMs)) {
+      const remMin = (endMs - now) / 60_000;
+      if (remMin <= 0) expiredCount += 1;
+      else if (remMin <= 30) approachingCount += 1;
+    }
+    const total = Number(t.total_minor || 0);
+    const paid = Number(t.paid_minor || 0);
+    expectedRevenueMinor += total;
+    collectedActiveMinor += paid;
+    outstandingActiveMinor += Math.max(0, total - paid);
+  }
+
+  const allForAvg = [...activeTickets, ...completedTodayTickets];
+  const avgDurationMinutes = allForAvg.length
+    ? allForAvg.reduce((sum, x) => sum + Number(x.duration_minutes || 0), 0) / allForAvg.length
+    : 0;
+
+  return {
+    insideChildren,
+    activeTickets: activeTickets.length,
+    approachingCount,
+    expiredCount,
+    avgDurationMinutes: Math.round(avgDurationMinutes),
+    expectedRevenueMinor,
+    collectedActiveMinor,
+    outstandingActiveMinor,
+  };
+}
+
 async function bootstrap(request: Request): Promise<Response> {
   const actor = await requireUser(request);
-    const user = actor; const role = user.role as Role;
-    const [state] = await rows('SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1');
-    const [pr] = await rows('SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, version FROM pricing_config WHERE id = 1');
-    const shifts = await rows(
-      role === 'management' ? 'SELECT * FROM shifts ORDER BY opened_at DESC LIMIT 30' : 'SELECT * FROM shifts WHERE area = ? ORDER BY opened_at DESC LIMIT 20',
-      role === 'management' ? [] : [role === 'kids_cashier' ? 'kids' : 'cafe'],
+  const user = actor;
+  const role = user.role as Role;
+  const [state] = await rows(
+    'SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1',
+  );
+  const [pr] = await rows(
+    'SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1',
+  );
+  const shifts = await rows(
+    role === 'management' ? 'SELECT * FROM shifts ORDER BY opened_at DESC LIMIT 30' : 'SELECT * FROM shifts WHERE area = ? ORDER BY opened_at DESC LIMIT 20',
+    role === 'management' ? [] : [role === 'kids_cashier' ? 'kids' : 'cafe'],
+  );
+
+  const cafeCharges = {
+    serviceEnabled: Boolean(pr?.cafe_service_enabled ?? false),
+    servicePercent: Number(pr?.cafe_service_percent ?? 12),
+    vatEnabled: Boolean(pr?.cafe_vat_enabled ?? false),
+    vatPercent: Number(pr?.cafe_vat_percent ?? 14),
+    kidsVatEnabled: Boolean(pr?.kids_vat_enabled ?? false),
+    kidsVatPercent: Number(pr?.kids_vat_percent ?? 14),
+    version: Number(pr?.cafe_charges_version ?? 1),
+  };
+
+  const result: Record<string, any> = {
+    user: { id: user.id, email: user.email, username: user.username, name: user.display_name, role, isOwner: user.is_owner },
+    membershipEnabled: Boolean(state?.memberships_enabled),
+    cafeCharges,
+    pricing: pr ? {
+      currency: pr.currency,
+      timezone: pr.timezone,
+      intervalMinutes: Number(pr.interval_minutes),
+      intervalRates: jsonValue(pr.interval_rates),
+      promotions: jsonValue(pr.promotions),
+      membershipEnabled: Boolean(pr.membership_enabled),
+      membershipDiscountPercent: Number(pr.membership_discount_percent),
+      siblingDiscountPercent: Number(pr.sibling_discount_percent ?? 10),
+      companionFreeCount: Number(pr.companion_free_count ?? 1),
+      companionFeeMinor: Number(pr.companion_fee_minor ?? 5000),
+      overtimeGraceMinutes: Number(pr.overtime_grace_minutes ?? 15),
+      overtimeHalfHourMinor: pr.overtime_half_hour_minor == null ? null : Number(pr.overtime_half_hour_minor),
+      kidsVatEnabled: Boolean(pr.kids_vat_enabled ?? false),
+      kidsVatPercent: Number(pr.kids_vat_percent ?? 14),
+      version: Number(pr.version),
+    } : null,
+    shifts,
+  };
+
+  let activeTicketsRaw: any[] = [];
+  let activeMembershipsRaw: any[] = [];
+
+  if (role === 'management' || role === 'kids_cashier') {
+    activeTicketsRaw = await rows(
+      'SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, vat_enabled, vat_percent, vat_minor, total_minor, paid_minor, currency, membership_id, shift_id, notes FROM kids_tickets WHERE status = \'active\' ORDER BY started_at DESC LIMIT 250',
     );
-    const result: Record<string, any> = {
-      user: { id: user.id, email: user.email, name: user.display_name, role },
-      membershipEnabled: Boolean(state?.memberships_enabled),
-      pricing: pr ? { currency: pr.currency, timezone: pr.timezone, intervalMinutes: Number(pr.interval_minutes), intervalRates: jsonValue(pr.interval_rates), promotions: jsonValue(pr.promotions), membershipEnabled: Boolean(pr.membership_enabled), membershipDiscountPercent: Number(pr.membership_discount_percent), siblingDiscountPercent: Number(pr.sibling_discount_percent ?? 10), companionFreeCount: Number(pr.companion_free_count ?? 1), companionFeeMinor: Number(pr.companion_fee_minor ?? 5000), overtimeGraceMinutes: Number(pr.overtime_grace_minutes ?? 15), overtimeHalfHourMinor: pr.overtime_half_hour_minor == null ? null : Number(pr.overtime_half_hour_minor), version: Number(pr.version) } : null,
-      shifts,
+    result.tickets = activeTicketsRaw.map((x: any) => ({
+      id: x.id,
+      code: Number(x.code),
+      businessDate: x.business_date,
+      dailyNumber: x.daily_number == null ? null : Number(x.daily_number),
+      ticketNumber: x.daily_number == null ? Number(x.code) : Number(x.daily_number),
+      invoiceNumber: x.invoice_number || null,
+      receiptSnapshot: jsonValue(x.receipt_snapshot_json, null),
+      childName: x.child_name,
+      childAge: x.child_age == null ? null : Number(x.child_age),
+      parentName: x.parent_name,
+      parentPhone: x.parent_phone,
+      customerId: x.customer_id,
+      siblings: Number(x.siblings),
+      siblingNames: jsonValue(x.sibling_names_json, []),
+      supervisors: Number(x.supervisors),
+      companionCount: x.companion_count == null ? Number(x.supervisors) : Number(x.companion_count),
+      durationMinutes: Number(x.duration_minutes),
+      startedAt: x.started_at,
+      expectedEndAt: x.expected_end_at,
+      expirationNotifiedAt: x.expiration_notified_at,
+      overtimeBilledIntervals: Number(x.overtime_billed_intervals || 0),
+      status: x.status,
+      baseMinor: Number(x.base_minor),
+      discountMinor: Number(x.discount_minor),
+      vatEnabled: Boolean(x.vat_enabled),
+      vatPercent: Number(x.vat_percent ?? 0),
+      vatMinor: Number(x.vat_minor ?? 0),
+      totalMinor: Number(x.total_minor),
+      paidMinor: Number(x.paid_minor),
+      currency: x.currency,
+      membershipId: x.membership_id,
+      shiftId: x.shift_id,
+      notes: x.notes ?? null,
+    }));
+    const customers = await rows('SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200');
+    result.customers = customers;
+    if (state?.memberships_enabled) {
+      const plans = await rows('SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100');
+      activeMembershipsRaw = await rows(
+        'SELECT m.id, m.customer_id, c.name AS customer_name, c.phone AS customer_phone, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot, m.child_name, m.child_age, m.member_code, m.photo_key FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200',
+      );
+      result.membershipPlans = plans.map((x: any) => ({ ...x, priceMinor: Number(x.price_minor), validityDays: Number(x.validity_days), discountPercent: Number(x.discount_percent), usageLimit: x.usage_limit === null ? null : Number(x.usage_limit) }));
+      result.memberships = activeMembershipsRaw.map((x: any) => ({
+        id: x.id,
+        customerId: x.customer_id,
+        customerName: x.customer_name,
+        customerPhone: x.customer_phone ?? null,
+        planId: x.plan_id,
+        planName: x.plan_name,
+        startsAt: x.starts_at,
+        expiresAt: x.expires_at,
+        status: x.status,
+        usesCount: Number(x.uses_count),
+        usageLimit: x.usage_limit === null ? null : Number(x.usage_limit),
+        planSnapshot: jsonValue(x.plan_snapshot, {}),
+        childName: x.child_name ?? null,
+        childAge: x.child_age == null ? null : Number(x.child_age),
+        memberCode: x.member_code ?? null,
+        photoKey: x.photo_key ?? null,
+        photoUrl: x.photo_key ? publicImageUrl(String(x.photo_key)) : null,
+      }));
+    }
+  }
+
+  let openOrdersRaw: any[] = [];
+  if (role === 'management' || role === 'cafe_cashier') {
+    const categories = await rows('SELECT id, name, name_ar, sort_order FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name');
+    const items = await rows('SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name');
+    result.menu = {
+      categories,
+      items: items.map((x: any) => ({
+        id: x.id,
+        categoryId: x.category_id,
+        name: x.name,
+        nameAr: x.name_ar,
+        description: x.description,
+        priceMinor: Number(x.price_minor),
+        currency: x.currency,
+        variants: jsonValue(x.variants_json),
+        addons: jsonValue(x.addons_json),
+        imageKey: x.image_key || null,
+        imageUrl: x.image_key ? publicImageUrl(x.image_key) : null,
+        active: Boolean(x.active),
+      })),
     };
-    if (role === 'management' || role === 'kids_cashier') {
-      const tickets = await rows('SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, total_minor, paid_minor, currency, membership_id, shift_id FROM kids_tickets WHERE status = \'active\' ORDER BY started_at DESC LIMIT 250');
-      result.tickets = tickets.map((x: any) => ({ id: x.id, code: Number(x.code), businessDate: x.business_date, dailyNumber: x.daily_number == null ? null : Number(x.daily_number), ticketNumber: x.daily_number == null ? Number(x.code) : Number(x.daily_number), invoiceNumber: x.invoice_number || null, receiptSnapshot: jsonValue(x.receipt_snapshot_json, null), childName: x.child_name, childAge: x.child_age == null ? null : Number(x.child_age), parentName: x.parent_name, parentPhone: x.parent_phone, customerId: x.customer_id, siblings: Number(x.siblings), siblingNames: jsonValue(x.sibling_names_json, []), supervisors: Number(x.supervisors), companionCount: x.companion_count == null ? Number(x.supervisors) : Number(x.companion_count), durationMinutes: Number(x.duration_minutes), startedAt: x.started_at, expectedEndAt: x.expected_end_at, expirationNotifiedAt: x.expiration_notified_at, overtimeBilledIntervals: Number(x.overtime_billed_intervals || 0), status: x.status, baseMinor: Number(x.base_minor), discountMinor: Number(x.discount_minor), totalMinor: Number(x.total_minor), paidMinor: Number(x.paid_minor), currency: x.currency, membershipId: x.membership_id, shiftId: x.shift_id }));
-      const customers = await rows('SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200');
-      result.customers = customers;
-      if (Boolean(state?.memberships_enabled)) {
-        const plans = await rows('SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100');
-        const memberships = await rows('SELECT m.id, m.customer_id, c.name AS customer_name, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200');
-        result.membershipPlans = plans.map((x: any) => ({ ...x, priceMinor: Number(x.price_minor), validityDays: Number(x.validity_days), discountPercent: Number(x.discount_percent), usageLimit: x.usage_limit === null ? null : Number(x.usage_limit) }));
-        result.memberships = memberships.map((x: any) => ({ id: x.id, customerId: x.customer_id, customerName: x.customer_name, planId: x.plan_id, planName: x.plan_name, startsAt: x.starts_at, expiresAt: x.expires_at, status: x.status, usesCount: Number(x.uses_count), usageLimit: x.usage_limit === null ? null : Number(x.usage_limit), planSnapshot: jsonValue(x.plan_snapshot, {}) }));
+    openOrdersRaw = await rows(
+      'SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN (\'paid\',\'cancelled\',\'refunded\') ORDER BY o.created_at DESC LIMIT 200',
+    );
+    const openOrderIds = openOrdersRaw.map((o: any) => String(o.id));
+    const itemsByOrder = new Map<string, any[]>();
+    if (openOrderIds.length) {
+      const orderLines = await rows(
+        `SELECT * FROM cafe_order_items WHERE order_id IN (${openOrderIds.map(() => '?').join(',')}) ORDER BY created_at, id`,
+        openOrderIds,
+      );
+      for (const line of orderLines as any[]) {
+        const oid = String(line.order_id);
+        const list = itemsByOrder.get(oid) || [];
+        list.push({
+          id: line.id,
+          menuItemId: line.menu_item_id,
+          name: line.name_snapshot,
+          category: line.category_snapshot,
+          quantity: Number(line.quantity),
+          unitMinor: Number(line.unit_minor),
+          lineMinor: Number(line.line_minor),
+          modifiers: jsonValue(line.modifiers_snapshot, []),
+          notes: line.notes ?? null,
+        });
+        itemsByOrder.set(oid, list);
       }
     }
-    if (role === 'management' || role === 'cafe_cashier') {
-      const categories = await rows('SELECT id, name, name_ar, sort_order FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name');
-      const items = await rows('SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name');
-      result.menu = { categories, items: items.map((x: any) => ({ id: x.id, categoryId: x.category_id, name: x.name, nameAr: x.name_ar, description: x.description, priceMinor: Number(x.price_minor), currency: x.currency, variants: jsonValue(x.variants_json), addons: jsonValue(x.addons_json), imageKey: x.image_key || null, imageUrl: x.image_key ? publicImageUrl(x.image_key) : null, active: Boolean(x.active) })) };
-      const orders = await rows('SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN (\'paid\',\'cancelled\',\'refunded\') ORDER BY o.created_at DESC LIMIT 200');
-      result.orders = orders.map((x: any) => ({ id: x.id, stationLabel: x.station_label, status: x.status, subtotalMinor: Number(x.subtotal_minor), discountMinor: Number(x.discount_minor), totalMinor: Number(x.total_minor), paidMinor: Number(x.paid_minor), currency: x.currency, paymentMethod: x.payment_method, shiftId: x.shift_id, version: Number(x.version), itemCount: Number(x.item_count), createdAt: x.created_at }));
+    result.orders = openOrdersRaw.map((x: any) => ({
+      id: x.id,
+      tableId: x.table_id == null ? null : Number(x.table_id),
+      stationLabel: x.station_label,
+      status: x.status,
+      subtotalMinor: Number(x.subtotal_minor),
+      discountMinor: Number(x.discount_minor),
+      serviceChargeEnabled: Boolean(x.service_charge_enabled),
+      serviceChargePercent: Number(x.service_charge_percent ?? 0),
+      serviceChargeMinor: Number(x.service_charge_minor ?? 0),
+      vatEnabled: Boolean(x.vat_enabled),
+      vatPercent: Number(x.vat_percent ?? 0),
+      vatMinor: Number(x.vat_minor ?? 0),
+      totalMinor: Number(x.total_minor),
+      paidMinor: Number(x.paid_minor),
+      dueMinor: Math.max(0, Number(x.total_minor) - Number(x.paid_minor)),
+      currency: x.currency,
+      paymentMethod: x.payment_method,
+      shiftId: x.shift_id,
+      version: Number(x.version),
+      invoiceNumber: x.invoice_number ?? null,
+      itemCount: Number(x.item_count),
+      items: itemsByOrder.get(String(x.id)) || [],
+      createdAt: x.created_at,
+    }));
+    const tableRows = await rows(
+      `SELECT id, label, sort_order, active, version, created_at, updated_at FROM cafe_tables ${role === 'management' ? '' : 'WHERE active=TRUE'} ORDER BY sort_order, id LIMIT 500`,
+    );
+    const activeByTable = new Map<number, any>();
+    for (const o of result.orders) {
+      if (o.tableId != null && !activeByTable.has(o.tableId)) activeByTable.set(o.tableId, o);
     }
-    if (role === 'management') {
-      const users = await rows('SELECT id, email, display_name, role, active, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name');
-      const inventory = await rows('SELECT id, name, unit, quantity, reorder_level, active, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300');
-      const messages = await rows('SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100');
-      result.users = users; result.inventory = inventory; result.messages = messages.map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
-    } else {
-      const channel = role === 'kids_cashier' ? 'kids' : 'cafe';
-      const messages = await rows('SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE m.channel IN (\'team\', ?) ORDER BY m.created_at DESC LIMIT 100', [channel]);
-      result.messages = messages.filter((x: any) => jsonValue(x.audience_json, []).includes(role)).map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
-    }
-    return json(result);
+    result.cafeTables = (tableRows as any[]).map((t) => {
+      const activeOrder = activeByTable.get(Number(t.id)) || null;
+      return {
+        id: Number(t.id),
+        label: String(t.label),
+        sortOrder: Number(t.sort_order),
+        active: Boolean(t.active),
+        version: Number(t.version),
+        occupied: Boolean(activeOrder),
+        activeOrderId: activeOrder?.id || null,
+        activeOrderTotalMinor: activeOrder?.totalMinor ?? null,
+        activeOrderItemCount: activeOrder?.itemCount ?? 0,
+        activeOrderCreatedAt: activeOrder?.createdAt ?? null,
+        activeOrderStatus: activeOrder?.status ?? null,
+      };
+    });
+  }
 
+  if (role === 'management') {
+    const users = await rows('SELECT id, email, username, display_name, role, active, is_owner, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name');
+    const inventoryRows = await rows(
+      'SELECT id, name, unit, quantity, reorder_level, active, version, category, sku, supplier, low_stock_acknowledged_at, low_stock_acknowledged_by, low_stock_acknowledged_version, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300',
+    );
+    const openRecipeLines = await rows(
+      `SELECT oi.quantity, oi.recipe_snapshot_json
+       FROM cafe_order_items oi
+       JOIN cafe_orders o ON o.id=oi.order_id
+       WHERE o.status IN ('open','sent','preparing','ready','served')
+         AND oi.recipe_deducted_at IS NULL
+         AND oi.recipe_snapshot_json IS NOT NULL`,
+    );
+    const reservedByItem = computeReservedByItem(openRecipeLines as any[]);
+    const enrichedInventory = (inventoryRows as any[]).map((row) => {
+      const qty = Number(row.quantity || 0);
+      const reorder = row.reorder_level == null ? null : Number(row.reorder_level);
+      const reservedMilli = reservedByItem.get(String(row.id)) || 0;
+      const availableMilli = Math.max(0, Math.round(qty * 1000) - reservedMilli);
+      const belowReorder = Boolean(row.active && reorder !== null && qty <= reorder);
+      const lowStockAckAt = row.low_stock_acknowledged_at || null;
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        unit: String(row.unit),
+        quantity: qty.toFixed(3),
+        reserved: formatQty(reservedMilli),
+        available: formatQty(availableMilli),
+        reorderLevel: reorder == null ? null : reorder.toFixed(3),
+        reorder_level: row.reorder_level,
+        active: Boolean(row.active),
+        version: Number(row.version),
+        category: row.category ?? null,
+        sku: row.sku ?? null,
+        supplier: row.supplier ?? null,
+        belowReorder,
+        lowStockAckAt,
+        lowStockAckBy: row.low_stock_acknowledged_by ?? null,
+        alertUnacknowledged: Boolean(belowReorder && !lowStockAckAt),
+        updated_at: row.updated_at,
+        updatedAt: row.updated_at,
+      };
+    });
+
+    const messages = await rows(
+      'SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100',
+    );
+    result.users = users;
+    result.inventory = enrichedInventory;
+    result.lowStockItems = enrichedInventory.filter((item) => item.belowReorder);
+    result.messages = messages.map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
+
+    // Live Dashboard Control Center Summary
+    const timezone = String(pr?.timezone || 'Africa/Cairo');
+    const currency = String(pr?.currency || 'EGP');
+    const todayWin = businessDayWindow(timezone);
+    const sevenDaysAgoIso = new Date(todayWin.start.getTime() - 6 * 86_400_000).toISOString();
+    const sevenDaysStart = businessDayWindow(timezone, new Date(todayWin.start.getTime() - 6 * 86_400_000)).start;
+    const yesterdayStart = businessDayWindow(timezone, new Date(todayWin.start.getTime() - 86_400_000)).start;
+
+    const todayPaymentsRaw = await rows(
+      'SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, method, currency',
+      [todayWin.start, todayWin.end],
+    );
+    const prevDayPaymentsRaw = await rows(
+      'SELECT business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, currency',
+      [yesterdayStart, todayWin.start],
+    );
+    const recentDailyRaw = await rows(
+      `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day, business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
+       FROM payments WHERE created_at >= ? AND created_at < ?
+       GROUP BY day, business_type, kind, currency ORDER BY day, business_type`,
+      [timezone, sevenDaysStart, todayWin.end],
+    );
+    const completedKidsToday = await rows(
+      'SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ? AND status <> \'active\'',
+      [todayWin.start, todayWin.end],
+    );
+    const topCafeRaw = await rows(
+      `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
+       FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
+       WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
+       GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 5`,
+      [todayWin.start, todayWin.end],
+    );
+    const waste7dRaw = await rows(
+      `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
+       FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
+       WHERE m.created_at >= ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
+       GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 5`,
+      [sevenDaysAgoIso],
+    );
+
+    const todayPayments = (todayPaymentsRaw as any[]).map((x) => ({
+      business_type: x.business_type,
+      kind: x.kind,
+      method: x.method,
+      currency: x.currency,
+      totalMinor: Number(x.total_minor),
+      count: Number(x.count),
+    }));
+    const prevDayPayments = (prevDayPaymentsRaw as any[]).map((x) => ({
+      business_type: x.business_type,
+      kind: x.kind,
+      currency: x.currency,
+      totalMinor: Number(x.total_minor),
+      count: Number(x.count),
+    }));
+    const kidsOverview = computeKidsLiveMetrics(activeTicketsRaw, completedKidsToday as any[]);
+    const topMenuItems = (topCafeRaw as any[]).map((x) => ({
+      name: String(x.name),
+      quantity: Number(x.qty || 0),
+      revenueMinor: Number(x.revenue_minor || 0),
+    }));
+    const wasteSignals = (waste7dRaw as any[]).map((x) => ({
+      itemName: String(x.item_name),
+      unit: String(x.unit),
+      wasteQty: Number(x.waste_milli || 0) / 1000,
+    }));
+    const lowStockCount = enrichedInventory.filter((x) => x.belowReorder && Number(x.quantity) > 0).length;
+    const outOfStockCount = enrichedInventory.filter((x) => x.active && Number(x.quantity) <= 0).length;
+    const unackLowStockCount = enrichedInventory.filter((x) => x.alertUnacknowledged).length;
+
+    const nowMs = Date.now();
+    const soonThresholdMs = nowMs + 7 * 86_400_000;
+    const activeMembersCount = activeMembershipsRaw.filter((m) => m.status === 'active').length;
+    const expiringSoonCount = activeMembershipsRaw.filter((m) => {
+      if (m.status !== 'active' || !m.expires_at) return false;
+      const exp = Date.parse(String(m.expires_at));
+      return Number.isFinite(exp) && exp > nowMs && exp <= soonThresholdMs;
+    }).length;
+    const openShiftsCount = (shifts as any[]).filter((s) => s.status === 'open').length;
+    const activeStaffCount = (users as any[]).filter((u) => u.active).length;
+
+    const cafeOverview = {
+      openOrders: openOrdersRaw.length,
+      openRevenueMinor: openOrdersRaw.reduce((sum, o) => sum + Number(o.total_minor || 0), 0),
+      occupiedTables: (result.cafeTables || []).filter((t: any) => t.occupied).length,
+      totalTables: (result.cafeTables || []).filter((t: any) => t.active).length,
+    };
+
+    const expandedInsights = buildExpandedInsights({
+      payments: todayPayments,
+      previousPayments: prevDayPayments,
+      inventory: { lowStock: lowStockCount, outOfStock: outOfStockCount, unacknowledgedLowStock: unackLowStockCount },
+      kidsMetrics: kidsOverview,
+      cafeMetrics: { openOrders: cafeOverview.openOrders, openRevenueMinor: cafeOverview.openRevenueMinor, topItems: topMenuItems },
+      wasteSignals,
+      membershipMetrics: { activeCount: activeMembersCount, expiringSoonCount },
+      staffActivity: { activeStaffCount, openShiftsCount },
+      currency,
+    });
+
+    result.dashboardSummary = {
+      businessDate: todayWin.date,
+      timezone,
+      currency,
+      todayPayments,
+      recentDailyPayments: (recentDailyRaw as any[]).map((x) => ({
+        day: x.day,
+        businessType: x.business_type,
+        kind: x.kind,
+        currency: x.currency,
+        totalMinor: Number(x.total_minor),
+        count: Number(x.count),
+      })),
+      kidsOverview,
+      cafeOverview,
+      topMenuItems,
+      wasteSignals,
+      lowStock: { totalLow: lowStockCount, outOfStock: outOfStockCount, unacknowledged: unackLowStockCount },
+      membershipStats: { activeCount: activeMembersCount, expiringSoonCount },
+      staffActivity: { activeStaffCount, openShiftsCount },
+      expandedInsights,
+    };
+  } else {
+    const channel = role === 'kids_cashier' ? 'kids' : 'cafe';
+    const messages = await rows(
+      'SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE (m.channel IN (\'team\', ?) OR m.recipient_id = ? OR m.sender_id = ?) ORDER BY m.created_at DESC LIMIT 100',
+      [channel, user.id, user.id],
+    );
+    result.messages = messages
+      .filter((x: any) => x.sender_id === user.id || x.recipient_id === user.id || jsonValue(x.audience_json, []).includes(role))
+      .map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
+  }
+
+  return json(result);
 }
 
 async function audit(request: Request): Promise<Response> {
   await requireUser(request, ['management']);
-    const values = new URL(request.url).searchParams.getAll('limit');
-    const limit = values.length === 1 ? Number(values[0]) : 100;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return json({ error: 'invalid_audit_limit' }, 400);
-    const entries = await rows(
-      'SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,u.display_name AS actor_name,u.email AS actor_email FROM audit_log a LEFT JOIN app_users u ON u.id=a.actor_id ORDER BY a.created_at DESC,a.id DESC LIMIT ?',
-      [limit],
-    );
-    return json({ entries: entries.map((row: any) => ({ id: row.id, actorId: row.actor_id, actorName: row.actor_name, actorEmail: row.actor_email, action: row.action, entity: row.entity, entityId: row.entity_id, before: jsonValue(row.before_json, null), after: jsonValue(row.after_json, null), createdAt: row.created_at })) });
-
+  const values = new URL(request.url).searchParams.getAll('limit');
+  const limit = values.length === 1 ? Number(values[0]) : 100;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return json({ error: 'invalid_audit_limit' }, 400);
+  const entries = await rows(
+    'SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,u.display_name AS actor_name,u.email AS actor_email FROM audit_log a LEFT JOIN app_users u ON u.id=a.actor_id ORDER BY a.created_at DESC,a.id DESC LIMIT ?',
+    [limit],
+  );
+  return json({ entries: entries.map((row: any) => ({ id: row.id, actorId: row.actor_id, actorName: row.actor_name, actorEmail: row.actor_email, action: row.action, entity: row.entity, entityId: row.entity_id, before: jsonValue(row.before_json, null), after: jsonValue(row.after_json, null), createdAt: row.created_at })) });
 }
 
 async function dailyReport(request: Request): Promise<Response> {
   await requireUser(request, ['management']);
   const [config] = await rows('SELECT timezone, currency FROM pricing_config WHERE id=1');
   const timezone = String(config?.timezone || 'Africa/Cairo');
+  const currency = String(config?.currency || 'EGP');
   const search = new URL(request.url).searchParams;
   const today = businessDayWindow(timezone).date;
   const from = search.get('from') || today;
@@ -147,10 +568,10 @@ async function dailyReport(request: Request): Promise<Response> {
     [start, end],
   );
   const cashMovements = await rows(
-    `SELECT s.area,direction,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
+    `SELECT s.area,m.direction,m.currency,SUM(m.amount_minor) AS total_minor,COUNT(*) AS count
      FROM cash_movements m JOIN shifts s ON s.id=m.shift_id
-     WHERE m.created_at >= ? AND m.created_at < ?${businessType === 'all' ? '' : " AND s.area=?"}
-     GROUP BY s.area,direction,currency ORDER BY s.area,direction,currency`,
+     WHERE m.created_at >= ? AND m.created_at < ?${businessType === 'all' ? '' : ' AND s.area=?'}
+     GROUP BY s.area,m.direction,m.currency ORDER BY s.area,m.direction,m.currency`,
     businessType === 'all' ? [start, end] : [start, end, businessType === 'kids_ticket' ? 'kids' : 'cafe'],
   );
   const inventoryMovements = await rows(
@@ -161,7 +582,7 @@ async function dailyReport(request: Request): Promise<Response> {
     [start, end],
   );
   const stockRows = await rows(
-    'SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level',
+    'SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock, COUNT(*) FILTER (WHERE low_stock_acknowledged_at IS NULL) AS unack_low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level',
   );
   const stock = stockRows[0] || {};
 
@@ -171,41 +592,113 @@ async function dailyReport(request: Request): Promise<Response> {
   const priorStart = businessDateWindow(priorFromDate, timezone).start;
   const priorEnd = businessDateWindow(priorToDate, timezone).end;
   const previousPayments = await rows(
-    `SELECT kind,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
+    `SELECT business_type,kind,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
      FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
-     GROUP BY kind,currency ORDER BY kind,currency`,
+     GROUP BY business_type,kind,currency ORDER BY kind,currency`,
     businessType === 'all' ? [priorStart, priorEnd] : [priorStart, priorEnd, businessType],
   );
+
+  // Expanded operational & analytical slices
+  const activeTickets = await rows(
+    'SELECT siblings, expected_end_at, duration_minutes, total_minor, paid_minor FROM kids_tickets WHERE status=\'active\'',
+  );
+  const rangeTickets = await rows(
+    'SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ?',
+    [start, end],
+  );
+  const kidsOverview = computeKidsLiveMetrics(activeTickets as any[], rangeTickets as any[]);
+  const openOrdersSummary = await rows(
+    'SELECT COUNT(*) AS count, COALESCE(SUM(total_minor), 0) AS open_revenue_minor FROM cafe_orders WHERE status IN (\'open\',\'sent\',\'preparing\',\'ready\',\'served\')',
+  );
+  const topCafeRaw = await rows(
+    `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
+     FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
+     WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
+     GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 8`,
+    [start, end],
+  );
+  const wasteRaw = await rows(
+    `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
+     FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
+     WHERE m.created_at >= ? AND m.created_at < ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
+     GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 8`,
+    [start, end],
+  );
+  const membershipRow = (await rows(
+    `SELECT COUNT(*) FILTER (WHERE status='active') AS active_count,
+            COUNT(*) FILTER (WHERE status='active' AND expires_at > NOW() AND expires_at <= NOW() + INTERVAL '7 days') AS expiring_soon_count
+     FROM memberships`,
+  ))[0] || {};
+  const staffRow = (await rows(
+    `SELECT (SELECT COUNT(*) FROM app_users WHERE active=TRUE) AS active_staff,
+            (SELECT COUNT(*) FROM shifts WHERE status='open') AS open_shifts`,
+  ))[0] || {};
+
   const paymentResult = payments.map((x: any) => ({ ...x, totalMinor: Number(x.total_minor), count: Number(x.count) }));
+  const previousPaymentResult = previousPayments.map((x: any) => ({ business_type: x.business_type, kind: x.kind, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) }));
   const lowStock = Number(stock.low_stock || 0);
   const outOfStock = Number(stock.out_of_stock || 0);
+  const unacknowledgedLowStock = Number(stock.unack_low_stock || 0);
+  const topMenuItems = (topCafeRaw as any[]).map((x) => ({ name: String(x.name), quantity: Number(x.qty || 0), revenueMinor: Number(x.revenue_minor || 0) }));
+  const wasteSignals = (wasteRaw as any[]).map((x) => ({ itemName: String(x.item_name), unit: String(x.unit), wasteQty: Number(x.waste_milli || 0) / 1000 }));
+  const cafeOverview = {
+    openOrders: Number(openOrdersSummary[0]?.count || 0),
+    openRevenueMinor: Number(openOrdersSummary[0]?.open_revenue_minor || 0),
+    topItems: topMenuItems,
+  };
+  const membershipStats = {
+    activeCount: Number(membershipRow.active_count || 0),
+    expiringSoonCount: Number(membershipRow.expiring_soon_count || 0),
+  };
+  const staffActivity = {
+    activeStaffCount: Number(staffRow.active_staff || 0),
+    openShiftsCount: Number(staffRow.open_shifts || 0),
+  };
+
   const netSales = new Map<string, number>();
   for (const payment of paymentResult) {
     const sign = payment.kind === 'refund' ? -1 : payment.kind === 'payment' ? 1 : 0;
     netSales.set(payment.currency, (netSales.get(payment.currency) || 0) + sign * payment.totalMinor);
   }
+
   return json({
     date: from === to ? from : null,
     from,
     to,
     timezone,
-    currency: config?.currency || 'EGP',
+    currency,
     businessType,
     payments: paymentResult,
     dailyPayments: dailyPayments.map((x: any) => ({ day: x.day, businessType: x.business_type, kind: x.kind, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) })),
-    previousPayments: previousPayments.map((x: any) => ({ kind: x.kind, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) })),
+    previousPayments: previousPaymentResult,
     previousFrom: priorFromDate,
     previousTo: priorToDate,
     tickets: tickets.map((x: any) => ({ status: x.status, count: Number(x.count) })),
     orders: orders.map((x: any) => ({ status: x.status, count: Number(x.count) })),
     cashMovements: cashMovements.map((x: any) => ({ area: x.area, direction: x.direction, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) })),
     inventoryMovements: inventoryMovements.map((x: any) => ({ itemName: x.item_name, unit: x.unit, type: x.movement_type, delta: Number(x.delta_milli) / 1000, count: Number(x.count) })),
-    inventory: { lowStock, outOfStock },
-    netSales: [...netSales].map(([currency, totalMinor]) => ({ currency, totalMinor })),
+    inventory: { lowStock, outOfStock, unacknowledgedLowStock },
+    netSales: [...netSales].map(([c, totalMinor]) => ({ currency: c, totalMinor })),
     profit: { available: false, reason: 'Recorded expenses and a complete cost basis for every sale are not available; net profit is not calculated.' },
+    kidsOverview,
+    cafeOverview,
+    topMenuItems,
+    wasteSignals,
+    membershipStats,
+    staffActivity,
     insights: buildBusinessInsights(paymentResult, { lowStock, outOfStock }),
+    expandedInsights: buildExpandedInsights({
+      payments: paymentResult,
+      previousPayments: previousPaymentResult,
+      inventory: { lowStock, outOfStock, unacknowledgedLowStock },
+      kidsMetrics: kidsOverview,
+      cafeMetrics: cafeOverview,
+      wasteSignals,
+      membershipMetrics: membershipStats,
+      staffActivity,
+      currency,
+    }),
   });
-
 }
 
 export const routes: ApiRoute[] = [

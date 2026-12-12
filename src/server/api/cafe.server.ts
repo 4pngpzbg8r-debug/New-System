@@ -81,9 +81,14 @@ function nextError(error: any): never {
 function register(method: string, pattern: string, roles: Role[], handler: (req: LegacyRequest, res: LegacyResponse, next: typeof nextError) => Promise<unknown>) {
   routes.push({ method, pattern, handler: async ({ request, params }) => {
     const actor = await authenticate(request, roles);
+    const rawBody = request.method === 'GET' || request.body === null ? '' : await request.text();
+    let parsedBody: any = {};
+    if (rawBody.trim()) {
+      try { parsedBody = JSON.parse(rawBody); } catch { throw new HttpError(400, 'invalid_json', 'Request body must be valid JSON.'); }
+    }
     const req: LegacyRequest = {
       params, query: Object.fromEntries(new URL(request.url).searchParams),
-      body: request.body === null ? {} : await readJson(request), actor, request,
+      body: parsedBody, actor, request,
     };
     let status = 200;
     let response: Response | undefined;
@@ -100,6 +105,7 @@ const cafeRouter = {
   get: (pattern: string, roles: Role[], handler: Parameters<typeof register>[3]) => register('GET', pattern, roles, handler),
   post: (pattern: string, roles: Role[], handler: Parameters<typeof register>[3]) => register('POST', pattern, roles, handler),
   patch: (pattern: string, roles: Role[], handler: Parameters<typeof register>[3]) => register('PATCH', pattern, roles, handler),
+  delete: (pattern: string, roles: Role[], handler: Parameters<typeof register>[3]) => register('DELETE', pattern, roles, handler),
 };
 
 
@@ -254,6 +260,8 @@ const cafeChargeSettingsSchema = z.object({
   servicePercent: z.number().min(0).max(100).multipleOf(0.01),
   vatEnabled: z.boolean(),
   vatPercent: z.number().min(0).max(100).multipleOf(0.01),
+  kidsVatEnabled: z.boolean().optional(),
+  kidsVatPercent: z.number().min(0).max(100).multipleOf(0.01).optional(),
 }).strict();
 
 function chargeSettingsView(row: RowDataPacket) {
@@ -262,27 +270,29 @@ function chargeSettingsView(row: RowDataPacket) {
     servicePercent: Number(row.cafe_service_percent),
     vatEnabled: Boolean(row.cafe_vat_enabled),
     vatPercent: Number(row.cafe_vat_percent),
+    kidsVatEnabled: Boolean(row.kids_vat_enabled ?? false),
+    kidsVatPercent: Number(row.kids_vat_percent ?? 14),
     version: Number(row.cafe_charges_version),
   };
 }
 
-async function getCafeChargeSettings(connection: PoolConnection): Promise<CafeChargeConfig & { version: number }> {
+async function getCafeChargeSettings(connection: PoolConnection): Promise<CafeChargeConfig & { version: number; kidsVatEnabled: boolean; kidsVatPercent: number }> {
   const [settings] = await connection.execute<RowDataPacket[]>(
-    'SELECT cafe_service_enabled,cafe_service_percent,cafe_vat_enabled,cafe_vat_percent,cafe_charges_version FROM pricing_config WHERE id=1',
+    'SELECT cafe_service_enabled,cafe_service_percent,cafe_vat_enabled,cafe_vat_percent,kids_vat_enabled,kids_vat_percent,cafe_charges_version FROM pricing_config WHERE id=1',
   );
   if (!settings[0]) throw new Error('Café charge configuration is missing; apply the latest database migration.');
   return chargeSettingsView(settings[0]);
 }
 
-cafeRouter.get('/api/cafe/charges', manager, async (_req, res, next) => {
+async function handleGetCharges(_req: LegacyRequest, res: LegacyResponse, next: typeof nextError) {
   try {
     return res.json({ charges: await getCafeChargeSettings(pool) });
   } catch (error) {
     return next(error);
   }
-});
+}
 
-cafeRouter.patch('/api/cafe/charges', manager, async (req, res, next) => {
+async function handlePatchCharges(req: LegacyRequest, res: LegacyResponse, next: typeof nextError) {
   const parsed = cafeChargeSettingsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'invalid_cafe_charge_settings', details: parsed.error.issues.map((issue) => issue.message) });
   let key: string;
@@ -294,18 +304,28 @@ cafeRouter.patch('/api/cafe/charges', manager, async (req, res, next) => {
       const duplicate = await findIdempotent<any>(connection, key, actor.id, 'cafe.charges.update');
       if (duplicate) return { response: duplicate, event: null };
       const [settings] = await connection.execute<RowDataPacket[]>(
-        'SELECT cafe_service_enabled,cafe_service_percent,cafe_vat_enabled,cafe_vat_percent,cafe_charges_version FROM pricing_config WHERE id=1 FOR UPDATE',
+        'SELECT cafe_service_enabled,cafe_service_percent,cafe_vat_enabled,cafe_vat_percent,kids_vat_enabled,kids_vat_percent,cafe_charges_version FROM pricing_config WHERE id=1 FOR UPDATE',
       );
       if (!settings[0]) throw new Error('Café charge configuration is missing; apply the latest database migration.');
       const before = chargeSettingsView(settings[0]);
       if (before.version !== parsed.data.expectedVersion) throw Object.assign(new Error('Café charge settings changed on another device; reload before saving.'), { status: 409, code: 'cafe_charge_version_conflict' });
+      const nextKidsVatEnabled = parsed.data.kidsVatEnabled ?? before.kidsVatEnabled;
+      const nextKidsVatPercent = parsed.data.kidsVatPercent ?? before.kidsVatPercent;
       await connection.execute(
-        'UPDATE pricing_config SET cafe_service_enabled=?,cafe_service_percent=?,cafe_vat_enabled=?,cafe_vat_percent=?,cafe_charges_version=cafe_charges_version+1 WHERE id=1',
-        [parsed.data.serviceEnabled, parsed.data.servicePercent, parsed.data.vatEnabled, parsed.data.vatPercent],
+        'UPDATE pricing_config SET cafe_service_enabled=?,cafe_service_percent=?,cafe_vat_enabled=?,cafe_vat_percent=?,kids_vat_enabled=?,kids_vat_percent=?,cafe_charges_version=cafe_charges_version+1 WHERE id=1',
+        [parsed.data.serviceEnabled, parsed.data.servicePercent, parsed.data.vatEnabled, parsed.data.vatPercent, nextKidsVatEnabled, nextKidsVatPercent],
       );
-      const charges = { serviceEnabled: parsed.data.serviceEnabled, servicePercent: parsed.data.servicePercent, vatEnabled: parsed.data.vatEnabled, vatPercent: parsed.data.vatPercent, version: before.version + 1 };
+      const charges = {
+        serviceEnabled: parsed.data.serviceEnabled,
+        servicePercent: parsed.data.servicePercent,
+        vatEnabled: parsed.data.vatEnabled,
+        vatPercent: parsed.data.vatPercent,
+        kidsVatEnabled: nextKidsVatEnabled,
+        kidsVatPercent: nextKidsVatPercent,
+        version: before.version + 1,
+      };
       const response = { charges };
-      const event = await writeEvent(connection, actor.id, 'cafe_settings', 'charges', 'updated', charges, ['management', 'cafe_cashier']);
+      const event = await writeEvent(connection, actor.id, 'cafe_settings', 'charges', 'updated', charges, ['management', 'cafe_cashier', 'kids_cashier']);
       await writeAudit(connection, actor.id, 'cafe.charges_updated', 'pricing_config', '1', before, charges);
       await saveIdempotent(connection, key, actor.id, 'cafe.charges.update', response);
       return { response, event };
@@ -316,7 +336,12 @@ cafeRouter.patch('/api/cafe/charges', manager, async (req, res, next) => {
     if (error?.status) return res.status(error.status).json({ error: error.code || 'cafe_charge_settings_failed', message: error.message });
     return next(error);
   }
-});
+}
+
+cafeRouter.get('/api/cafe/charges', manager, handleGetCharges);
+cafeRouter.patch('/api/cafe/charges', manager, handlePatchCharges);
+cafeRouter.get('/api/settings/charges', manager, handleGetCharges);
+cafeRouter.patch('/api/settings/charges', manager, handlePatchCharges);
 
 async function openCafeShift(connection: PoolConnection) {
   const [rows] = await connection.execute<RowDataPacket[]>('SELECT id,currency FROM shifts WHERE area=\'cafe\' AND status=\'open\' ORDER BY opened_at DESC LIMIT 1 FOR UPDATE');
@@ -551,7 +576,7 @@ cafeRouter.post('/api/cafe/orders/:id/items', cafeUser, async (req, res, next) =
       if (duplicate) return { response: duplicate, event: null };
       const [orders] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_orders WHERE id=? FOR UPDATE', [orderId]);
       const order = orders[0];
-      if (!order || !['open', 'sent', 'preparing'].includes(order.status)) throw Object.assign(new Error('Only an active, unserved order can be changed.'), { status: 409, code: 'order_not_editable' });
+      if (!order || !['open', 'sent', 'preparing', 'ready'].includes(order.status)) throw Object.assign(new Error('Only an active, unsettled invoice can be changed.'), { status: 409, code: 'order_not_editable' });
       if (Number(order.version) !== parsed.data.version) throw Object.assign(new Error('This order changed on another device; refresh it before editing.'), { status: 409, code: 'order_version_conflict' });
       const lines = await buildLines(connection, parsed.data.items);
       if (lines.some((line) => line.currency !== order.currency)) throw Object.assign(new Error('Added items must use the original order currency.'), { status: 409, code: 'mixed_currency_menu' });
@@ -575,6 +600,106 @@ cafeRouter.post('/api/cafe/orders/:id/items', cafeUser, async (req, res, next) =
     return res.json(result.response);
   } catch (error: any) {
     if (error?.status) return res.status(error.status).json({ error: error.code || 'order_update_failed', message: error.message });
+    return next(error);
+  }
+});
+
+const orderLineEditSchema = z.object({
+  quantity: z.number().int().min(1).max(30).optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  version: z.number().int().min(1),
+}).strict();
+
+cafeRouter.patch('/api/cafe/orders/:id/items/:itemId', cafeUser, async (req, res, next) => {
+  const orderId = typeof req.params.id === 'string' ? req.params.id : '';
+  const itemId = typeof req.params.itemId === 'string' ? req.params.itemId : '';
+  if (!UUID.test(orderId) || !UUID.test(itemId)) return res.status(400).json({ error: 'invalid_order_or_item_id' });
+  const parsed = orderLineEditSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_order_line_edit' });
+  let key: string;
+  try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
+  const actor = userOf(req);
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, 'cafe.order.edit_item');
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_orders WHERE id=? FOR UPDATE', [orderId]);
+      const order = orders[0];
+      if (!order || !['open', 'sent', 'preparing', 'ready'].includes(order.status)) throw Object.assign(new Error('Only an active, unsettled invoice can be edited.'), { status: 409, code: 'order_not_editable' });
+      if (Number(order.version) !== parsed.data.version) throw Object.assign(new Error('This order changed on another device; refresh it before editing.'), { status: 409, code: 'order_version_conflict' });
+      const [itemRows] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_order_items WHERE id=? AND order_id=? FOR UPDATE', [itemId, orderId]);
+      const line = itemRows[0];
+      if (!line) throw Object.assign(new Error('Order item not found.'), { status: 404, code: 'order_item_not_found' });
+      const nextQty = parsed.data.quantity ?? Number(line.quantity);
+      const nextNotes = parsed.data.notes !== undefined ? (parsed.data.notes?.trim() || null) : line.notes;
+      const nextLineMinor = Number(line.unit_minor) * nextQty;
+      if (!Number.isSafeInteger(nextLineMinor)) throw Object.assign(new Error('Line total exceeds supported range.'), { status: 400, code: 'money_range' });
+      const deltaMinor = nextLineMinor - Number(line.line_minor);
+      const nextSubtotal = Math.max(0, Number(order.subtotal_minor) + deltaMinor);
+      const charges = calculateCafeCharges(nextSubtotal, Math.min(Number(order.discount_minor), nextSubtotal), {
+        serviceEnabled: Boolean(order.service_charge_enabled),
+        servicePercent: Number(order.service_charge_percent),
+        vatEnabled: Boolean(order.vat_enabled),
+        vatPercent: Number(order.vat_percent),
+      });
+      if (charges.totalMinor < Number(order.paid_minor)) throw Object.assign(new Error('Order total cannot drop below the already paid amount.'), { status: 409, code: 'total_below_paid' });
+      await connection.execute('UPDATE cafe_order_items SET quantity=?,line_minor=?,notes=? WHERE id=?', [nextQty, nextLineMinor, nextNotes, itemId]);
+      await connection.execute('UPDATE cafe_orders SET subtotal_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?', [nextSubtotal, charges.serviceMinor, charges.vatMinor, charges.totalMinor, actor.id, orderId]);
+      const response = { order: await orderView(connection, orderId) };
+      const event = await writeEvent(connection, actor.id, 'order', orderId, 'item_updated', { id: orderId, itemId, totalMinor: charges.totalMinor, version: Number(order.version) + 1 });
+      await writeAudit(connection, actor.id, 'order.item_updated', 'order', orderId, { itemId, quantity: Number(line.quantity), lineMinor: Number(line.line_minor) }, { itemId, quantity: nextQty, lineMinor: nextLineMinor, totalMinor: charges.totalMinor });
+      await saveIdempotent(connection, key, actor.id, 'cafe.order.edit_item', response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status) return res.status(error.status).json({ error: error.code || 'order_line_edit_failed', message: error.message });
+    return next(error);
+  }
+});
+
+cafeRouter.delete('/api/cafe/orders/:id/items/:itemId', cafeUser, async (req, res, next) => {
+  const orderId = typeof req.params.id === 'string' ? req.params.id : '';
+  const itemId = typeof req.params.itemId === 'string' ? req.params.itemId : '';
+  if (!UUID.test(orderId) || !UUID.test(itemId)) return res.status(400).json({ error: 'invalid_order_or_item_id' });
+  const versionParam = Number(req.query.version ?? req.body?.version);
+  let key: string;
+  try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
+  const actor = userOf(req);
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, 'cafe.order.remove_item');
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_orders WHERE id=? FOR UPDATE', [orderId]);
+      const order = orders[0];
+      if (!order || !['open', 'sent', 'preparing', 'ready'].includes(order.status)) throw Object.assign(new Error('Only an active, unsettled invoice can be edited.'), { status: 409, code: 'order_not_editable' });
+      if (Number.isSafeInteger(versionParam) && versionParam >= 1 && Number(order.version) !== versionParam) throw Object.assign(new Error('This order changed on another device; refresh it before editing.'), { status: 409, code: 'order_version_conflict' });
+      const [itemRows] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_order_items WHERE id=? AND order_id=? FOR UPDATE', [itemId, orderId]);
+      const line = itemRows[0];
+      if (!line) throw Object.assign(new Error('Order item not found.'), { status: 404, code: 'order_item_not_found' });
+      const nextSubtotal = Math.max(0, Number(order.subtotal_minor) - Number(line.line_minor));
+      const charges = calculateCafeCharges(nextSubtotal, Math.min(Number(order.discount_minor), nextSubtotal), {
+        serviceEnabled: Boolean(order.service_charge_enabled),
+        servicePercent: Number(order.service_charge_percent),
+        vatEnabled: Boolean(order.vat_enabled),
+        vatPercent: Number(order.vat_percent),
+      });
+      if (charges.totalMinor < Number(order.paid_minor)) throw Object.assign(new Error('Cannot remove item below already paid amount.'), { status: 409, code: 'total_below_paid' });
+      await connection.execute('DELETE FROM cafe_order_items WHERE id=?', [itemId]);
+      await connection.execute('UPDATE cafe_orders SET subtotal_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?', [nextSubtotal, charges.serviceMinor, charges.vatMinor, charges.totalMinor, actor.id, orderId]);
+      const response = { order: await orderView(connection, orderId) };
+      const event = await writeEvent(connection, actor.id, 'order', orderId, 'item_removed', { id: orderId, itemId, totalMinor: charges.totalMinor, version: Number(order.version) + 1 });
+      await writeAudit(connection, actor.id, 'order.item_removed', 'order', orderId, { itemId, name: line.name_snapshot, quantity: Number(line.quantity), lineMinor: Number(line.line_minor) }, { totalMinor: charges.totalMinor });
+      await saveIdempotent(connection, key, actor.id, 'cafe.order.remove_item', response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status) return res.status(error.status).json({ error: error.code || 'order_line_remove_failed', message: error.message });
     return next(error);
   }
 });
@@ -627,7 +752,7 @@ cafeRouter.post('/api/cafe/orders/:id/payments', cafeUser, async (req, res, next
       if (duplicate) return { response: duplicate, event: null, inventoryEvents: [] as any[] };
       const [rows] = await connection.execute<RowDataPacket[]>('SELECT * FROM cafe_orders WHERE id=? FOR UPDATE', [orderId]);
       const order = rows[0];
-      if (!order || order.status !== 'served') throw Object.assign(new Error('Only a served order can be settled.'), { status: 409, code: 'order_not_payable' });
+      if (!order || !['open', 'sent', 'preparing', 'ready', 'served'].includes(order.status)) throw Object.assign(new Error('Only an active, unsettled order can be settled.'), { status: 409, code: 'order_not_payable' });
       const due = Number(order.total_minor) - Number(order.paid_minor);
       if (amount > due) throw Object.assign(new Error('Payment cannot exceed the outstanding amount.'), { status: 400, code: 'overpayment_rejected' });
       const shift = await openCafeShift(connection);

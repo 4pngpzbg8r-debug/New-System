@@ -1,80 +1,126 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LovableMark } from '@lovable.dev/cloud-auth-js/react';
 import { supabase } from '@/integrations/supabase/client';
 import { lovable } from '@/integrations/lovable';
-import { Bell, Coffee, LayoutDashboard, LogOut, Moon, Settings, ShieldCheck, Sun, Users, Utensils, WalletCards, Baby, Boxes, BadgePercent, UserRound, RefreshCw, Link2, ClipboardList, ScrollText, Mail, KeyRound, UserPlus } from 'lucide-react';
+import {
+  Bell, Coffee, LayoutDashboard, LogOut, Moon, Settings, ShieldCheck, Sun, Users,
+  WalletCards, Baby, Boxes, BadgePercent, RefreshCw, ClipboardList, ScrollText,
+} from 'lucide-react';
 import { signInWithUsername, setupOwnerAccount, signOutEverywhere, usesLovableOAuthBroker } from './authBridge.js';
-import { api, ApiError, formatMoney, idempotencyKey } from './api.js';
+import { api, formatMoney, idempotencyKey } from './api.js';
+import { brandAssets } from './assets.js';
+import { flushOfflineQueue, readOfflineQueue } from './offlineQueue.js';
 import { t as translate, type Language } from './i18n.js';
-import type { AppData, Notice, NoticeType, NetworkState, Role, User } from './types.js';
-import { Alert, Button, Input } from './components.js';
-import { DashboardView, AuditView, KidsView, CafeView, MenuView, PricingView, MembershipsView, ShiftsView, InventoryView, ReportsView, TeamView, MessagesView, SettingsView, MessengerWidget } from './views.js';
+import type { AppData, Notice, NoticeType, NetworkState, OnlineMember, Role, User } from './types.js';
+import { LoginView } from './LoginView.js';
+import {
+  DashboardView, AuditView, KidsView, CafeView, MenuView, PricingView,
+  MembershipsView, ShiftsView, InventoryView, ReportsView, TeamView,
+  MessagesView, SettingsView, MessengerWidget,
+} from './views.js';
 
-const emptyData: AppData = { tickets: [], menu: { categories: [], items: [] }, orders: [], memberships: { enabled: false, plans: [], memberships: [] }, customers: [], shifts: [], inventory: [], users: [], invites: [], messages: [], imports: [], audit: [] };
-type Page = 'dashboard' | 'kids' | 'cafe' | 'kitchen' | 'menu' | 'pricing' | 'memberships' | 'shifts' | 'inventory' | 'reports' | 'audit' | 'team' | 'messages' | 'settings';
+const emptyData: AppData = {
+  tickets: [],
+  menu: { categories: [], items: [] },
+  orders: [],
+  tables: [],
+  memberships: { enabled: false, plans: [], memberships: [] },
+  customers: [],
+  shifts: [],
+  inventory: [],
+  users: [],
+  invites: [],
+  messages: [],
+  imports: [],
+  audit: [],
+};
+
+export type Page =
+  | 'dashboard'
+  | 'kids'
+  | 'cafe'
+  | 'menu'
+  | 'pricing'
+  | 'memberships'
+  | 'shifts'
+  | 'inventory'
+  | 'reports'
+  | 'audit'
+  | 'team'
+  | 'messages'
+  | 'settings';
+
 type AuthState = 'loading' | 'signedout' | 'setup' | 'unassigned' | 'ready';
 
-// Browser-storage reads must never run while the module loads: the app route
-// is rendered without SSR in some passes, but any prerender pass has no
-// window/localStorage and would crash the worker before hydration.
 function safeStored(key: string): string | null {
   try { return typeof window === 'undefined' ? null : window.localStorage.getItem(key); } catch { return null; }
 }
 
 const pages: Array<{ key: Page; label: string; roles: Role[]; icon: any }> = [
   { key: 'dashboard', label: 'dashboard', roles: ['management'], icon: LayoutDashboard },
-  { key: 'kids', label: 'kids', roles: ['management','kids_cashier'], icon: Baby },
-  { key: 'cafe', label: 'cafe', roles: ['management','cafe_cashier'], icon: Coffee },
-  { key: 'kitchen', label: 'kitchen', roles: ['management','cafe_cashier'], icon: Utensils },
-  { key: 'menu', label: 'menu', roles: ['management','cafe_cashier'], icon: ClipboardList },
+  { key: 'kids', label: 'kids', roles: ['management', 'kids_cashier'], icon: Baby },
+  { key: 'cafe', label: 'cafe', roles: ['management', 'cafe_cashier'], icon: Coffee },
+  { key: 'menu', label: 'menu', roles: ['management', 'cafe_cashier'], icon: ClipboardList },
   { key: 'pricing', label: 'pricing', roles: ['management'], icon: BadgePercent },
-  { key: 'memberships', label: 'memberships', roles: ['management','kids_cashier'], icon: Users },
-  { key: 'shifts', label: 'shifts', roles: ['management','kids_cashier','cafe_cashier'], icon: WalletCards },
+  { key: 'memberships', label: 'memberships', roles: ['management', 'kids_cashier'], icon: Users },
+  { key: 'shifts', label: 'shifts', roles: ['management', 'kids_cashier', 'cafe_cashier'], icon: WalletCards },
   { key: 'inventory', label: 'inventory', roles: ['management'], icon: Boxes },
   { key: 'reports', label: 'reports', roles: ['management'], icon: LayoutDashboard },
   { key: 'audit', label: 'auditLog', roles: ['management'], icon: ScrollText },
   { key: 'team', label: 'team', roles: ['management'], icon: ShieldCheck },
   { key: 'settings', label: 'settings', roles: ['management'], icon: Settings },
 ];
+
 const roleHome: Record<Role, Page> = { management: 'dashboard', kids_cashier: 'kids', cafe_cashier: 'cafe' };
 const statusText: Record<NetworkState, string> = { connecting: 'connecting', online: 'online', offline: 'offline', error: 'error' };
 
-function playExpirationAlert() {
+function playAlertTone(frequency = 880) {
   try {
     const Context = window.AudioContext;
     if (!Context) return;
-    const context = new Context(); const oscillator = context.createOscillator(); const gain = context.createGain();
-    oscillator.type = 'sine'; oscillator.frequency.value = 880; gain.gain.setValueAtTime(0.035, context.currentTime);
-    oscillator.connect(gain); gain.connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + 0.18);
+    const context = new Context();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.035, context.currentTime);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.16);
     oscillator.onended = () => { void context.close(); };
-  } catch { /* Browsers may block audio before a user gesture; the persistent visual notice still appears. */ }
+  } catch {
+    /* Browsers may block audio before interaction */
+  }
 }
 
 export function App() {
   const [auth, setAuth] = useState<AuthState>('loading');
   const [me, setMe] = useState<User | null>(null);
-  const [bootstrap, setBootstrap] = useState<any>(null);
-  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
-  const [signupSent, setSignupSent] = useState(false);
+  const [signupSent] = useState(false);
   const [ownerName, setOwnerName] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
   const [localPassword, setLocalPassword] = useState('');
-  const [signupEmail, setSignupEmail] = useState('');
-  const [signupPassword, setSignupPassword] = useState('');
-  const [lang, setLang] = useState<Language>(() => safeStored('PLAYPAUSE_LANGUAGE') === 'en' ? 'en' : 'ar');
-  const [theme, setTheme] = useState<'claymorphism'|'newtheme'>(() => safeStored('PLAYPAUSE_THEME') === 'newtheme' ? 'newtheme' : 'claymorphism');
-  const [dark, setDark] = useState(() => safeStored('PLAYPAUSE_DARK') === 'true');
+  const [lang, setLang] = useState<Language>('ar');
+  const [theme, setTheme] = useState<'claymorphism' | 'newtheme'>('claymorphism');
+  const [dark, setDark] = useState(false);
+  const [prefsReady, setPrefsReady] = useState(false);
   const [page, setPage] = useState<Page>('dashboard');
   const [data, setData] = useState<AppData>(emptyData);
+  const [onlineStaff, setOnlineStaff] = useState<OnlineMember[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [network, setNetwork] = useState<NetworkState>('connecting');
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [, setClock] = useState(0);
-  useEffect(() => { const t = window.setInterval(() => setClock((x) => x + 1), 15_000); return () => window.clearInterval(t); }, []);
+  useEffect(() => {
+    const t = window.setInterval(() => setClock((x) => x + 1), 15_000);
+    return () => window.clearInterval(t);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const channelRef = useRef<any>(null);
+  const presenceRef = useRef<any>(null);
   const reloadTimer = useRef<number | null>(null);
+  const reconnectTimer = useRef<number | null>(null);
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
 
@@ -87,41 +133,79 @@ export function App() {
   const loadIdentity = useCallback(async () => {
     try {
       const result = await api<any>('/api/public/me');
-      if (result?.user) { setMe(result.user as User); setAuth('ready'); setPage(roleHome[result.user.role as Role]); }
-      else if (result?.setupRequired) { setMe(null); setAuth('setup'); }
-      else if (result?.accountNotAssigned) { setMe(null); setAuth('unassigned'); }
-      else { setMe(null); setAuth('signedout'); }
-    } catch (error: any) {
-      setMe(null); setAuth('signedout');
+      if (result?.user) {
+        setMe(result.user as User);
+        setAuth('ready');
+        setPage((prev) => {
+          const allowed = pages.filter((p) => p.roles.includes(result.user.role as Role)).map((p) => p.key);
+          return allowed.includes(prev) ? prev : roleHome[result.user.role as Role];
+        });
+      } else if (result?.setupRequired) {
+        setMe(null);
+        setAuth('setup');
+      } else if (result?.accountNotAssigned) {
+        setMe(null);
+        setAuth('unassigned');
+      } else {
+        setMe(null);
+        setAuth('signedout');
+      }
+    } catch {
+      setMe(null);
+      setAuth('signedout');
     }
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!me) return { complete: true, failed: [] };
+    if (!me) return { complete: true, failed: [] as Array<keyof AppData> };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setNetwork('offline');
+      return { complete: false, failed: ['bootstrap'] as Array<keyof AppData> };
+    }
     const role = me.role;
-    const jobs: Array<[keyof AppData, string]> = [['bootstrap', '/api/public/bootstrap'], ['messages', '/api/public/messages']];
+    const jobs: Array<[keyof AppData, string]> = [
+      ['bootstrap', '/api/public/bootstrap'],
+      ['messages', '/api/public/messages'],
+    ];
     if (role === 'management' || role === 'kids_cashier') {
       jobs.push(['tickets', '/api/public/kids/tickets?status=all'], ['memberships', '/api/public/memberships'], ['customers', '/api/public/customers']);
     }
     if (role === 'management' || role === 'cafe_cashier') {
-      jobs.push(['menu', `/api/public/menu${role === 'management' ? '?includeInactive=true' : ''}`], ['orders', '/api/public/cafe/orders']);
+      jobs.push(
+        ['menu', `/api/public/menu${role === 'management' ? '?includeInactive=true' : ''}`],
+        ['orders', '/api/public/cafe/orders'],
+        ['tables', '/api/public/cafe/tables'],
+      );
     }
     jobs.push(['shifts', '/api/public/shifts']);
-    if (role === 'management') jobs.push(['inventory', '/api/public/inventory'], ['users', '/api/public/team/users'], ['report', '/api/public/reports/daily'], ['imports', '/api/public/menu/imports'], ['audit', '/api/public/audit?limit=100']);
+    if (role === 'management') {
+      jobs.push(
+        ['inventory', '/api/public/inventory'],
+        ['wasteReport', '/api/public/inventory/waste-report?days=7'],
+        ['users', '/api/public/team/users'],
+        ['report', '/api/public/reports/daily'],
+        ['imports', '/api/public/menu/imports'],
+        ['audit', '/api/public/audit?limit=100'],
+      );
+    }
+
     const results = await Promise.allSettled(jobs.map(([, path]) => api<any>(path)));
-    const failed = results.flatMap((result, index) => result.status === 'rejected' ? [jobs[index]![0]] : []);
+    const failed = results.flatMap((result, index) => (result.status === 'rejected' ? [jobs[index]![0]] : []));
     const next: Partial<AppData> = {};
     results.forEach((result, index) => {
       if (result.status !== 'fulfilled') return;
-      const key = jobs[index]![0]; const value = result.value;
-      if (key === 'bootstrap') { next.bootstrap = value; setBootstrap(value); }
+      const key = jobs[index]![0];
+      const value = result.value;
+      if (key === 'bootstrap') next.bootstrap = value;
       else if (key === 'tickets') next.tickets = value.tickets || [];
       else if (key === 'menu') next.menu = value;
       else if (key === 'orders') next.orders = value.orders || [];
+      else if (key === 'tables') next.tables = value.tables || [];
       else if (key === 'memberships') next.memberships = value;
       else if (key === 'customers') next.customers = value.customers || [];
       else if (key === 'shifts') next.shifts = value.shifts || [];
       else if (key === 'inventory') next.inventory = value.items || [];
+      else if (key === 'wasteReport') next.wasteReport = value;
       else if (key === 'users') next.users = value.users || [];
       else if (key === 'invites') next.invites = value.invites || [];
       else if (key === 'report') next.report = value;
@@ -130,117 +214,330 @@ export function App() {
       else if (key === 'messages') next.messages = value.messages || [];
     });
     setData((previous) => ({ ...previous, ...next }));
-    if (failed.length) setNetwork('error');
+    if (failed.length) setNetwork(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
     else setNetwork('online');
     if (results.some((x) => x.status === 'fulfilled')) setLastSynced(Date.now());
     return { complete: failed.length === 0, failed };
   }, [me]);
 
+  // Hydrate browser-only preferences after mount so initial client render matches SSR HTML
   useEffect(() => {
-    document.documentElement.lang = lang; document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', dark);
-    try { localStorage.setItem('PLAYPAUSE_LANGUAGE', lang); localStorage.setItem('PLAYPAUSE_THEME', theme); localStorage.setItem('PLAYPAUSE_DARK', String(dark)); } catch { /* storage may be unavailable */ }
-  }, [lang, theme, dark]);
+    const storedLang = safeStored('PLAYPAUSE_LANGUAGE');
+    const storedTheme = safeStored('PLAYPAUSE_THEME');
+    const storedDark = safeStored('PLAYPAUSE_DARK');
+    if (storedLang === 'en') setLang('en');
+    if (storedTheme === 'newtheme') setTheme('newtheme');
+    if (storedDark === 'true') setDark(true);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) setNetwork('offline');
+    setPrefsReady(true);
+  }, []);
+
+  // Document language / RTL / theme / day-night sync
+  useEffect(() => {
+    if (!prefsReady) return;
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle('dark', dark);
+    try {
+      localStorage.setItem('PLAYPAUSE_LANGUAGE', lang);
+      localStorage.setItem('PLAYPAUSE_THEME', theme);
+      localStorage.setItem('PLAYPAUSE_DARK', String(dark));
+    } catch {
+      /* storage may be unavailable */
+    }
+  }, [prefsReady, lang, theme, dark]);
 
   useEffect(() => {
     void loadIdentity();
   }, [loadIdentity]);
 
-  // React to platform-auth identity changes: sign-in (including the email
-  // confirmation round-trip), profile updates, and sign-out.
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((event) => {
+    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_IN' || event === 'USER_UPDATED') void loadIdentity();
-      else if (event === 'SIGNED_OUT') { setMe(null); setData(emptyData); setAuth('signedout'); }
+      else if (event === 'SIGNED_OUT') {
+        setMe(null);
+        setData(emptyData);
+        setOnlineStaff([]);
+        setAuth('signedout');
+      }
     });
-    return () => data.subscription.unsubscribe();
+    return () => authSub.subscription.unsubscribe();
   }, [loadIdentity]);
 
-  // Realtime synchronization: one subscription channel over every operational
-  // table. Any committed change on any device lands here, refreshes local data,
-  // and raises the same notices the desktop build produced.
+  // Online/offline detection & automatic replay of safe non-financial queue
   useEffect(() => {
-    if (auth !== 'ready' || !me) return;
-    const channel = supabase
-      .channel(`playpause-ops-${me.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'kids_tickets' }, () => void handleBusinessEvent('ticket'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_overtime_charges' }, () => void handleBusinessEvent('overtime'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_orders' }, () => void handleBusinessEvent('order'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_order_items' }, () => void handleBusinessEvent('order'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_tables' }, () => void handleBusinessEvent('table'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'shifts' }, () => void handleBusinessEvent('shift'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements' }, () => void handleBusinessEvent('cash'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_messages' }, (payload: any) => void handleBusinessEvent('message', payload))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, () => void handleBusinessEvent('menu'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_categories' }, () => void handleBusinessEvent('menu'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_movements' }, () => void handleBusinessEvent('inventory'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'memberships' }, () => void handleBusinessEvent('membership'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, () => void handleBusinessEvent('customer'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_users' }, () => void handleBusinessEvent('team'))
-      .subscribe((status: string) => {
-        if (status === 'SUBSCRIBED') { channelRef.current = channel; setNetwork('online'); }
-        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setNetwork('error');
-        else if (status === 'CLOSED') setNetwork('offline');
-      });
+    if (typeof window === 'undefined') return;
+    const syncQueue = async () => {
+      if (!me) return;
+      if (readOfflineQueue().length > 0) {
+        const res = await flushOfflineQueue();
+        if (res.flushed > 0) {
+          notify(
+            lang === 'ar'
+              ? `تمت مزامنة ${res.flushed} تعديل محفوظ محلياً مع الخادم.`
+              : `Synced ${res.flushed} offline queued updates to server.`,
+            'success',
+          );
+          void refresh();
+        }
+      }
+    };
+    const handleOnline = () => {
+      setNetwork('connecting');
+      void syncQueue().then(() => refresh());
+    };
+    const handleOffline = () => {
+      setNetwork('offline');
+      notify(text('offline'), 'warning');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (navigator.onLine && auth === 'ready' && me) void syncQueue();
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [auth, me, lang, notify, refresh, text]);
+
+  const realtimeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const channelSeqRef = useRef(0);
+  const latestRef = useRef({ lang, notify, refresh, page, me });
+  latestRef.current = { lang, notify, refresh, page, me };
+
+  // Supabase Realtime DB synchronization + auto-reconnect + Live Presence
+  const activeUserId = me?.id ?? null;
+  useEffect(() => {
+    if (auth !== 'ready' || !activeUserId) return;
+    let disposed = false;
+    let attempt = 0;
 
     function handleBusinessEvent(kind: string, payload?: any) {
-      const meId = me!.id;
-      const eventId = `${kind}:${payload?.new?.id ?? payload?.old?.id ?? ''}:${payload?.eventType || ''}`;
+      const { lang: curLang, notify: curNotify, refresh: curRefresh } = latestRef.current;
+      const eventId = `${kind}:${payload?.new?.id ?? payload?.old?.id ?? ''}:${payload?.eventType || ''}:${payload?.commit_timestamp || ''}`;
       if (seenEvents.current.has(eventId)) return;
       seenEvents.current.add(eventId);
       if (seenEvents.current.size > 300) seenEvents.current.delete(seenEvents.current.values().next().value!);
+
       if (kind === 'message') {
         const row = payload?.new;
-        if (row && row.sender_id !== meId) {
-          const sender = String(row.sender_name || (lang === 'ar' ? 'موظف' : 'staff member'));
-          notify(row.recipient_id
-            ? (lang === 'ar' ? `رسالة مباشرة جديدة من ${sender}.` : `New direct message from ${sender}.`)
-            : (lang === 'ar' ? `رسالة فريق جديدة من ${sender}.` : `New team message from ${sender}.`), 'info');
+        if (row && row.sender_id !== activeUserId) {
+          const sender = String(row.sender_name || (curLang === 'ar' ? 'موظف' : 'staff member'));
+          playAlertTone(980);
+          curNotify(
+            row.recipient_id
+              ? (curLang === 'ar' ? `رسالة مباشرة جديدة من ${sender}` : `New direct message from ${sender}`)
+              : (curLang === 'ar' ? `رسالة فريق جديدة من ${sender}` : `New team message from ${sender}`),
+            'info',
+          );
         }
       } else if (kind === 'overtime') {
-        const amount = formatMoney(Number(payload?.new?.amount_minor || 0), payload?.new?.currency || 'EGP', lang);
-        notify(lang === 'ar' ? `تم تسجيل رسوم وقت إضافي: ${amount}.` : `Overtime charge recorded: ${amount}.`, 'info');
+        const amount = formatMoney(Number(payload?.new?.amount_minor || 0), payload?.new?.currency || 'EGP', curLang);
+        curNotify(curLang === 'ar' ? `تم تسجيل رسوم وقت إضافي: ${amount}` : `Overtime charge recorded: ${amount}`, 'info');
       } else if (kind === 'ticket' && payload?.eventType === 'UPDATE') {
         const before = String(payload?.old?.status || '');
         const after = String(payload?.new?.status || '');
         if (after === 'overtime' && before !== 'overtime') {
-          notify(lang === 'ar' ? 'انتهى الوقت المحجوز؛ مهلة السماح المجانية بدأت.' : 'Booked time ended; the free grace period has started.', 'warning');
-          playExpirationAlert();
+          curNotify(
+            curLang === 'ar' ? 'انتهى الوقت المحجوز؛ مهلة السماح المجانية بدأت.' : 'Booked time ended; free grace period started.',
+            'warning',
+          );
+          playAlertTone(880);
         }
-      } else {
-        notify(lang === 'ar' ? 'تحديث محفوظ: ' + kind : `Saved update: ${kind}`, 'info');
       }
-      if (reloadTimer.current === null) reloadTimer.current = window.setTimeout(() => { reloadTimer.current = null; void refresh(); }, 220);
+      if (reloadTimer.current === null) {
+        reloadTimer.current = window.setTimeout(() => {
+          reloadTimer.current = null;
+          void curRefresh();
+        }, 240);
+      }
     }
 
-    return () => { void supabase.removeChannel(channel); channelRef.current = null; if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current); };
-  }, [auth, me, lang, notify, refresh]);
+    async function teardownChannels() {
+      const toRemove = new Set<any>();
+      if (channelRef.current) toRemove.add(channelRef.current);
+      if (presenceRef.current) toRemove.add(presenceRef.current);
+      channelRef.current = null;
+      presenceRef.current = null;
+      if (typeof (supabase as any).getChannels === 'function') {
+        for (const ch of (supabase as any).getChannels()) {
+          const topic = String(ch?.topic || '');
+          if (topic.includes('playpause-ops-') || topic.includes('playpause-presence')) {
+            toRemove.add(ch);
+          }
+        }
+      }
+      await Promise.all([...toRemove].map((ch) => supabase.removeChannel(ch).catch(() => 'error')));
+    }
+
+    function scheduleConnect() {
+      realtimeQueueRef.current = realtimeQueueRef.current.then(async () => {
+        if (disposed) return;
+        const currentMe = latestRef.current.me;
+        if (!currentMe) return;
+
+        await teardownChannels();
+        if (disposed) return;
+
+        const seq = ++channelSeqRef.current;
+        const dbChannel = supabase.channel(`playpause-ops-${currentMe.id}-${seq}`);
+        channelRef.current = dbChannel;
+        dbChannel
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'kids_tickets' }, (p: any) => handleBusinessEvent('ticket', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_overtime_charges' }, (p: any) => handleBusinessEvent('overtime', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_orders' }, (p: any) => handleBusinessEvent('order', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_order_items' }, (p: any) => handleBusinessEvent('order', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_tables' }, (p: any) => handleBusinessEvent('table', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'shifts' }, (p: any) => handleBusinessEvent('shift', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements' }, (p: any) => handleBusinessEvent('cash', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'team_messages' }, (p: any) => handleBusinessEvent('message', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'team_message_reads' }, (p: any) => handleBusinessEvent('read', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, (p: any) => handleBusinessEvent('menu', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_categories' }, (p: any) => handleBusinessEvent('menu', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (p: any) => handleBusinessEvent('inventory', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_movements' }, (p: any) => handleBusinessEvent('inventory', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_recipes' }, (p: any) => handleBusinessEvent('recipe', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'pricing_config' }, (p: any) => handleBusinessEvent('pricing', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'app_state' }, (p: any) => handleBusinessEvent('settings', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'memberships' }, (p: any) => handleBusinessEvent('membership', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, (p: any) => handleBusinessEvent('customer', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'app_users' }, (p: any) => handleBusinessEvent('team', p))
+          .subscribe((status: string) => {
+            if (disposed || channelRef.current !== dbChannel) return;
+            if (status === 'SUBSCRIBED') {
+              attempt = 0;
+              setNetwork(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online');
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              setNetwork(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+              if (reconnectTimer.current === null && !disposed) {
+                const delay = Math.min(30_000, 1500 * Math.pow(2, attempt));
+                attempt = Math.min(attempt + 1, 5);
+                reconnectTimer.current = window.setTimeout(() => {
+                  reconnectTimer.current = null;
+                  scheduleConnect();
+                }, delay);
+              }
+            }
+          });
+
+        const presenceChannel = supabase.channel('playpause-presence', { config: { presence: { key: currentMe.id } } });
+        presenceRef.current = presenceChannel;
+        const pState = String((presenceChannel as any).state || '');
+        if (pState !== 'joined' && pState !== 'joining') {
+          presenceChannel
+            .on('presence', { event: 'sync' }, () => {
+              if (disposed || presenceRef.current !== presenceChannel) return;
+              const state = presenceChannel.presenceState() as Record<string, any[]>;
+              const list: OnlineMember[] = [];
+              const seen = new Set<string>();
+              for (const entries of Object.values(state)) {
+                for (const entry of entries) {
+                  if (!entry?.userId || seen.has(entry.userId)) continue;
+                  seen.add(entry.userId);
+                  list.push({
+                    userId: String(entry.userId),
+                    name: String(entry.name || 'Staff'),
+                    role: (entry.role || 'cafe_cashier') as Role,
+                    username: entry.username || null,
+                    page: entry.page || undefined,
+                    onlineAt: String(entry.onlineAt || new Date().toISOString()),
+                  });
+                }
+              }
+              setOnlineStaff(list);
+            })
+            .subscribe((status: string) => {
+              if (disposed || presenceRef.current !== presenceChannel) return;
+              if (status === 'SUBSCRIBED') {
+                const latest = latestRef.current;
+                if (!latest.me) return;
+                void presenceChannel.track({
+                  userId: latest.me.id,
+                  name: latest.me.name,
+                  role: latest.me.role,
+                  username: latest.me.username || null,
+                  page: latest.page,
+                  onlineAt: new Date().toISOString(),
+                });
+              }
+            });
+        }
+      }).catch(() => {
+        if (!disposed) setNetwork(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+      });
+    }
+
+    scheduleConnect();
+
+    return () => {
+      disposed = true;
+      if (reloadTimer.current !== null) {
+        window.clearTimeout(reloadTimer.current);
+        reloadTimer.current = null;
+      }
+      if (reconnectTimer.current !== null) {
+        window.clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      realtimeQueueRef.current = realtimeQueueRef.current.then(() => teardownChannels()).catch(() => {});
+    };
+  }, [auth, activeUserId]);
+
+  // Update active page in presence
+  useEffect(() => {
+    if (presenceRef.current && me && auth === 'ready') {
+      void presenceRef.current.track({
+        userId: me.id,
+        name: me.name,
+        role: me.role,
+        username: me.username || null,
+        page,
+        onlineAt: new Date().toISOString(),
+      });
+    }
+  }, [page, me, auth]);
 
   useEffect(() => { if (auth === 'ready') void refresh(); }, [auth, refresh]);
 
   useEffect(() => {
     if (auth !== 'ready' || !me || !['management', 'kids_cashier'].includes(me.role)) return;
-    let stopped = false; let running = false;
+    let stopped = false;
+    let running = false;
     const sweep = async () => {
-      if (stopped || running) return; running = true;
-      try { const result = await api<{ eventCount: number }>('/api/public/kids/overtime/sweep', { method: 'POST', body: JSON.stringify({}) }); if (!stopped && result.eventCount > 0) await refresh(); }
-      catch { /* No charge or notification is claimed when the server is unavailable. */ }
-      finally { running = false; }
+      if (stopped || running) return;
+      running = true;
+      try {
+        const result = await api<{ eventCount: number }>('/api/public/kids/overtime/sweep', { method: 'POST', body: JSON.stringify({}) });
+        if (!stopped && result.eventCount > 0) await refresh();
+      } catch {
+        /* ignore offline sweeps */
+      } finally {
+        running = false;
+      }
     };
-    void sweep(); const timer = window.setInterval(() => void sweep(), 60_000);
+    void sweep();
+    const timer = window.setInterval(() => void sweep(), 60_000);
     return () => { stopped = true; window.clearInterval(timer); };
   }, [auth, me, refresh]);
 
   const signIn = async (event: React.FormEvent) => {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    setBusy(true);
+    setAuthError(null);
     try {
       await signInWithUsername(loginEmail.trim().toLowerCase(), localPassword);
       setLocalPassword('');
       notify(lang === 'ar' ? 'تم تسجيل الدخول بأمان.' : 'Signed in securely.', 'success');
       await loadIdentity();
-    } catch (error: any) { notify(error.message || text('error'), 'error'); }
-    finally { setBusy(false); }
+    } catch (error: any) {
+      const msg = error?.message || text('error');
+      setAuthError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
   };
+
   const signInWithGoogle = async () => {
     setBusy(true);
     setAuthError(null);
@@ -262,6 +559,7 @@ export function App() {
       setBusy(false);
     }
   };
+
   const signInWithLovable = async () => {
     setBusy(true);
     setAuthError(null);
@@ -277,111 +575,183 @@ export function App() {
       setBusy(false);
     }
   };
+
   const signUp = async (event: React.FormEvent) => {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    setBusy(true);
     try {
       await setupOwnerAccount(loginEmail.trim().toLowerCase(), ownerName.trim(), localPassword);
       setLocalPassword('');
-      notify(lang === 'ar' ? 'تم إنشاء الحساب.' : 'Account created.', 'success'); await loadIdentity();
-    } catch (error: any) { notify(error.message || text('error'), 'error'); }
-    finally { setBusy(false); }
-  };
-  const logout = async () => {
-    try { await signOutEverywhere(); } catch { /* local state is cleared regardless */ }
-    setMe(null); setData(emptyData); setAuth('signedout'); setAuthMode('signin'); setNetwork('offline'); try { sessionStorage.clear(); } catch { /* storage may be unavailable */ }
+      notify(lang === 'ar' ? 'تم إنشاء الحساب.' : 'Account created.', 'success');
+      await loadIdentity();
+    } catch (error: any) {
+      notify(error.message || text('error'), 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const pagesForRole = useMemo(() => me ? pages.filter((item) => item.roles.includes(me.role)) : [], [me]);
+  const logout = async () => {
+    try { await signOutEverywhere(); } catch { /* local state cleared */ }
+    setMe(null);
+    setData(emptyData);
+    setOnlineStaff([]);
+    setAuth('signedout');
+    setNetwork('offline');
+    try { sessionStorage.clear(); } catch { /* storage unavailable */ }
+  };
+
+  const pagesForRole = useMemo(() => (me ? pages.filter((item) => item.roles.includes(me.role)) : []), [me]);
   const runRefresh = async () => {
     try {
       const outcome = await refresh();
       if (!outcome.complete) {
-        notify(lang === 'ar' ? 'تعذر تحديث بعض البيانات. تحقق من الاتصال وأعد المحاولة.' : 'Some data could not be refreshed. Check the connection and retry.', 'warning');
+        notify(
+          lang === 'ar' ? 'تعذر تحديث بعض البيانات. تحقق من الاتصال وأعد المحاولة.' : 'Some data could not be refreshed. Check the connection and retry.',
+          'warning',
+        );
         return;
       }
       notify(lang === 'ar' ? 'تم تحديث البيانات من الخادم.' : 'Server data refreshed.', 'success');
-    } catch (error: any) { notify(error.message || text('error'), 'error'); }
+    } catch (error: any) {
+      notify(error.message || text('error'), 'error');
+    }
   };
 
-  if (auth === 'loading') return <div className="splash"><img src="/assets/playpause-mark.png" alt="PLAYPAUSE"/><div className="loading-orbit"/><span>{text('loading')}…</span></div>;
-  if (auth !== 'ready' || !me) return <main className="auth-page"><div className="auth-backdrop"/><div className="auth-card">
-    <img className="auth-logo" src="/assets/playpause-mark.png" alt="PLAYPAUSE"/><p className="eyebrow">BUSINESS OPERATING SYSTEM</p>
-    <h1>{auth === 'setup' ? text('setupManager') : auth === 'unassigned' ? (lang === 'ar' ? 'الحساب غير مخصص' : 'Account not assigned') : authMode === 'signup' ? text('createAccount') : authMode === 'forgot' ? text('forgotPassword') : text('signIn')}</h1>
-    <p className="auth-copy">{auth === 'setup' ? text('ownerSetupCopy') : auth === 'unassigned' ? text('noAccount') : authMode === 'signup' ? text('signUpCopy') : authMode === 'forgot' ? text('forgotCopy') : text('signInCopy')}</p>
-    {auth === 'setup' ? <form className="stack" onSubmit={(event) => void signUp(event)}>
-      <label className="field"><span className="field-label">{text('fullName')}</span><Input autoComplete="name" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required maxLength={80}/></label>
-      <label className="field"><span className="field-label">{lang === 'ar' ? 'اسم المستخدم' : 'Username'}</span><Input autoComplete="username" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._\-]+"/></label>
-      <label className="field"><span className="field-label">{text('password')}</span><Input autoComplete="new-password" type="password" value={localPassword} onChange={(e) => setLocalPassword(e.target.value)} required minLength={8} maxLength={128}/></label>
-      <Button type="submit" loading={busy}><UserPlus size={16}/>{text('createOwnerAccount')}</Button>
-      {signupSent && <Alert kind="info">{text('checkEmail')}</Alert>}
-    </form> : auth === 'unassigned' ? <>
-      <Alert kind="warning">{text('noAccount')}</Alert>
-      <Button kind="secondary" loading={busy} onClick={() => void logout()}><LogOut size={16}/>{text('logout')}</Button>
-    </> : <form className="stack" onSubmit={(event) => void signIn(event)}>
-      <label className="field"><span className="field-label">{lang === 'ar' ? 'اسم المستخدم' : 'Username'}</span><Input autoComplete="username" autoCapitalize="none" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} required maxLength={191}/></label>
-      <label className="field"><span className="field-label">{text('password')}</span><Input autoComplete="current-password" type="password" value={localPassword} onChange={(e) => setLocalPassword(e.target.value)} maxLength={128} required/></label>
-      <Button type="submit" loading={busy}>{text('signIn')}</Button>
-      <small className="subtle-note">{lang === 'ar' ? 'نسيت كلمة المرور؟ اطلب من المدير إعادة تعيينها من صفحة الفريق.' : 'Forgot your password? Ask a manager to reset it from the Team page.'}</small>
-    </form>}
-    {auth === 'signedout' && <div className="social-auth-options">
-      <div className="auth-divider"><span>{lang === 'ar' ? 'أو' : 'or'}</span></div>
-      {import.meta.env.VITE_GOOGLE_OAUTH_ENABLED !== 'false' ? <Button kind="secondary" className="social-sign-in" loading={busy} onClick={() => void signInWithGoogle()}>
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
-          <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
-          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
-        </svg>
-        {lang === 'ar' ? 'تسجيل الدخول باستخدام Google' : 'Sign in with Google'}
-      </Button> : <Alert kind="info">{text('googleOAuthUnavailable')}</Alert>}
-      <Button kind="secondary" className="social-sign-in" loading={busy} onClick={() => void signInWithLovable()}>
-        <LovableMark className="social-provider-mark" />
-        {lang === 'ar' ? 'تسجيل الدخول باستخدام Lovable' : 'Sign in with Lovable'}
-      </Button>
-      {authError && <Alert kind="error">{authError}</Alert>}
-    </div>}
-    <div className="auth-footer"><button className="text-button" onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}>{text('language')}</button><span>•</span><span>PLAYPAUSE</span></div>
-    <small className="auth-version">Enhanced Edition • v1.0.0</small>
-  </div></main>;
+  if (auth === 'loading') {
+    return (
+      <div className="splash">
+        <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
+        <div className="loading-orbit" />
+        <span>{text('loading')}…</span>
+      </div>
+    );
+  }
 
-  const header = pagesForRole.find((x) => x.key === page) || pagesForRole[0];
-  const props = { user: me, data, lang, text, network, refresh, notify };
+  if (auth !== 'ready' || !me) {
+    return (
+      <LoginView
+        auth={auth === 'ready' ? 'signedout' : auth}
+        dark={dark}
+        setDark={setDark}
+        lang={lang}
+        text={text}
+        busy={busy}
+        authError={authError}
+        setAuthError={setAuthError}
+        ownerName={ownerName}
+        setOwnerName={setOwnerName}
+        loginEmail={loginEmail}
+        setLoginEmail={setLoginEmail}
+        localPassword={localPassword}
+        setLocalPassword={setLocalPassword}
+        signupSent={signupSent}
+        onSignIn={signIn}
+        onSignUp={signUp}
+        onSignInWithGoogle={signInWithGoogle}
+        onSignInWithLovable={signInWithLovable}
+        onLogout={logout}
+        onIdentityLoaded={loadIdentity}
+        notify={notify}
+      />
+    );
+  }
+
+  const props = { user: me, data, lang, text, network, refresh, notify, onlineStaff, currentPage: page };
   let content: React.ReactNode;
   switch (page) {
-    case 'dashboard': content = <DashboardView {...props} onNavigate={(target) => setPage(target as Page)}/>; break;
-    case 'kids': content = <KidsView {...props}/>; break;
-    case 'cafe': content = <CafeView {...props} mode="cafe"/>; break;
-    case 'kitchen': content = <CafeView {...props} mode="kitchen"/>; break;
-    case 'menu': content = <MenuView {...props}/>; break;
-    case 'pricing': content = <PricingView {...props}/>; break;
-    case 'memberships': content = <MembershipsView {...props}/>; break;
-    case 'shifts': content = <ShiftsView {...props}/>; break;
-    case 'inventory': content = <InventoryView {...props}/>; break;
-    case 'reports': content = <ReportsView {...props}/>; break;
-    case 'audit': content = <AuditView {...props}/>; break;
-    case 'team': content = <TeamView {...props}/>; break;
-    case 'messages': content = <MessagesView {...props}/>; break;
-    default: content = <SettingsView {...props} theme={theme} dark={dark} setTheme={(value) => { setTheme(value); if (value === 'newtheme') setDark(true); }} setDark={setDark} setLang={setLang}/>;
+    case 'dashboard': content = <DashboardView {...props} onNavigate={(target) => setPage(target as Page)} />; break;
+    case 'kids': content = <KidsView {...props} />; break;
+    case 'cafe': content = <CafeView {...props} />; break;
+    case 'menu': content = <MenuView {...props} />; break;
+    case 'pricing': content = <PricingView {...props} />; break;
+    case 'memberships': content = <MembershipsView {...props} />; break;
+    case 'shifts': content = <ShiftsView {...props} />; break;
+    case 'inventory': content = <InventoryView {...props} />; break;
+    case 'reports': content = <ReportsView {...props} />; break;
+    case 'audit': content = <AuditView {...props} />; break;
+    case 'team': content = <TeamView {...props} />; break;
+    case 'messages': content = <MessagesView {...props} />; break;
+    default: content = <SettingsView {...props} theme={theme} dark={dark} setTheme={setTheme} setDark={setDark} setLang={setLang} />;
   }
-  const syncAgo = (() => { if (!lastSynced) return lang === 'ar' ? 'لم تتم المزامنة بعد' : 'not synced yet'; const sec = Math.round((Date.now() - lastSynced) / 1000); const time = new Date(lastSynced).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-GB', { hour: '2-digit', minute: '2-digit' }); if (sec < 30) return lang === 'ar' ? `آخر تحديث الآن (${time})` : `updated just now (${time})`; const min = Math.round(sec / 60); return lang === 'ar' ? `آخر تحديث منذ ${Math.max(1, min)} د (${time})` : `updated ${Math.max(1, min)} min ago (${time})`; })();
+
+  const syncAgo = (() => {
+    if (!lastSynced) return lang === 'ar' ? 'لم تتم المزامنة بعد' : 'not synced yet';
+    const sec = Math.round((Date.now() - lastSynced) / 1000);
+    const time = new Date(lastSynced).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+    if (sec < 30) return lang === 'ar' ? `آخر تحديث الآن (${time})` : `updated just now (${time})`;
+    const min = Math.round(sec / 60);
+    return lang === 'ar' ? `آخر تحديث منذ ${Math.max(1, min)} د (${time})` : `updated ${Math.max(1, min)} min ago (${time})`;
+  })();
   const networkKind = network === 'online' ? 'success' : network === 'offline' ? 'danger' : network === 'error' ? 'warning' : 'neutral';
-  return <div className="app-shell" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-    <header className="sidebar">
-      <div className="topbar-main">
-        <div className="brand-lockup"><img src="/assets/playpause-mark.png" alt="PLAYPAUSE"/><div><strong>PLAYPAUSE OS</strong><small>{text('welcome')}</small></div></div>
-        <div className="onduty-line"><small>{lang === 'ar' ? 'الموظف المسؤول الحالي:' : 'Current staff on duty:'}</small><b>{me.name}</b><span>({me.username || me.email || '—'})</span></div>
-        <div className="topbar-controls">
-          <span className={`network-pill ${networkKind}`} title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB') : ''}><span className={`sync-dot sync-dot-${network}`}/>{text(statusText[network])}<span className="sync-time">· {syncAgo}</span></span>
-          <button className="icon-button" aria-label={lang === 'ar' ? 'تبديل السمة الداكنة' : 'Toggle dark mode'} onClick={() => setDark((x) => !x)}>{dark ? <Sun size={17}/> : <Moon size={17}/>}</button>
-          <button className="icon-button" aria-label={text('language')} onClick={() => setLang((x) => x === 'ar' ? 'en' : 'ar')}>{lang === 'ar' ? 'EN' : 'ع'}</button>
-          <button className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}><RefreshCw size={16}/></button>
-          <button className="btn btn-danger exit-button" onClick={() => void logout()}><LogOut size={16}/>{lang === 'ar' ? 'خروج' : 'Exit'}</button>
+
+  return (
+    <div className="app-shell" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+      <header className="sidebar">
+        <div className="topbar-main">
+          <div className="brand-lockup">
+            <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
+            <div><strong>PLAYPAUSE OS</strong><small>{text('welcome')}</small></div>
+          </div>
+          <div className="onduty-line">
+            <small>{lang === 'ar' ? 'الموظف المسؤول الحالي:' : 'On duty:'}</small>
+            <b>{me.name}</b>
+            <span>({me.username || me.email || '—'})</span>
+            <span className="presence-count-badge" title={text('onlineStaff')}>
+              <span className="presence-dot-live" />
+              {onlineStaff.length || 1} {lang === 'ar' ? 'متصل' : 'online'}
+            </span>
+          </div>
+          <div className="topbar-controls">
+            <span className={`network-pill ${networkKind}`} title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB') : ''}>
+              <span className={`sync-dot sync-dot-${network}`} />
+              {text(statusText[network])}
+              <span className="sync-time">· {syncAgo}</span>
+            </span>
+            <button className="icon-button" aria-label={dark ? text('lightMode') : text('darkMode')} title={dark ? text('lightMode') : text('darkMode')} onClick={() => setDark((x) => !x)}>
+              {dark ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+            <button className="icon-button" aria-label={text('language')} title={text('language')} onClick={() => setLang((x) => (x === 'ar' ? 'en' : 'ar'))}>
+              {lang === 'ar' ? 'EN' : 'ع'}
+            </button>
+            <button className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}>
+              <RefreshCw size={16} />
+            </button>
+            <button className="btn btn-danger exit-button" onClick={() => void logout()}>
+              <LogOut size={16} />{lang === 'ar' ? 'خروج' : 'Exit'}
+            </button>
+          </div>
         </div>
+        <nav className="main-nav" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
+          {pagesForRole.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              className={`nav-item ${page === key ? 'active' : ''}`}
+              onClick={() => setPage(key)}
+              aria-current={page === key ? 'page' : undefined}
+            >
+              <Icon size={16} />
+              <span>{text(label)}</span>
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="main-panel">
+        <div className="workspace-content">{content}</div>
+      </main>
+
+      <MessengerWidget {...props} />
+
+      <div className="notice-stack" aria-live="polite">
+        {notices.map((notice) => (
+          <div key={notice.id} className={`notice notice-${notice.type}`}>
+            <Bell size={15} />
+            <span>{notice.message}</span>
+            <button onClick={() => setNotices((items) => items.filter((x) => x.id !== notice.id))} aria-label={text('close')}>×</button>
+          </div>
+        ))}
       </div>
-      <nav className="main-nav" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>{pagesForRole.map(({ key, label, icon: Icon }) => <button key={key} className={`nav-item ${page === key ? 'active' : ''}`} onClick={() => setPage(key)} aria-current={page === key ? 'page' : undefined}><Icon size={16}/><span>{text(label)}</span></button>)}</nav>
-    </header>
-    <main className="main-panel"><div className="workspace-content">{content}</div></main>
-    <MessengerWidget {...props}/>
-    <div className="notice-stack" aria-live="polite">{notices.map((notice) => <div key={notice.id} className={`notice notice-${notice.type}`}><Bell size={15}/><span>{notice.message}</span><button onClick={() => setNotices((items) => items.filter((x) => x.id !== notice.id))} aria-label={text('close')}>×</button></div>)}</div>
-  </div>;
+    </div>
+  );
 }

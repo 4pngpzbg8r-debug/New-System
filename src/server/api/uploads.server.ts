@@ -16,7 +16,7 @@ function imageType(bytes: Uint8Array) {
 }
 
 async function uploadImage(request: Request): Promise<Response> {
-  const actor = await requireUser(request, ['management']);
+  const actor = await requireUser(request, ['management', 'kids_cashier']);
   const now = Date.now();
   for (const [key, value] of attempts) if (value.expires <= now) attempts.delete(key);
   const window = attempts.get(actor.id) || { count: 0, expires: now + WINDOW_MS };
@@ -48,7 +48,8 @@ async function uploadImage(request: Request): Promise<Response> {
   }
   if (files > 1 || fields > 1 || parts > 2 || invalid) return json({ error: 'invalid_image_upload' }, 400);
   if (file && file.size > MAX_BYTES) return json({ error: 'image_too_large', message: 'Product photos are limited to 8 MiB.' }, 413);
-  if (!file || (kind !== 'inventory' && kind !== 'menu')) return json({ error: 'image_and_kind_required' }, 400);
+  if (!file || (kind !== 'inventory' && kind !== 'menu' && kind !== 'membership')) return json({ error: 'image_and_kind_required' }, 400);
+  if (kind !== 'membership' && actor.role !== 'management') return json({ error: 'permission_denied' }, 403);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const actual = imageType(bytes);
   if (!actual || file.type !== actual.mime) return json({ error: 'unsupported_image', message: 'Use a valid PNG, JPEG or WebP photo.' }, 400);

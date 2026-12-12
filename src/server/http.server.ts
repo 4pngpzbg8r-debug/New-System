@@ -40,6 +40,15 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof HttpError) {
     return Response.json({ error: error.code, ...(error.message ? { message: error.message } : {}), ...(error.details ? { details: error.details } : {}) }, { status: error.status });
   }
+  const errObj = error as { status?: number; code?: string; message?: string } | null;
+  if (errObj?.status === 503 && errObj?.code === 'database_unavailable') {
+    console.warn('[playpause-api] database_unavailable:', errObj.message || 'Upstream unavailable');
+    return Response.json({ error: 'database_unavailable', message: errObj.message || 'Database service is temporarily unavailable. Please retry.' }, { status: 503 });
+  }
+  if (errObj && typeof errObj.message === 'string' && /<!doctype|<html/i.test(errObj.message)) {
+    console.warn('[playpause-api] upstream HTML error suppressed');
+    return Response.json({ error: 'upstream_unavailable', message: 'Upstream service is temporarily unavailable. Please retry.' }, { status: 503 });
+  }
   console.error('[playpause-api]', error);
   return Response.json({ error: 'internal_error', message: 'Unexpected server error.' }, { status: 500 });
 }

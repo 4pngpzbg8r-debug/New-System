@@ -44,9 +44,32 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+let localEnvLoaded = false;
+
+async function ensureLocalEnvLoaded(): Promise<void> {
+  if (localEnvLoaded) return;
+  localEnvLoaded = true;
+  try {
+    const [{ existsSync, readFileSync }, { resolve }, { parseEnv }] = await Promise.all([
+      import("node:fs"),
+      import("node:path"),
+      import("node:util"),
+    ]);
+    const envFile = resolve(process.cwd(), ".env");
+    if (!existsSync(envFile)) return;
+    const parsed = parseEnv(readFileSync(envFile, "utf8"));
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value !== undefined) process.env[key] = value;
+    }
+  } catch {
+    // No local .env or non-Node runtime; rely on platform env.
+  }
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      await ensureLocalEnvLoaded();
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

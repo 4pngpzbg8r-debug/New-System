@@ -12,6 +12,7 @@ export type PricingConfig = {
   membershipEnabled: boolean; membershipDiscountPercent: number; version: number;
   siblingDiscountPercent?: number; companionFreeCount?: number; companionFeeMinor?: number;
   overtimeGraceMinutes?: number; overtimeHalfHourMinor?: number | null;
+  kidsVatEnabled?: boolean; kidsVatPercent?: number;
 };
 export type PricingSnapshot = {
   currency: string; timezone: string; configVersion: number; durationMinutes: number;
@@ -69,6 +70,7 @@ export function validatePricingConfig(config: PricingConfig): string[] {
   if (config.companionFeeMinor !== undefined && (!Number.isSafeInteger(config.companionFeeMinor) || config.companionFeeMinor < 0)) errors.push('Companion charge must be a non-negative safe minor-unit amount.');
   if (config.overtimeGraceMinutes !== undefined && (!Number.isInteger(config.overtimeGraceMinutes) || config.overtimeGraceMinutes < 0 || config.overtimeGraceMinutes > 120)) errors.push('Overtime grace period must be between 0 and 120 minutes.');
   if (config.overtimeHalfHourMinor !== undefined && config.overtimeHalfHourMinor !== null && (!Number.isSafeInteger(config.overtimeHalfHourMinor) || config.overtimeHalfHourMinor < 0)) errors.push('Overtime rate must be a non-negative safe minor-unit amount.');
+  if (config.kidsVatPercent !== undefined && (!Number.isFinite(config.kidsVatPercent) || config.kidsVatPercent < 0 || config.kidsVatPercent > 100)) errors.push('Kids Area VAT rate must be between 0 and 100%.');
   const rates = new Set<number>();
   for (const rate of config.intervalRates || []) {
     if (!Number.isInteger(rate.interval) || rate.interval < 1) errors.push('Rate intervals must be positive whole numbers.');
