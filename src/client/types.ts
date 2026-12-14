@@ -65,4 +65,7 @@ export interface ViewProps {
   notify: (message: string, type?: NoticeType) => void;
   onlineStaff?: OnlineMember[];
   currentPage?: string;
+  globalSearch?: string;
+  onClearGlobalSearch?: () => void;
+  onNavigate?: (page: string) => void;
 }

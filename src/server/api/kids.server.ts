@@ -279,6 +279,7 @@ const ticketInput = z.object({
 }).strict();
 const extensionInput = z.object({ extraMinutes: z.number().int().min(30).max(1440).refine((value) => value % 30 === 0, 'Extensions must be in 30-minute increments.') }).strict();
 const checkoutInput = z.object({ paymentMethod: method.default('cash') }).strict();
+const paymentInput = z.object({ amountMinor: z.number().int().safe().positive(), method: method.default('cash') }).strict();
 const notesUpdateInput = z.object({ notes: z.string().trim().max(500).nullable() }).strict();
 const refundInput = z.object({ amountMinor: z.number().int().safe().positive(), method: method.default('cash'), reason: z.string().trim().min(2).max(500) }).strict();
 
@@ -763,6 +764,48 @@ kidsRouter.post('/api/kids/tickets/:id/checkout', kidsUser, async (req, res, nex
     return res.json(result.response);
   } catch (error: any) {
     if (error?.status) return res.status(error.status).json({ error: error.code || 'ticket_checkout_failed', message: error.message });
+    return next(error);
+  }
+});
+
+kidsRouter.post('/api/kids/tickets/:id/payments', kidsUser, async (req, res, next) => {
+  const ticketId = id.safeParse(req.params.id); const parsed = paymentInput.safeParse(req.body);
+  if (!ticketId.success || !parsed.success) return res.status(400).json({ error: 'invalid_payment' });
+  let key: string;
+  try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
+  const actor = userOf(req);
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, 'kids.ticket.payment');
+      if (duplicate) return { response: duplicate, events: [], duplicate: true };
+      let ticket = await ticketById(connection, ticketId.data);
+      if (!ticket || ticket.status !== 'active') throw Object.assign(new Error('Only an active ticket can receive payments.'), { status: 409, code: 'ticket_not_active' });
+      const overtime = await processOvertime(connection, ticket, actor.id, new Date());
+      ticket = overtime.ticket;
+      const shift = await activeShift(connection);
+      if (!shift) throw Object.assign(new Error('Open the Kids Area shift before accepting payment.'), { status: 409, code: 'kids_shift_required' });
+      if (shift.currency !== ticket.currency) throw Object.assign(new Error('The open Kids Area shift uses a different currency. Close it and open a new shift.'), { status: 409, code: 'shift_currency_mismatch' });
+      const due = Math.max(0, Number(ticket.total_minor) - Number(ticket.paid_minor));
+      if (parsed.data.amountMinor > due) throw Object.assign(new Error('Payment cannot exceed the remaining balance due.'), { status: 400, code: 'overpayment_rejected' });
+      await connection.execute(
+        `INSERT INTO payments (id, business_type, business_id, shift_id, kind, amount_minor, currency, method, idempotency_key, created_by) VALUES (?, 'kids_ticket', ?, ?, 'payment', ?, ?, ?, ?, ?)`,
+        [randomUUID(), ticket.id, shift.id, parsed.data.amountMinor, ticket.currency, parsed.data.method, idempotencyForPayment(key, 'payment'), actor.id],
+      );
+      const newPaid = Number(ticket.paid_minor) + parsed.data.amountMinor;
+      await connection.execute('UPDATE kids_tickets SET paid_minor = ?, updated_by = ? WHERE id = ?', [newPaid, actor.id, ticket.id]);
+      const [updatedRows] = await connection.execute<TicketRow[]>('SELECT * FROM kids_tickets WHERE id = ?', [ticket.id]);
+      await persistTicketReceiptSnapshot(connection, updatedRows[0], { paymentMethod: parsed.data.method });
+      const response = { ticket: ticketView(updatedRows[0]), paidMinor: parsed.data.amountMinor };
+      const event = await writeEvent(connection, actor.id, 'ticket', ticket.id, 'payment_received', { id: ticket.id, paidMinor: newPaid, amountMinor: parsed.data.amountMinor, method: parsed.data.method });
+      await writeAudit(connection, actor.id, 'ticket.payment_received', 'ticket', ticket.id, { paidMinor: Number(ticket.paid_minor) }, { paidMinor: newPaid, amountMinor: parsed.data.amountMinor, method: parsed.data.method });
+      await saveIdempotent(connection, key, actor.id, 'kids.ticket.payment', response);
+      return { response, events: [...overtime.events, event], duplicate: false };
+    });
+    result.events?.forEach(publishCommittedEvent);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status) return res.status(error.status).json({ error: error.code || 'ticket_payment_failed', message: error.message });
     return next(error);
   }
 });

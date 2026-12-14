@@ -1,24 +1,35 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Coffee, Minus, PauseCircle, Plus, Printer, ReceiptText,
-  RefreshCw, Settings2, Table2, Trash2, WalletCards, X,
+  BarChart3, Calendar, Check, CheckCircle2, Clock3, Coffee, CreditCard,
+  Home, Minus, Pencil, Plus, Printer, ReceiptText, RefreshCw, RotateCcw,
+  Search, Settings2, ShoppingCart, Smartphone, Table2, Trash2, UserCheck,
+  Wallet, WalletCards, X,
 } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
-import { resolveMenuItemPhoto } from './assets.js';
+import { brandAssets, isPaddedMenuPhoto, resolveCategoryPhoto, resolveMenuItemPhoto } from './assets.js';
+import { CafeFloor3D } from './CafeFloor3D.js';
 import { enqueueSafeOperation, isOfflineTransportError } from './offlineQueue.js';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, Textarea, formatDate } from './components.js';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, Select, SectionTitle, Textarea, formatDate } from './components.js';
+import {
+  KeyedMutationQueue, buildOptimisticOrderWithLine, buildOptimisticOrderWithQty,
+  getDefaultTableSlotPercent, orderTablesRtlRows, sortMenuCategories, sortMenuItems,
+  type OptimisticChargeConfig,
+} from './posHelpers.js';
 import type { ViewProps } from './types.js';
 import { cafeReceiptMarkup, openReceiptPrint, receiptPaperOptions, type ReceiptPaper } from './receiptTemplates.js';
 
 const activeStates = ['open', 'sent', 'preparing', 'ready', 'served'];
 const methods = ['cash', 'instapay', 'card', 'other'];
+const RESERVED_STORAGE_KEY = 'PLAYPAUSE_CAFE_RESERVED_TABLES';
 const txt = (lang: string, en: string, ar: string) => (lang === 'ar' ? ar : en);
 
-function printInvoice(snapshot: any, lang: string, paper: ReceiptPaper = 'a4') {
+function printInvoice(snapshot: any, lang: string, paper: ReceiptPaper = 'roll') {
   const receiptLang = lang === 'ar' ? 'ar' : 'en';
   return openReceiptPrint(
     cafeReceiptMarkup(snapshot, receiptLang, paper),
     receiptLang === 'ar' ? 'فاتورة كافيه PLAYPAUSE' : 'PLAYPAUSE Café receipt',
+    undefined,
+    paper,
   );
 }
 
@@ -43,13 +54,34 @@ function receiptPreview(order: any, cashierName: string) {
   };
 }
 
-export function CafeView({ user, data, lang, text, network, refresh, notify }: ViewProps) {
+function tableDisplayNumber(table: any): string {
+  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? '').trim();
+  const match = raw.match(/^(?:table|طاولة|t)\s*#?\s*(\d+)$/i);
+  if (match) return match[1];
+  return raw || String(table?.id ?? '');
+}
+
+export function CafeView({ user, data, lang, text, network, refresh, notify, onNavigate }: ViewProps) {
   const available = useMemo(() => (data.menu?.items || []).filter((item: any) => item.active), [data.menu?.items]);
   const categories = data.menu?.categories || [];
   const [tables, setTables] = useState<any[]>(data.tables || data.bootstrap?.cafeTables || []);
   const [orders, setOrders] = useState<any[]>(data.orders || []);
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [selectedTableOrder, setSelectedTableOrder] = useState<any>(null);
+  const [reservedTableIds, setReservedTableIds] = useState<number[]>([]);
+  const [reservedLoaded, setReservedLoaded] = useState(false);
+
+  // Live header clock
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowClock(new Date()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Layout editor state for management
+  const [editLayoutMode, setEditLayoutMode] = useState(false);
+  const [draftPositions, setDraftPositions] = useState<Record<number, { posX: number; posY: number }>>({});
+  const [layoutBusy, setLayoutBusy] = useState(false);
 
   // Variant/Add-on option popup for products with modifiers or custom note
   const [optionItem, setOptionItem] = useState<any>(null);
@@ -58,8 +90,16 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
   const [itemQty, setItemQty] = useState('1');
   const [itemNotes, setItemNotes] = useState('');
 
-  // Settlement, Receipt, Refund, Cancel, Table Settings modals
+  // Editable invoice-level notes (synced to backend on blur/save)
+  const [orderNotesDraft, setOrderNotesDraft] = useState('');
+  const [savingNotes, setSavingNotes] = useState(false);
+  const preOrderNotesByTableRef = useRef<Map<number, string>>(new Map());
+
+  // Settlement, Receipt, Refund, Cancel, Table Settings & Shift Summary modals
   const [showTableSettings, setShowTableSettings] = useState(false);
+  const [showShiftSummary, setShowShiftSummary] = useState(false);
+  const [shiftSummaryData, setShiftSummaryData] = useState<any>(null);
+  const [shiftSummaryLoading, setShiftSummaryLoading] = useState(false);
   const [payOrder, setPayOrder] = useState<any>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('cash');
@@ -74,45 +114,187 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
   const [newTableLabel, setNewTableLabel] = useState('');
   const [tableNames, setTableNames] = useState<Record<number, string>>({});
   const [menuSearch, setMenuSearch] = useState('');
+  const [tableFilter, setTableFilter] = useState<'all' | 'free' | 'occupied' | 'reserved'>('all');
   const [category, setCategory] = useState('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const [showOrdersSection, setShowOrdersSection] = useState(true);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
+
+  // Zero-lag optimistic queue & authoritative server state refs per table
+  const tableQueueRef = useRef(new KeyedMutationQueue());
+  const latestOrderByTableRef = useRef<Map<number, any>>(new Map());
+  const latestServerOrderRef = useRef<Map<number, any>>(new Map());
+  const tempToRealLineIdRef = useRef<Map<string, string>>(new Map());
+  const refreshTimerRef = useRef<number | null>(null);
+  const ordersSectionRef = useRef<HTMLDivElement | null>(null);
+  const menuPanelRef = useRef<HTMLElement | null>(null);
+  const notesInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const selectedShift = data.shifts.find((shift: any) => shift.area === 'cafe' && shift.status === 'open');
   const currency = selectedShift?.currency || available[0]?.currency || 'EGP';
   const fmt = (amount: number, code = currency) => formatMoney(Number(amount), code, lang);
   const canEditTables = user.role === 'management';
 
+  const chargeConfig: OptimisticChargeConfig = useMemo(() => ({
+    serviceEnabled: Boolean(data.bootstrap?.cafeCharges?.serviceEnabled ?? false),
+    servicePercent: Number(data.bootstrap?.cafeCharges?.servicePercent ?? 12),
+    vatEnabled: Boolean(data.bootstrap?.cafeCharges?.vatEnabled ?? false),
+    vatPercent: Number(data.bootstrap?.cafeCharges?.vatPercent ?? 14),
+  }), [data.bootstrap?.cafeCharges]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(RESERVED_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setReservedTableIds(parsed.filter((n) => Number.isSafeInteger(n)));
+      }
+    } catch { /* storage unavailable */ }
+    setReservedLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!reservedLoaded) return;
+    try {
+      window.localStorage.setItem(RESERVED_STORAGE_KEY, JSON.stringify(reservedTableIds));
+    } catch { /* storage unavailable */ }
+  }, [reservedLoaded, reservedTableIds]);
+
+  const reservedSet = useMemo(() => new Set(reservedTableIds), [reservedTableIds]);
+
+  const toggleReservedTable = (tableId: number) => {
+    setReservedTableIds((prev) => (prev.includes(tableId) ? prev.filter((id) => id !== tableId) : [...prev, tableId]));
+  };
+
+  const sortedCategories = useMemo(() => sortMenuCategories(categories), [categories]);
+
   const categoryMap = useMemo(() => {
     const m = new Map<string, any>();
-    for (const c of categories) m.set(String(c.id), c);
+    for (const c of sortedCategories) m.set(String(c.id), c);
     return m;
-  }, [categories]);
+  }, [sortedCategories]);
 
-  const filteredMenu = useMemo(
-    () =>
-      available.filter(
-        (item: any) =>
-          (category === 'all' || item.categoryId === category) &&
-          `${item.name} ${item.nameAr || ''} ${item.description || ''}`.toLocaleLowerCase().includes(menuSearch.toLocaleLowerCase()),
-      ),
-    [available, category, menuSearch],
-  );
+  const categoryPhotoMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const cat of sortedCategories) {
+      const catItems = available.filter((i: any) => String(i.categoryId) === String(cat.id));
+      m.set(String(cat.id), resolveCategoryPhoto(cat, catItems));
+    }
+    return m;
+  }, [available, sortedCategories]);
 
   const activeOrderList = useMemo(() => orders.filter((order: any) => activeStates.includes(order.status)), [orders]);
+
+  const filteredMenu = useMemo(() => {
+    const query = menuSearch.trim().toLocaleLowerCase();
+    const matched = available.filter(
+      (item: any) =>
+        (category === 'all' || String(item.categoryId) === String(category)) &&
+        (!query || `${item.name} ${item.nameAr || ''} ${item.description || ''}`.toLocaleLowerCase().includes(query)),
+    );
+    return sortMenuItems(matched, sortedCategories, orders);
+  }, [available, category, menuSearch, sortedCategories, orders]);
+
+  const liveTableOrderMap = useMemo(() => {
+    const m = new Map<number, any>();
+    for (const o of orders) {
+      if (o?.tableId && activeStates.includes(o.status)) {
+        m.set(Number(o.tableId), o);
+      }
+    }
+    for (const [tid, optOrder] of latestOrderByTableRef.current.entries()) {
+      if (optOrder && activeStates.includes(optOrder.status)) {
+        m.set(Number(tid), optOrder);
+      } else if (optOrder === null) {
+        m.delete(Number(tid));
+      }
+    }
+    return m;
+  }, [orders, tables]);
+
   const historyOrderList = useMemo(() => orders.filter((order: any) => !activeStates.includes(order.status)), [orders]);
   const orderList = showHistory ? historyOrderList : activeOrderList;
-  const filteredOrders = orderList.filter((order: any) =>
-    `${order.id} ${order.stationLabel || ''} ${order.invoiceNumber || ''} ${order.status}`.toLocaleLowerCase().includes(orderSearch.toLocaleLowerCase()),
-  );
+  const effectiveOrderQuery = (orderSearch || menuSearch).trim().toLocaleLowerCase();
+  const filteredOrders = orderList.filter((order: any) => {
+    if (!effectiveOrderQuery) return true;
+    const itemMatch = (order.items || []).some((l: any) =>
+      `${l.name || ''} ${l.nameAr || ''}`.toLocaleLowerCase().includes(effectiveOrderQuery),
+    );
+    return itemMatch || `${order.id} ${order.stationLabel || ''} ${order.invoiceNumber || ''} ${order.status}`.toLocaleLowerCase().includes(effectiveOrderQuery);
+  });
 
   const selectedTable = tables.find((table) => String(table.id) === selectedTableId) || null;
-  const selectedExistingOrder =
-    selectedTableOrder && selectedTableId && selectedTableOrder.tableId === Number(selectedTableId) && activeStates.includes(selectedTableOrder.status)
-      ? selectedTableOrder
-      : null;
+  const selectedExistingOrder = useMemo(() => {
+    if (!selectedTableId) return null;
+    const tid = Number(selectedTableId);
+    const liveRef = latestOrderByTableRef.current.get(tid);
+    if (liveRef && activeStates.includes(liveRef.status)) return liveRef;
+    if (selectedTableOrder && selectedTableOrder.tableId === tid && activeStates.includes(selectedTableOrder.status)) {
+      return selectedTableOrder;
+    }
+    return null;
+  }, [selectedTableId, selectedTableOrder, orders]);
+
+  // Keep editable order notes draft synced when switching tables or receiving order updates
+  useEffect(() => {
+    if (!selectedTableId) {
+      setOrderNotesDraft('');
+      return;
+    }
+    const tid = Number(selectedTableId);
+    if (selectedExistingOrder) {
+      setOrderNotesDraft(selectedExistingOrder.notes ?? '');
+    } else {
+      setOrderNotesDraft(preOrderNotesByTableRef.current.get(tid) ?? '');
+    }
+  }, [selectedTableId, selectedExistingOrder?.id, selectedExistingOrder?.notes]);
+
+  // Floor plan status counts
+  const floorStats = useMemo(() => {
+    const activeTbls = tables.filter((t) => t.active);
+    let occupied = 0;
+    let reserved = 0;
+    let free = 0;
+    for (const t of activeTbls) {
+      const optOrder = liveTableOrderMap.get(Number(t.id));
+      const isOccupied = optOrder
+        ? Boolean(activeStates.includes(optOrder.status) && (optOrder.items?.length || 0) > 0)
+        : Boolean(t.status === 'occupied' || t.occupied);
+      if (isOccupied) occupied += 1;
+      else if (reservedSet.has(Number(t.id)) || Boolean(t.reserved)) reserved += 1;
+      else free += 1;
+    }
+    return { total: activeTbls.length, occupied, reserved, free };
+  }, [liveTableOrderMap, reservedSet, tables]);
+
+  const filteredFloorTables = useMemo(() => {
+    const sorted = orderTablesRtlRows(tables);
+    if (tableFilter === 'all') return sorted;
+    return sorted.filter((t: any) => {
+      const optOrder = liveTableOrderMap.get(Number(t.id));
+      const isOccupied = optOrder
+        ? Boolean(activeStates.includes(optOrder.status) && (optOrder.items?.length || 0) > 0)
+        : Boolean(t.status === 'occupied' || t.occupied);
+      const isReserved = !isOccupied && Boolean(t.active) && (reservedSet.has(Number(t.id)) || Boolean(t.reserved));
+      if (tableFilter === 'occupied') return isOccupied;
+      if (tableFilter === 'reserved') return isReserved;
+      return Boolean(t.active) && !isOccupied && !isReserved;
+    });
+  }, [liveTableOrderMap, reservedSet, tableFilter, tables]);
+
+  const scheduleBackgroundRefresh = () => {
+    if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void Promise.all([refresh(), load()]);
+    }, 950);
+  };
+
+  useEffect(() => () => {
+    if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+  }, []);
 
   const load = async () => {
     try {
@@ -120,8 +302,31 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
         api<any>('/api/public/cafe/orders'),
         api<any>('/api/public/cafe/tables'),
       ]);
-      setOrders(orderResult.orders || []);
-      setTables(tableResult.tables || []);
+      const nextOrders: any[] = orderResult.orders || [];
+      const nextTables: any[] = tableResult.tables || [];
+
+      for (const t of nextTables) {
+        if (tableQueueRef.current.pending(`table:${t.id}`) === 0) {
+          const matchedOrder = t.activeOrderId
+            ? nextOrders.find((o: any) => o.id === t.activeOrderId) || null
+            : null;
+          latestServerOrderRef.current.set(t.id, matchedOrder);
+          latestOrderByTableRef.current.set(t.id, matchedOrder);
+        }
+      }
+
+      setOrders((prevOrders) => {
+        const merged = [...nextOrders];
+        for (const [tid, optOrder] of latestOrderByTableRef.current.entries()) {
+          if (tableQueueRef.current.pending(`table:${tid}`) > 0 && optOrder) {
+            const idx = merged.findIndex((o) => o.tableId === tid && activeStates.includes(o.status));
+            if (idx >= 0) merged[idx] = optOrder;
+            else merged.unshift(optOrder);
+          }
+        }
+        return merged.length ? merged : prevOrders;
+      });
+      setTables(nextTables);
       setLoadError('');
     } catch (error: any) {
       setLoadError(error.message || txt(lang, 'Could not refresh Café data.', 'تعذر تحديث بيانات المقهى.'));
@@ -133,16 +338,48 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
   }, []);
 
   useEffect(() => {
-    if (data.orders?.length) setOrders(data.orders);
+    if (!data.orders?.length) return;
+    for (const o of data.orders) {
+      if (o.tableId && activeStates.includes(o.status) && tableQueueRef.current.pending(`table:${o.tableId}`) === 0) {
+        latestServerOrderRef.current.set(o.tableId, o);
+        latestOrderByTableRef.current.set(o.tableId, o);
+      }
+    }
+    setOrders((prev) => {
+      const merged = [...data.orders];
+      for (const [tid, optOrder] of latestOrderByTableRef.current.entries()) {
+        if (tableQueueRef.current.pending(`table:${tid}`) > 0 && optOrder) {
+          const idx = merged.findIndex((o) => o.tableId === tid && activeStates.includes(o.status));
+          if (idx >= 0) merged[idx] = optOrder;
+          else merged.unshift(optOrder);
+        }
+      }
+      return merged.length ? merged : prev;
+    });
   }, [data.orders]);
 
   useEffect(() => {
     if (data.tables?.length) setTables(data.tables);
   }, [data.tables]);
 
+  // Auto-select first active table on initial load so POS workspace is immediately ready
+  useEffect(() => {
+    if (!selectedTableId && tables.length > 0) {
+      const sorted = orderTablesRtlRows(tables);
+      const firstActive = sorted.find((t) => t.active);
+      if (firstActive) setSelectedTableId(String(firstActive.id));
+    }
+  }, [tables, selectedTableId]);
+
   useEffect(() => {
     if (!selectedTableId) {
       setSelectedTableOrder(null);
+      return;
+    }
+    const tid = Number(selectedTableId);
+    const liveOpt = latestOrderByTableRef.current.get(tid);
+    if (liveOpt && activeStates.includes(liveOpt.status)) {
+      setSelectedTableOrder(liveOpt);
       return;
     }
     const table = tables.find((entry) => String(entry.id) === selectedTableId);
@@ -153,13 +390,21 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
     }
     const found = orders.find((order: any) => order.id === activeId);
     if (found && Array.isArray(found.items)) {
+      latestServerOrderRef.current.set(tid, found);
+      latestOrderByTableRef.current.set(tid, found);
       setSelectedTableOrder(found);
       return;
     }
     let cancelled = false;
     api<any>(`/api/public/cafe/orders/${activeId}`)
       .then((result) => {
-        if (!cancelled) setSelectedTableOrder(result.order);
+        if (!cancelled && result.order) {
+          if (tableQueueRef.current.pending(`table:${tid}`) === 0) {
+            latestServerOrderRef.current.set(tid, result.order);
+            latestOrderByTableRef.current.set(tid, result.order);
+            setSelectedTableOrder(result.order);
+          }
+        }
       })
       .catch((error: any) => {
         if (!cancelled) notify(error.message || txt(lang, 'Could not open table invoice.', 'تعذر فتح فاتورة الطاولة.'), 'error');
@@ -173,6 +418,46 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       return false;
     }
     return true;
+  };
+
+  const applyOrderState = (tableId: number, nextOrder: any | null) => {
+    latestOrderByTableRef.current.set(tableId, nextOrder);
+
+    const hasOpenItems = Boolean(nextOrder && activeStates.includes(nextOrder.status) && (nextOrder.items?.length || 0) > 0);
+    setTables((prev) =>
+      prev.map((t) =>
+        t.id === tableId
+          ? {
+            ...t,
+            status: hasOpenItems ? 'occupied' : 'free',
+            occupied: hasOpenItems,
+            activeOrderId: nextOrder && activeStates.includes(nextOrder.status) ? nextOrder.id : null,
+            activeOrderTotalMinor: nextOrder ? nextOrder.totalMinor : 0,
+            orderTotalMinor: nextOrder ? nextOrder.totalMinor : 0,
+            activeOrderItemCount: nextOrder ? (nextOrder.items || []).reduce((s: number, i: any) => s + Number(i.quantity || 0), 0) : 0,
+          }
+          : t,
+      ),
+    );
+
+    setOrders((prev) => {
+      if (!nextOrder) return prev.filter((o) => !(o.tableId === tableId && activeStates.includes(o.status)));
+      const idx = prev.findIndex((o) => o.id === nextOrder.id || (o.tableId === tableId && activeStates.includes(o.status)));
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = nextOrder;
+        return copy;
+      }
+      return [nextOrder, ...prev];
+    });
+
+    if (String(tableId) === selectedTableId) {
+      setSelectedTableOrder(nextOrder);
+    }
+
+    if (hasOpenItems && reservedSet.has(tableId)) {
+      setReservedTableIds((prev) => prev.filter((id) => id !== tableId));
+    }
   };
 
   const run = async (fn: () => Promise<any>, success: string) => {
@@ -191,15 +476,57 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
     }
   };
 
-  // Direct POS add: creates the table's open invoice on first item, or appends directly to existing open invoice.
-  const addLineDirect = async (product: any, line: { quantity: number; variant: string | null; addons: string[]; notes: string | null }) => {
+  const addLineOptimistic = (
+    product: any,
+    line: { quantity: number; variant: string | null; addons: string[]; notes: string | null },
+  ) => {
     if (!guardFinancialOnline()) return;
     if (!selectedShift) {
-      return notify(txt(lang, 'Open the Café shift before adding items.', 'افتح وردية المقهى قبل إضافة الأصناف.'), 'error');
+      notify(txt(lang, 'Open the Café shift before adding items.', 'افتح وردية المقهى قبل إضافة الأصناف.'), 'error');
+      return;
     }
     if (!selectedTable || !selectedTable.active) {
-      return notify(txt(lang, 'Select an active table first.', 'اختر طاولة نشطة أولاً.'), 'error');
+      notify(txt(lang, 'Select an active table first.', 'اختر طاولة نشطة أولاً.'), 'error');
+      return;
     }
+
+    const table = selectedTable;
+    const tableId = table.id;
+    const queueKey = `table:${tableId}`;
+    const tempLineId = `opt-line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const currentOpt = latestOrderByTableRef.current.get(tableId)
+      || (selectedExistingOrder?.tableId === tableId ? selectedExistingOrder : null);
+
+    const isSimple = !line.variant && line.addons.length === 0 && !line.notes;
+    if (isSimple && currentOpt) {
+      const existingSimple = (currentOpt.items || []).find(
+        (l: any) => l.menuItemId === product.id && (!l.modifiers || l.modifiers.length === 0) && !l.notes,
+      );
+      if (existingSimple && Number(existingSimple.quantity) + line.quantity > 30) {
+        notify(txt(lang, 'Maximum 30 units per line.', 'الحد الأقصى 30 وحدة للصنف الواحد.'), 'warning');
+        return;
+      }
+    }
+
+    const draftedOrderNotes = preOrderNotesByTableRef.current.get(tableId)?.trim() || null;
+
+    const { order: optimisticOrder, matchedExistingLine } = buildOptimisticOrderWithLine(currentOpt, {
+      table,
+      product,
+      quantity: line.quantity,
+      variant: line.variant,
+      addons: line.addons,
+      notes: line.notes,
+      currency,
+      shiftId: selectedShift.id,
+      charges: chargeConfig,
+      tempLineId,
+    });
+    if (!currentOpt && draftedOrderNotes) {
+      optimisticOrder.notes = draftedOrderNotes;
+    }
+
+    applyOrderState(tableId, optimisticOrder);
 
     const payloadItem = {
       menuItemId: product.id,
@@ -209,46 +536,212 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       notes: line.notes,
     };
 
-    if (selectedExistingOrder) {
-      const saved = await run(
-        () =>
-          api<any>(`/api/public/cafe/orders/${selectedExistingOrder.id}/items`, {
+    void tableQueueRef.current.enqueue(queueKey, async () => {
+      try {
+        const serverOrder = latestServerOrderRef.current.get(tableId) || null;
+        let saved: any;
+
+        if (!serverOrder) {
+          saved = await api<any>('/api/public/cafe/orders', {
             method: 'POST',
             headers: { 'Idempotency-Key': idempotencyKey() },
-            body: JSON.stringify({ items: [payloadItem], version: selectedExistingOrder.version }),
-          }),
-        '',
-      );
-      if (saved?.order) setSelectedTableOrder(saved.order);
-      return saved;
-    }
+            body: JSON.stringify({
+              items: [payloadItem],
+              tableId,
+              stationLabel: table.label,
+              notes: draftedOrderNotes,
+            }),
+          });
+          preOrderNotesByTableRef.current.delete(tableId);
+          if (saved?.order?.items?.[0]?.id) {
+            tempToRealLineIdRef.current.set(tempLineId, saved.order.items[0].id);
+          }
+        } else if (isSimple) {
+          const targetLineId = matchedExistingLine
+            ? (tempToRealLineIdRef.current.get(matchedExistingLine.id) || matchedExistingLine.id)
+            : null;
+          const serverLine = (targetLineId && (serverOrder.items || []).find((l: any) => l.id === targetLineId))
+            || (serverOrder.items || []).find(
+              (l: any) => l.menuItemId === product.id && (!l.modifiers || l.modifiers.length === 0) && !l.notes,
+            );
 
-    const saved = await run(
-      () =>
-        api<any>('/api/public/cafe/orders', {
-          method: 'POST',
+          if (serverLine) {
+            const nextQty = Math.min(30, Number(serverLine.quantity) + line.quantity);
+            saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}`, {
+              method: 'PATCH',
+              headers: { 'Idempotency-Key': idempotencyKey() },
+              body: JSON.stringify({ quantity: nextQty, version: serverOrder.version }),
+            });
+          } else {
+            const prevIds = new Set((serverOrder.items || []).map((l: any) => l.id));
+            saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items`, {
+              method: 'POST',
+              headers: { 'Idempotency-Key': idempotencyKey() },
+              body: JSON.stringify({ items: [payloadItem], version: serverOrder.version }),
+            });
+            const createdLine = (saved?.order?.items || []).find((l: any) => !prevIds.has(l.id));
+            if (createdLine?.id) tempToRealLineIdRef.current.set(tempLineId, createdLine.id);
+          }
+        } else {
+          const prevIds = new Set((serverOrder.items || []).map((l: any) => l.id));
+          saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items`, {
+            method: 'POST',
+            headers: { 'Idempotency-Key': idempotencyKey() },
+            body: JSON.stringify({ items: [payloadItem], version: serverOrder.version }),
+          });
+          const createdLine = (saved?.order?.items || []).find((l: any) => !prevIds.has(l.id));
+          if (createdLine?.id) tempToRealLineIdRef.current.set(tempLineId, createdLine.id);
+        }
+
+        if (saved?.order) {
+          latestServerOrderRef.current.set(tableId, saved.order);
+          if (tableQueueRef.current.pending(queueKey) <= 1) {
+            applyOrderState(tableId, saved.order);
+            scheduleBackgroundRefresh();
+          }
+        }
+      } catch (error: any) {
+        const fallback = latestServerOrderRef.current.get(tableId) || null;
+        if (tableQueueRef.current.pending(queueKey) <= 1) {
+          applyOrderState(tableId, fallback);
+        }
+        notify(error.message || txt(lang, 'Could not update table order.', 'تعذر تحديث فاتورة الطاولة.'), 'error');
+      }
+    });
+  };
+
+  const updateLineQtyOptimistic = (order: any, line: any, delta: number) => {
+    if (!guardFinancialOnline()) return;
+    const tableId = Number(order.tableId || selectedTableId);
+    if (!tableId) return;
+    const queueKey = `table:${tableId}`;
+
+    const nextOpt = buildOptimisticOrderWithQty(order, line.id, delta);
+    applyOrderState(tableId, nextOpt);
+
+    void tableQueueRef.current.enqueue(queueKey, async () => {
+      try {
+        const serverOrder = latestServerOrderRef.current.get(tableId);
+        if (!serverOrder) return;
+        const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
+        const serverLine = (serverOrder.items || []).find((l: any) => l.id === realLineId);
+        if (!serverLine) return;
+
+        const nextQty = Number(serverLine.quantity) + delta;
+        let saved: any;
+        if (nextQty <= 0) {
+          saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`, {
+            method: 'DELETE',
+            headers: { 'Idempotency-Key': idempotencyKey() },
+          });
+        } else {
+          saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}`, {
+            method: 'PATCH',
+            headers: { 'Idempotency-Key': idempotencyKey() },
+            body: JSON.stringify({ quantity: Math.min(30, nextQty), version: serverOrder.version }),
+          });
+        }
+
+        if (saved?.order) {
+          latestServerOrderRef.current.set(tableId, saved.order);
+          if (tableQueueRef.current.pending(queueKey) <= 1) {
+            applyOrderState(tableId, saved.order);
+            scheduleBackgroundRefresh();
+          }
+        }
+      } catch (error: any) {
+        const fallback = latestServerOrderRef.current.get(tableId) || null;
+        if (tableQueueRef.current.pending(queueKey) <= 1) {
+          applyOrderState(tableId, fallback);
+        }
+        notify(error.message || txt(lang, 'Could not update quantity.', 'تعذر تعديل الكمية.'), 'error');
+      }
+    });
+  };
+
+  const removeLineOptimistic = (order: any, line: any) => {
+    if (!guardFinancialOnline()) return;
+    const tableId = Number(order.tableId || selectedTableId);
+    if (!tableId) return;
+    const queueKey = `table:${tableId}`;
+
+    const nextOpt = buildOptimisticOrderWithQty(order, line.id, -Number(line.quantity || 1));
+    applyOrderState(tableId, nextOpt);
+
+    void tableQueueRef.current.enqueue(queueKey, async () => {
+      try {
+        const serverOrder = latestServerOrderRef.current.get(tableId);
+        if (!serverOrder) return;
+        const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
+        const serverLine = (serverOrder.items || []).find((l: any) => l.id === realLineId);
+        if (!serverLine) return;
+
+        const saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`, {
+          method: 'DELETE',
           headers: { 'Idempotency-Key': idempotencyKey() },
-          body: JSON.stringify({
-            items: [payloadItem],
-            tableId: selectedTable.id,
-            stationLabel: selectedTable.label,
-          }),
-        }),
-      txt(lang, 'Invoice opened for table.', 'تم فتح فاتورة للطاولة.'),
-    );
-    if (saved?.order) setSelectedTableOrder(saved.order);
-    return saved;
+        });
+        if (saved?.order) {
+          latestServerOrderRef.current.set(tableId, saved.order);
+          if (tableQueueRef.current.pending(queueKey) <= 1) {
+            applyOrderState(tableId, saved.order);
+            scheduleBackgroundRefresh();
+          }
+        }
+      } catch (error: any) {
+        const fallback = latestServerOrderRef.current.get(tableId) || null;
+        if (tableQueueRef.current.pending(queueKey) <= 1) {
+          applyOrderState(tableId, fallback);
+        }
+        notify(error.message || txt(lang, 'Could not remove line.', 'تعذر حذف الصنف.'), 'error');
+      }
+    });
+  };
+
+  const persistOrderNotes = async () => {
+    if (!selectedTable) return;
+    const tid = selectedTable.id;
+    const normalized = orderNotesDraft.trim();
+    if (!selectedExistingOrder) {
+      if (normalized) preOrderNotesByTableRef.current.set(tid, normalized);
+      else preOrderNotesByTableRef.current.delete(tid);
+      return;
+    }
+    const existingNotes = (selectedExistingOrder.notes || '').trim();
+    if (normalized === existingNotes) return;
+    if (!guardFinancialOnline()) return;
+
+    const queueKey = `table:${tid}`;
+    setSavingNotes(true);
+    try {
+      await tableQueueRef.current.enqueue(queueKey, async () => {
+        const serverOrder = latestServerOrderRef.current.get(tid) || selectedExistingOrder;
+        const saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/notes`, {
+          method: 'PATCH',
+          headers: { 'Idempotency-Key': idempotencyKey() },
+          body: JSON.stringify({ notes: normalized || null, version: serverOrder.version }),
+        });
+        if (saved?.order) {
+          latestServerOrderRef.current.set(tid, saved.order);
+          applyOrderState(tid, saved.order);
+          scheduleBackgroundRefresh();
+        }
+      });
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'Could not save order notes.', 'تعذر حفظ ملاحظات الطلب.'), 'error');
+    } finally {
+      setSavingNotes(false);
+    }
   };
 
   const handleProductClick = (product: any) => {
     if (!selectedTable) {
-      notify(txt(lang, 'Select a table from the table grid first.', 'اختر طاولة من شبكة الطاولات أولاً.'), 'warning');
+      notify(txt(lang, 'Select a table from the floor plan first.', 'اختر طاولة من خريطة الطاولات أولاً.'), 'warning');
       return;
     }
     const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
     const hasAddons = Array.isArray(product.addons) && product.addons.length > 0;
     if (!hasVariants && !hasAddons) {
-      void addLineDirect(product, { quantity: 1, variant: null, addons: [], notes: null });
+      addLineOptimistic(product, { quantity: 1, variant: null, addons: [], notes: null });
       return;
     }
     setOptionItem(product);
@@ -258,67 +751,54 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
     setItemNotes('');
   };
 
-  const submitProductOption = async (event: FormEvent) => {
+  const handleProductStep = (product: any, delta: number) => {
+    if (!selectedTable) {
+      notify(txt(lang, 'Select a table from the floor plan first.', 'اختر طاولة من خريطة الطاولات أولاً.'), 'warning');
+      return;
+    }
+    if (delta > 0) {
+      const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
+      const hasAddons = Array.isArray(product.addons) && product.addons.length > 0;
+      if (!hasVariants && !hasAddons) {
+        addLineOptimistic(product, { quantity: 1, variant: null, addons: [], notes: null });
+      } else {
+        const existingLines = (selectedExistingOrder?.items || []).filter((l: any) => l.menuItemId === product.id);
+        if (existingLines.length > 0) {
+          updateLineQtyOptimistic(selectedExistingOrder, existingLines[existingLines.length - 1], 1);
+        } else {
+          handleProductClick(product);
+        }
+      }
+      return;
+    }
+    if (!selectedExistingOrder) return;
+    const matchingLines = (selectedExistingOrder.items || []).filter((l: any) => l.menuItemId === product.id);
+    if (matchingLines.length === 0) return;
+    updateLineQtyOptimistic(selectedExistingOrder, matchingLines[matchingLines.length - 1], -1);
+  };
+
+  const submitProductOption = (event: FormEvent) => {
     event.preventDefault();
     if (!optionItem) return;
     const qty = Number(itemQty);
     if (!Number.isInteger(qty) || qty < 1 || qty > 30) {
-      return notify(txt(lang, 'Quantity must be between 1 and 30.', 'يجب أن تكون الكمية بين 1 و 30.'), 'error');
+      notify(txt(lang, 'Quantity must be between 1 and 30.', 'يجب أن تكون الكمية بين 1 و 30.'), 'error');
+      return;
     }
-    const res = await addLineDirect(optionItem, {
+    addLineOptimistic(optionItem, {
       quantity: qty,
       variant: variant || null,
       addons,
       notes: itemNotes.trim() || null,
     });
-    if (res) setOptionItem(null);
+    setOptionItem(null);
   };
 
-  const updateLineQty = async (order: any, line: any, delta: number) => {
-    if (!guardFinancialOnline()) return;
-    const nextQty = Number(line.quantity) + delta;
-    if (nextQty <= 0) {
-      const saved = await run(
-        () =>
-          api<any>(`/api/public/cafe/orders/${order.id}/items/${line.id}?version=${order.version}`, {
-            method: 'DELETE',
-            headers: { 'Idempotency-Key': idempotencyKey() },
-          }),
-        '',
-      );
-      if (saved?.order) setSelectedTableOrder(saved.order);
-      return;
-    }
-    const saved = await run(
-      () =>
-        api<any>(`/api/public/cafe/orders/${order.id}/items/${line.id}`, {
-          method: 'PATCH',
-          headers: { 'Idempotency-Key': idempotencyKey() },
-          body: JSON.stringify({ quantity: nextQty, version: order.version }),
-        }),
-      '',
-    );
-    if (saved?.order) setSelectedTableOrder(saved.order);
-  };
-
-  const removeLine = async (order: any, line: any) => {
-    if (!guardFinancialOnline()) return;
-    const saved = await run(
-      () =>
-        api<any>(`/api/public/cafe/orders/${order.id}/items/${line.id}?version=${order.version}`, {
-          method: 'DELETE',
-          headers: { 'Idempotency-Key': idempotencyKey() },
-        }),
-      '',
-    );
-    if (saved?.order) setSelectedTableOrder(saved.order);
-  };
-
-  const openPayment = (order: any) => {
+  const openPayment = (order: any, presetMethod?: string) => {
     if (!guardFinancialOnline()) return;
     setPayOrder(order);
     setPayAmount(moneyMajorString(order.dueMinor, order.currency));
-    setPayMethod('cash');
+    setPayMethod(presetMethod || payMethod || 'cash');
   };
 
   const pay = async (choice: 'print' | 'complete' | 'partial') => {
@@ -336,27 +816,43 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       return notify(txt(lang, 'Amount must cover the full due balance to close invoice.', 'يجب تغطية كامل الرصيد المتبقي لإغلاق الفاتورة.'), 'error');
     }
 
-    const orderId = payOrder.id;
-    const result = await run(
-      () =>
-        api<any>(`/api/public/cafe/orders/${orderId}/payments`, {
+    const tableId = payOrder.tableId;
+    setBusy(true);
+    try {
+      const executePayment = async () => {
+        const authoritativeOrder = tableId ? (latestServerOrderRef.current.get(tableId) || payOrder) : payOrder;
+        return api<any>(`/api/public/cafe/orders/${authoritativeOrder.id}/payments`, {
           method: 'POST',
           headers: { 'Idempotency-Key': idempotencyKey() },
           body: JSON.stringify({ amountMinor, method: payMethod }),
-        }),
-      txt(lang, 'Invoice settled and saved.', 'تم تحصيل الفاتورة وحفظها على الخادم.'),
-    );
-    if (!result) return;
-    setPayOrder(null);
-    if (result.order?.status === 'paid') {
-      setSelectedTableOrder(null);
-      setSelectedTableId('');
-    } else if (result.order) {
-      setSelectedTableOrder(result.order);
-    }
-    if (choice === 'print' && result.order?.receiptSnapshot) {
-      const printed = printInvoice(result.order.receiptSnapshot, lang, receiptPaper);
-      if (!printed) setReceiptPreviewOrder(result.order.receiptSnapshot);
+        });
+      };
+
+      const result = tableId
+        ? await tableQueueRef.current.enqueue(`table:${tableId}`, executePayment)
+        : await executePayment();
+
+      if (!result) return;
+      notify(txt(lang, 'Invoice settled and saved.', 'تم تحصيل الفاتورة وحفظها على الخادم.'), 'success');
+      setPayOrder(null);
+      if (result.order?.status === 'paid' && tableId) {
+        latestServerOrderRef.current.set(tableId, null);
+        applyOrderState(tableId, null);
+        setSelectedTableOrder(null);
+        setOrderNotesDraft('');
+      } else if (result.order && tableId) {
+        latestServerOrderRef.current.set(tableId, result.order);
+        applyOrderState(tableId, result.order);
+      }
+      if (choice === 'print' && result.order?.receiptSnapshot) {
+        const printed = printInvoice(result.order.receiptSnapshot, lang, receiptPaper);
+        if (!printed) setReceiptPreviewOrder(result.order.receiptSnapshot);
+      }
+      void Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'The server did not confirm this operation.', 'لم يؤكد الخادم حفظ العملية.'), 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -389,18 +885,123 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
 
   const confirmCancel = async () => {
     if (!cancelOrder || !guardFinancialOnline()) return;
-    const result = await run(
-      () =>
-        api(`/api/public/cafe/orders/${cancelOrder.id}/status`, {
+    const tableId = cancelOrder.tableId;
+    setBusy(true);
+    try {
+      const exec = async () => {
+        const authOrder = tableId ? (latestServerOrderRef.current.get(tableId) || cancelOrder) : cancelOrder;
+        return api(`/api/public/cafe/orders/${authOrder.id}/status`, {
           method: 'PATCH',
           headers: { 'Idempotency-Key': idempotencyKey() },
-          body: JSON.stringify({ status: 'cancelled', version: cancelOrder.version }),
-        }),
-      txt(lang, 'Invoice cancelled.', 'تم إلغاء الفاتورة.'),
-    );
-    if (result) {
-      setCancelOrder(null);
-      if (selectedExistingOrder?.id === cancelOrder.id) setSelectedTableOrder(null);
+          body: JSON.stringify({ status: 'cancelled', version: authOrder.version }),
+        });
+      };
+      const result = tableId ? await tableQueueRef.current.enqueue(`table:${tableId}`, exec) : await exec();
+      if (result) {
+        notify(txt(lang, 'Invoice cancelled.', 'تم إلغاء الفاتورة.'), 'success');
+        setCancelOrder(null);
+        if (tableId) {
+          latestServerOrderRef.current.set(tableId, null);
+          applyOrderState(tableId, null);
+        }
+        if (selectedExistingOrder?.id === cancelOrder.id) {
+          setSelectedTableOrder(null);
+          setOrderNotesDraft('');
+        }
+        void Promise.all([refresh(), load()]);
+      }
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'Could not cancel invoice.', 'تعذر إلغاء الفاتورة.'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openShiftSummaryModal = async () => {
+    setShowShiftSummary(true);
+    if (!selectedShift) {
+      setShiftSummaryData(null);
+      return;
+    }
+    setShiftSummaryLoading(true);
+    try {
+      const res = await api<any>(`/api/public/shifts/${selectedShift.id}/summary`);
+      setShiftSummaryData(res);
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'Could not load shift summary.', 'تعذر تحميل ملخص الوردية.'), 'error');
+    } finally {
+      setShiftSummaryLoading(false);
+    }
+  };
+
+  // Management Layout Editor actions
+  const toggleEditLayoutMode = () => {
+    if (!canEditTables) return;
+    if (!editLayoutMode) {
+      const sorted = orderTablesRtlRows(tables);
+      const initial: Record<number, { posX: number; posY: number }> = {};
+      sorted.forEach((t, idx) => {
+        const def = getDefaultTableSlotPercent(idx);
+        initial[Number(t.id)] = {
+          posX: t.posX != null ? Number(t.posX) : def.posX,
+          posY: t.posY != null ? Number(t.posY) : def.posY,
+        };
+      });
+      setDraftPositions(initial);
+      setEditLayoutMode(true);
+    } else {
+      setEditLayoutMode(false);
+    }
+  };
+
+  const handleUpdateTablePos = (tableId: number, posX: number, posY: number) => {
+    setDraftPositions((prev) => ({
+      ...prev,
+      [tableId]: { posX, posY },
+    }));
+  };
+
+  const saveTableLayout = async () => {
+    if (!canEditTables) return;
+    setLayoutBusy(true);
+    try {
+      const positions = Object.entries(draftPositions).map(([idStr, coords]) => ({
+        id: Number(idStr),
+        posX: coords.posX,
+        posY: coords.posY,
+      }));
+      await api('/api/public/cafe/tables/layout', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({ action: 'save', positions }),
+      });
+      notify(txt(lang, 'Table layout saved.', 'تم حفظ تخطيط الطاولات.'), 'success');
+      setEditLayoutMode(false);
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'Could not save table layout.', 'تعذر حفظ تخطيط الطاولات.'), 'error');
+    } finally {
+      setLayoutBusy(false);
+    }
+  };
+
+  const resetTableLayout = async () => {
+    if (!canEditTables) return;
+    setLayoutBusy(true);
+    try {
+      await api('/api/public/cafe/tables/layout', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({ action: 'reset' }),
+      });
+      setDraftPositions({});
+      setEditLayoutMode(false);
+      notify(txt(lang, 'Restored default 16-table RTL layout.', 'تمت استعادة التخطيط الافتراضي لـ 16 طاولة.'), 'success');
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(error.message || txt(lang, 'Could not reset layout.', 'تعذر استعادة التخطيط.'), 'error');
+    } finally {
+      setLayoutBusy(false);
     }
   };
 
@@ -460,26 +1061,144 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       refunded: text('refund'),
     } as Record<string, string>)[status] || status;
 
+  const productQtyMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of selectedExistingOrder?.items || []) {
+      map.set(line.menuItemId, (map.get(line.menuItemId) || 0) + Number(line.quantity || 0));
+    }
+    return map;
+  }, [selectedExistingOrder?.items]);
+
+  const currentOrderItemsCount = useMemo(
+    () => (selectedExistingOrder?.items || []).reduce((sum: number, l: any) => sum + Number(l.quantity || 0), 0),
+    [selectedExistingOrder?.items],
+  );
+
+  const formattedDate = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }).format(nowClock);
+    } catch {
+      return nowClock.toLocaleDateString();
+    }
+  }, [lang, nowClock]);
+
+  const formattedTime = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(nowClock);
+    } catch {
+      return nowClock.toLocaleTimeString();
+    }
+  }, [lang, nowClock]);
+
+  const handleResetFilters = () => {
+    setMenuSearch('');
+    setOrderSearch('');
+    setCategory('all');
+    setTableFilter('all');
+    notify(txt(lang, 'Filters and catalog view reset.', 'تمت إعادة تعيين البحث والتصفية.'), 'info');
+  };
+
+  const handleEditOrderAction = () => {
+    if (!selectedTable) {
+      notify(txt(lang, 'Select a table first.', 'اختر طاولة أولاً.'), 'warning');
+      return;
+    }
+    const lastLine = selectedExistingOrder?.items?.[selectedExistingOrder.items.length - 1];
+    if (lastLine) {
+      const matchedProduct = available.find((p: any) => p.id === lastLine.menuItemId);
+      if (matchedProduct && ((matchedProduct.variants?.length || 0) > 0 || (matchedProduct.addons?.length || 0) > 0)) {
+        handleProductClick(matchedProduct);
+        return;
+      }
+    }
+    notesInputRef.current?.focus();
+    menuPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  const shiftSummaryStats = shiftSummaryData?.summary || null;
+
   return (
-    <div className="view-stack cafe-workspace">
-      <PageHeader
-        title={text('cafe')}
-        subtitle={txt(lang, 'Direct table-based Café POS: tap any table to open or resume its invoice, add items with one click, hold or settle directly.', 'نقطة بيع مباشرة للطاولات: انقر أي طاولة لفتح أو استئناف فاتورتها، أضف الأصناف بضغطة واحدة، علّق أو حصّل مباشرة.')}
-        action={
-          <div className="inline-actions">
-            {selectedShift ? (
-              <Badge kind="success">{txt(lang, 'Shift open', 'الوردية مفتوحة')} · {selectedShift.currency}</Badge>
-            ) : (
-              <Badge kind="warning">{txt(lang, 'Shift closed', 'الوردية مغلقة')}</Badge>
-            )}
-            {canEditTables && (
-              <Button kind="secondary" onClick={() => setShowTableSettings(true)}>
-                <Settings2 size={15} />{text('tableSettings')}
-              </Button>
-            )}
+    <div className="cafe-pos-shell">
+      {/* Top Café POS Command Header */}
+      <header className="pos-top-command-bar cafe-pos-header">
+        <div className="pos-brand-lockup">
+          <img src={brandAssets.logoSymbol} alt="PLAYPAUSE Café" />
+          <div>
+            <h1>
+              <span className="pos-wordmark-play" dir="ltr">PLAY</span>{' '}
+              <span className="pos-wordmark-pause" dir="ltr">PAUSE</span>{' '}
+              <span className="cafe-brand-subword">{txt(lang, 'Café', 'كافيه')}</span>
+            </h1>
+            <small>{text('cafeTagline')}</small>
           </div>
-        }
-      />
+        </div>
+
+        <div className="pos-status-pills">
+          <span className="pos-counter-pill navy">
+            <Table2 size={14} />
+            {selectedTable
+              ? `${txt(lang, 'Table', 'طاولة رقم')} ${tableDisplayNumber(selectedTable)} · ${floorStats.total}`
+              : `${floorStats.total} ${text('totalTablesLabel')}`}
+          </span>
+          <span className="pos-counter-pill red">
+            {floorStats.occupied} {text('occupiedTable')}
+          </span>
+          <span className="pos-counter-pill green">
+            <CheckCircle2 size={13} />
+            {floorStats.free} {text('availableTable')}
+          </span>
+          {floorStats.reserved > 0 && (
+            <span className="pos-counter-pill amber">
+              {floorStats.reserved} {text('reservedTable')}
+            </span>
+          )}
+        </div>
+
+        <label className="pos-search-pill cafe-header-search">
+          <Search size={16} />
+          <input
+            value={menuSearch}
+            onChange={(event) => setMenuSearch(event.target.value)}
+            placeholder={txt(lang, 'Search drinks, food, or order…', 'ابحث عن صنف أو طلب…')}
+          />
+          {menuSearch && (
+            <button type="button" className="icon-button" aria-label={text('close')} onClick={() => setMenuSearch('')}>
+              <X size={13} />
+            </button>
+          )}
+        </label>
+
+        <div className="cafe-header-right">
+          <div className="cafe-header-clock">
+            <span><Calendar size={12} />{formattedDate}</span>
+            <small><Clock3 size={12} />{formattedTime}</small>
+          </div>
+
+          <span className="pos-cashier-tag">
+            <UserCheck size={14} />
+            <b>{user.name || user.username}</b>
+          </span>
+
+          {canEditTables && (
+            <button
+              type="button"
+              className={`cafe-edit-layout-btn${editLayoutMode ? ' is-active' : ''}`}
+              onClick={toggleEditLayoutMode}
+            >
+              <Settings2 size={14} />
+              <span>{text('editTableLayout')}</span>
+            </button>
+          )}
+        </div>
+      </header>
 
       {!selectedShift && (
         <Alert kind="warning">
@@ -488,259 +1207,598 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       )}
       {loadError && <Alert kind="warning">{loadError}</Alert>}
 
-      {/* 16 Tables Grid View */}
-      <Card className="table-selector-card">
-        <SectionTitle
-          extra={
-            <div className="table-counters">
-              <Badge kind="info">{tables.filter((t) => t.active).length} {txt(lang, 'tables', 'طاولة')}</Badge>
-              <Badge kind="warning">{tables.filter((t) => t.active && t.status === 'occupied').length} {txt(lang, 'occupied', 'مشغولة')}</Badge>
-              <Badge kind="success">{tables.filter((t) => t.active && t.status === 'free').length} {txt(lang, 'free', 'متاحة')}</Badge>
-            </div>
-          }
-        >
-          <Table2 size={17} />{txt(lang, 'Café Tables', 'طاولات المقهى')}
-        </SectionTitle>
+      {/* Interactive 3D Realistic Café Floor Plan */}
+      <section className="cafe-floorplan-card">
+        <div className="cafe-floorplan-toolbar">
+          <SectionTitle>
+            <Table2 size={17} />{txt(lang, 'Interactive 3D Café Floor Plan', 'مخطط طاولات المقهى ثلاثي الأبعاد')}
+          </SectionTitle>
 
-        <div className="cafe-tables-4x4">
-          {tables.map((table: any) => {
-            const occupied = table.status === 'occupied' || table.occupied;
-            const isSelected = selectedTableId === String(table.id);
-            const title = /^\d+$/.test(String(table.label)) ? `${lang === 'ar' ? 'طاولة' : 'T'}${table.label}` : table.label;
-            return (
+          <div className="cafe-floor-filter-bar" role="group" aria-label={txt(lang, 'Filter tables by status', 'تصفية الطاولات حسب الحالة')}>
+            {[
+              { id: 'all' as const, label: txt(lang, 'All', 'الكل'), count: floorStats.total, tone: 'all' },
+              { id: 'free' as const, label: text('availableTable'), count: floorStats.free, tone: 'free' },
+              { id: 'occupied' as const, label: text('occupiedTable'), count: floorStats.occupied, tone: 'occupied' },
+              { id: 'reserved' as const, label: text('reservedTable'), count: floorStats.reserved, tone: 'reserved' },
+            ].map((tab) => (
               <button
+                key={tab.id}
                 type="button"
-                key={table.id}
-                disabled={!table.active}
-                onClick={() => setSelectedTableId(String(table.id))}
-                aria-pressed={isSelected}
-                className={`cafe-table-tile-3d ${occupied ? 'occupied' : 'free'} ${isSelected ? 'selected' : ''} ${!table.active ? 'inactive' : ''}`}
+                className={`cafe-filter-pill tone-${tab.tone}${tableFilter === tab.id ? ' is-active' : ''}`}
+                aria-pressed={tableFilter === tab.id}
+                onClick={() => setTableFilter(tab.id)}
               >
-                <b>{title}</b>
-                <Badge kind={occupied ? 'warning' : table.active ? 'success' : 'neutral'}>
-                  {occupied ? txt(lang, 'Occupied', 'مشغولة') : table.active ? txt(lang, 'Free', 'متاحة') : txt(lang, 'Inactive', 'معطلة')}
-                </Badge>
-                {occupied && (
-                  <small style={{ fontWeight: 800 }}>
-                    {fmt(table.orderTotalMinor ?? table.activeOrderTotalMinor ?? table.orderDueMinor ?? 0, table.currency || currency)}
-                  </small>
-                )}
+                <i className="cafe-filter-dot" aria-hidden="true" />
+                <span>{tab.label}</span>
+                <b>{tab.count}</b>
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
-      </Card>
 
-      {/* Direct POS Split: Menu Product Grid + Active Table Invoice */}
-      {selectedTable && (
-        <div className="cafe-pos-layout">
-          <Card className="menu-quick-card">
-            <SectionTitle extra={<Badge kind="info">{filteredMenu.length} {txt(lang, 'items', 'صنف')}</Badge>}>
-              {text('menu')}
-            </SectionTitle>
-            <div className="menu-tools">
-              <Field label={txt(lang, 'Search menu', 'بحث في القائمة')}>
-                <Input value={menuSearch} onChange={(event) => setMenuSearch(event.target.value)} placeholder={txt(lang, 'Search drinks, desserts, snacks…', 'ابحث عن مشروب أو حلوى أو سناكس…')} />
-              </Field>
-              <div className="menu-category-tabs">
-                <button type="button" className={category === 'all' ? 'active' : ''} onClick={() => setCategory('all')}>
-                  {txt(lang, 'All', 'الكل')}
+        <CafeFloor3D
+          tables={filteredFloorTables}
+          orderMap={liveTableOrderMap}
+          reservedSet={reservedSet}
+          selectedTableId={selectedTableId}
+          onSelectTable={setSelectedTableId}
+          onToggleReserve={toggleReservedTable}
+          fmt={fmt}
+          currency={currency}
+          lang={lang}
+          text={text}
+          canEditLayout={canEditTables}
+          editLayoutMode={editLayoutMode}
+          draftPositions={draftPositions}
+          onUpdateTablePos={handleUpdateTablePos}
+          onSaveLayout={() => void saveTableLayout()}
+          onResetLayout={() => void resetTableLayout()}
+          onExitEditLayout={() => setEditLayoutMode(false)}
+          onOpenTableManager={() => setShowTableSettings(true)}
+          layoutBusy={layoutBusy}
+        />
+      </section>
+
+      {/* Main Café POS Split: Left Category Bar + Matte Cream Product Grid | Right Sticky Live Invoice */}
+      <div className="cafe-pos-main-split">
+        <section className="cafe-menu-panel" ref={menuPanelRef}>
+          {/* Single Horizontal 3D Matte Category Bar Above Products */}
+          <div className="cafe-cat-strip" role="tablist" aria-label={text('category')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'all'}
+              className={`cafe-cat-card${category === 'all' ? ' active' : ''}`}
+              onClick={() => setCategory('all')}
+            >
+              <span className="cafe-cat-thumb">
+                <img src={brandAssets.menuCover} alt={txt(lang, 'All', 'الكل')} loading="lazy" />
+              </span>
+              <span>{txt(lang, 'All Menu', 'الكل')}</span>
+            </button>
+            {sortedCategories.map((cat: any) => {
+              const catPhoto = categoryPhotoMap.get(String(cat.id)) || brandAssets.menuCover;
+              const label = lang === 'ar' ? (cat.nameAr || cat.name) : (cat.name || cat.nameAr);
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  key={cat.id}
+                  aria-selected={category === cat.id}
+                  className={`cafe-cat-card${category === cat.id ? ' active' : ''}`}
+                  onClick={() => setCategory(cat.id)}
+                >
+                  <span className="cafe-cat-thumb">
+                    <img
+                      src={catPhoto}
+                      alt={label}
+                      loading="lazy"
+                      className={isPaddedMenuPhoto(catPhoto) ? 'pp-menu-crop' : undefined}
+                    />
+                  </span>
+                  <span>{label}</span>
                 </button>
-                {categories.map((cat: any) => (
-                  <button type="button" key={cat.id} className={category === cat.id ? 'active' : ''} onClick={() => setCategory(cat.id)}>
-                    {lang === 'ar' ? (cat.nameAr || cat.name) : (cat.name || cat.nameAr)}
-                  </button>
-                ))}
-              </div>
-            </div>
+              );
+            })}
+          </div>
 
-            {filteredMenu.length === 0 ? (
-              <EmptyState title={txt(lang, 'No matching menu items', 'لا توجد أصناف مطابقة')} detail={txt(lang, 'Managers can add products or bulk-import the PDF/Excel menu.', 'يمكن للمدير إضافة الأصناف أو استيرادها من القائمة.')} />
-            ) : (
-              <div className="cafe-menu-grid">
-                {filteredMenu.map((product: any) => {
-                  const catObj = categoryMap.get(String(product.categoryId));
-                  const photoUrl = resolveMenuItemPhoto({
-                    imageUrl: product.imageUrl,
-                    name: product.name,
-                    categoryName: catObj?.name || catObj?.nameAr || '',
-                  });
-                  return (
+          {filteredMenu.length === 0 ? (
+            <EmptyState
+              title={txt(lang, 'No matching menu items', 'لا توجد أصناف مطابقة')}
+              detail={txt(lang, 'Managers can add products or bulk-import the PDF/Excel menu.', 'يمكن للمدير إضافة الأصناف أو استيرادها من القائمة.')}
+            />
+          ) : (
+            <div className="cafe-products-grid">
+              {filteredMenu.map((product: any) => {
+                const catObj = categoryMap.get(String(product.categoryId));
+                const photoUrl = resolveMenuItemPhoto({
+                  imageUrl: product.imageUrl,
+                  name: product.name,
+                  nameAr: product.nameAr,
+                  categoryName: catObj?.name || catObj?.nameAr || '',
+                });
+                const cartQty = productQtyMap.get(product.id) || 0;
+                const displayName = lang === 'ar' ? (product.nameAr || product.name) : product.name;
+
+                return (
+                  <article key={product.id} className={`cafe-product-card${cartQty > 0 ? ' in-cart' : ''}`}>
+                    {cartQty > 0 && (
+                      <span className="cafe-card-selected-check" aria-hidden="true">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                    )}
+
                     <button
                       type="button"
-                      key={product.id}
-                      disabled={busy || !selectedShift}
-                      className="cafe-menu-product-3d"
+                      className="cafe-product-thumb"
                       onClick={() => handleProductClick(product)}
+                      aria-label={displayName}
                     >
-                      <span className="menu-product-image">
-                        {photoUrl ? (
-                          <img src={photoUrl} alt={product.nameAr || product.name} loading="lazy" />
-                        ) : (
-                          <span className="menu-product-placeholder"><Coffee size={20} /></span>
-                        )}
-                      </span>
-                      <span className="menu-product-copy">
-                        <b>{lang === 'ar' ? (product.nameAr || product.name) : product.name}</b>
-                        {product.nameAr && product.name !== product.nameAr && <small>{lang === 'ar' ? product.name : product.nameAr}</small>}
-                        <strong>{fmt(product.priceMinor, product.currency)}</strong>
-                      </span>
+                      {photoUrl ? (
+                        <img
+                          src={photoUrl}
+                          alt={displayName}
+                          loading="lazy"
+                          className={isPaddedMenuPhoto(photoUrl) ? 'pp-menu-crop' : undefined}
+                        />
+                      ) : (
+                        <Coffee size={24} />
+                      )}
                     </button>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
 
-          <Card className="form-card cafe-cart-panel">
-            <SectionTitle
-              extra={
-                <div className="inline-actions">
-                  <Badge kind={selectedExistingOrder ? 'warning' : 'success'}>
-                    {/^\d+$/.test(String(selectedTable.label)) ? `${lang === 'ar' ? 'طاولة' : 'Table'} ${selectedTable.label}` : selectedTable.label}
-                  </Badge>
-                  <Button kind="quiet" onClick={() => setSelectedTableId('')} aria-label={text('holdInvoice')}>
-                    <PauseCircle size={15} />{text('holdInvoice')}
-                  </Button>
-                </div>
-              }
-            >
-              {selectedExistingOrder ? txt(lang, 'Active Table Invoice', 'فاتورة الطاولة المفتوحة') : txt(lang, 'New Table Invoice', 'فاتورة طاولة جديدة')}
-            </SectionTitle>
+                    <div
+                      className="cafe-product-info"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleProductClick(product)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleProductClick(product); } }}
+                    >
+                      <b>{displayName}</b>
+                      <strong>{fmt(product.priceMinor, product.currency)}</strong>
+                    </div>
 
-            {!selectedExistingOrder ? (
+                    <div className="cafe-card-stepper">
+                      <button
+                        type="button"
+                        aria-label={`Remove one ${displayName}`}
+                        disabled={!selectedTable || !selectedShift || cartQty === 0}
+                        onClick={() => handleProductStep(product, -1)}
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <b>{cartQty || 0}</b>
+                      <button
+                        type="button"
+                        aria-label={`Add one ${displayName}`}
+                        disabled={!selectedTable || !selectedShift}
+                        onClick={() => handleProductStep(product, 1)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Right Sticky Live Invoice Panel (Always Right Side in RTL & LTR) */}
+        <aside className="cafe-invoice-panel">
+          <div className="cafe-invoice-head">
+            <h2>
+              <ShoppingCart size={18} />
+              <span>{text('currentOrder')} ({currentOrderItemsCount})</span>
+            </h2>
+          </div>
+
+          {/* Separate Table Number & Invoice Number Meta Strip */}
+          <div className="cafe-invoice-meta-row">
+            <div className="cafe-invoice-meta-cell">
+              <span>{text('tableNumberLabel')}:</span>
+              <strong className="cafe-table-badge-num">
+                {selectedTable ? tableDisplayNumber(selectedTable) : '—'}
+              </strong>
+            </div>
+            <div className="cafe-invoice-meta-cell end">
+              <span>{text('invoiceNumberLabel')}:</span>
+              <strong className="cafe-invoice-num-val">
+                {selectedExistingOrder?.invoiceNumber
+                  || (selectedExistingOrder?.id ? `#${String(selectedExistingOrder.id).slice(0, 6).toUpperCase()}` : '—')}
+              </strong>
+            </div>
+          </div>
+
+          {!selectedTable ? (
+            <EmptyState
+              title={txt(lang, 'No table selected', 'لم يتم تحديد طاولة')}
+              detail={txt(lang, 'Choose any table from the 3D floor plan above to open or resume its bill.', 'اختر أي طاولة من المخطط أعلاه لفتح أو استئناف فاتورتها.')}
+            />
+          ) : !selectedExistingOrder || (selectedExistingOrder.items || []).length === 0 ? (
+            <>
               <EmptyState
                 title={txt(lang, 'Tap any product to start this invoice', 'اضغط على أي صنف لبدء الفاتورة')}
-                detail={txt(lang, 'Selecting your first item automatically opens a persistent invoice on this table.', 'اختيار أول صنف يفتح تلقائياً فاتورة محفوظة لهذه الطاولة دون تكرار.')}
+                detail={txt(lang, 'Instant optimistic updates keep your table invoice synced with zero lag.', 'الإضافة السريعة تحدّث الفاتورة فوراً دون أي تأخير.')}
               />
-            ) : (
-              <div className="stack">
-                <div className="order-lines">
-                  {(selectedExistingOrder.items || []).map((line: any) => (
-                    <div key={line.id} className="invoice-line-row">
-                      <div style={{ minWidth: 0 }}>
-                        <b>{line.name}</b>
-                        {line.modifiers?.length > 0 && (
-                          <small className="subtle-note" style={{ display: 'block' }}>
-                            {line.modifiers.map((m: any) => m.name).join(' · ')}
-                          </small>
-                        )}
-                        {line.notes && <small className="subtle-note" style={{ display: 'block' }}>{line.notes}</small>}
-                        <strong>{fmt(line.lineMinor, selectedExistingOrder.currency)}</strong>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <div className="qty-pill-controls">
-                          <button type="button" disabled={busy} aria-label="Decrease" onClick={() => void updateLineQty(selectedExistingOrder, line, -1)}>
-                            <Minus size={13} />
-                          </button>
-                          <b>{line.quantity}</b>
-                          <button type="button" disabled={busy} aria-label="Increase" onClick={() => void updateLineQty(selectedExistingOrder, line, 1)}>
-                            <Plus size={13} />
-                          </button>
-                        </div>
+              <div className="cafe-invoice-notes-box">
+                <label htmlFor="cafe-order-notes-empty">
+                  <Pencil size={12} />
+                  <span>{text('orderNotesLabel')}</span>
+                </label>
+                <textarea
+                  id="cafe-order-notes-empty"
+                  ref={notesInputRef}
+                  rows={2}
+                  maxLength={500}
+                  value={orderNotesDraft}
+                  onChange={(e) => setOrderNotesDraft(e.target.value)}
+                  onBlur={() => void persistOrderNotes()}
+                  placeholder={text('orderNotesPlaceholder')}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="cafe-invoice-items">
+                {(selectedExistingOrder.items || []).map((line: any) => (
+                  <div key={line.id} className="cafe-invoice-line">
+                    <div className="cafe-invoice-line-info">
+                      <b>{lang === 'ar' ? (line.nameAr || line.name) : line.name}</b>
+                      <small className="cafe-invoice-unit-price">
+                        {fmt(line.unitMinor ?? Math.round(Number(line.lineMinor || 0) / Math.max(1, Number(line.quantity || 1))), selectedExistingOrder.currency)}
+                      </small>
+                      {line.modifiers?.length > 0 && (
+                        <small className="subtle-note">{line.modifiers.map((m: any) => m.name).join(' · ')}</small>
+                      )}
+                      {line.notes && <small className="subtle-note">{line.notes}</small>}
+                    </div>
+
+                    <div className="cafe-invoice-line-controls">
+                      <span className="cafe-invoice-qty-tag">{line.quantity}x</span>
+                      <div className="qty-pill-controls">
                         <button
                           type="button"
-                          className="text-button danger-text"
-                          disabled={busy}
-                          aria-label={text('remove')}
-                          onClick={() => void removeLine(selectedExistingOrder, line)}
+                          aria-label="Decrease"
+                          onClick={() => updateLineQtyOptimistic(selectedExistingOrder, line, -1)}
                         >
-                          <Trash2 size={15} />
+                          <Minus size={12} />
+                        </button>
+                        <b>{line.quantity}</b>
+                        <button
+                          type="button"
+                          aria-label="Increase"
+                          onClick={() => updateLineQtyOptimistic(selectedExistingOrder, line, 1)}
+                        >
+                          <Plus size={12} />
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        className="text-button danger-text"
+                        aria-label={text('remove')}
+                        onClick={() => removeLineOptimistic(selectedExistingOrder, line)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="cafe-invoice-totals">
+                <div>
+                  <span>{txt(lang, 'Subtotal', 'المجموع الفرعي')}</span>
+                  <b>{fmt(selectedExistingOrder.subtotalMinor, selectedExistingOrder.currency)}</b>
+                </div>
+                {Number(selectedExistingOrder.discountMinor || 0) > 0 && (
+                  <div>
+                    <span>{txt(lang, 'Discount', 'الخصم')}</span>
+                    <b>−{fmt(selectedExistingOrder.discountMinor, selectedExistingOrder.currency)}</b>
+                  </div>
+                )}
+                <div>
+                  <span>
+                    {txt(
+                      lang,
+                      `Service (${selectedExistingOrder.serviceChargeEnabled ? selectedExistingOrder.serviceChargePercent : 0}%)`,
+                      `الخدمة (${selectedExistingOrder.serviceChargeEnabled ? selectedExistingOrder.serviceChargePercent : 0}%)`,
+                    )}
+                  </span>
+                  <b>{fmt(selectedExistingOrder.serviceChargeMinor || 0, selectedExistingOrder.currency)}</b>
+                </div>
+                {selectedExistingOrder.vatEnabled && (
+                  <div>
+                    <span>{txt(lang, `VAT (${selectedExistingOrder.vatPercent}%)`, `ضريبة القيمة المضافة (${selectedExistingOrder.vatPercent}%)`)}</span>
+                    <b>{fmt(selectedExistingOrder.vatMinor, selectedExistingOrder.currency)}</b>
+                  </div>
+                )}
+                {selectedExistingOrder.paidMinor > 0 && (
+                  <div>
+                    <span>{text('paid')}</span>
+                    <b>{fmt(selectedExistingOrder.paidMinor, selectedExistingOrder.currency)}</b>
+                  </div>
+                )}
+              </div>
+
+              <div className="cafe-total-due-bar">
+                <span>{txt(lang, 'TOTAL:', 'المجموع الكلي:')}</span>
+                <strong>{fmt(selectedExistingOrder.totalMinor ?? selectedExistingOrder.dueMinor, selectedExistingOrder.currency)}</strong>
+              </div>
+              {selectedExistingOrder.paidMinor > 0 && selectedExistingOrder.dueMinor > 0 && (
+                <div className="cafe-due-remaining-note">
+                  <span>{text('due')}:</span>
+                  <b>{fmt(selectedExistingOrder.dueMinor, selectedExistingOrder.currency)}</b>
+                </div>
+              )}
+
+              {/* Persistent Editable Order Notes */}
+              <div className="cafe-invoice-notes-box">
+                <label htmlFor="cafe-order-notes">
+                  <Pencil size={12} />
+                  <span>{text('orderNotesLabel')}</span>
+                  {savingNotes && <small>({txt(lang, 'Saving…', 'جارٍ الحفظ…')})</small>}
+                </label>
+                <textarea
+                  id="cafe-order-notes"
+                  ref={notesInputRef}
+                  rows={2}
+                  maxLength={500}
+                  value={orderNotesDraft}
+                  onChange={(e) => setOrderNotesDraft(e.target.value)}
+                  onBlur={() => void persistOrderNotes()}
+                  placeholder={text('orderNotesPlaceholder')}
+                />
+              </div>
+
+              {/* Refund & Edit Order Row */}
+              <div className="cafe-invoice-actions-row">
+                <button
+                  type="button"
+                  className="cafe-btn-refund"
+                  disabled={busy || (selectedExistingOrder.paidMinor === 0 && user.role !== 'management')}
+                  onClick={() => {
+                    if (selectedExistingOrder.paidMinor > 0) {
+                      openRefund(selectedExistingOrder);
+                    } else {
+                      setCancelOrder(selectedExistingOrder);
+                    }
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>{selectedExistingOrder.paidMinor > 0 ? text('refund') : text('cancel')}</span>
+                </button>
+                <button type="button" className="cafe-btn-edit-order" onClick={handleEditOrderAction}>
+                  <Pencil size={14} />
+                  <span>{text('editOrder')}</span>
+                </button>
+              </div>
+
+              {/* Complete Order & Pay (Green Primary CTA) */}
+              <button
+                type="button"
+                className="cafe-pay-cta green-cta"
+                disabled={busy || selectedExistingOrder.dueMinor <= 0 || network === 'offline'}
+                onClick={() => openPayment(selectedExistingOrder, payMethod)}
+              >
+                <Printer size={17} />
+                <span>{text('completeAndPay')}</span>
+              </button>
+
+              {/* Payment Methods Selector Row */}
+              <div className="cafe-payment-methods-bar">
+                <span className="cafe-payment-methods-label">{text('paymentMethodsTitle')}:</span>
+                <div className="cafe-payment-badges">
+                  {[
+                    { id: 'card', icon: CreditCard, label: text('visa') },
+                    { id: 'instapay', icon: Smartphone, label: text('instapay') },
+                    { id: 'cash', icon: Wallet, label: text('cash') },
+                  ].map(({ id, icon: Icon, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`cafe-payment-chip${payMethod === id ? ' active' : ''}`}
+                      onClick={() => setPayMethod(id)}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
                   ))}
                 </div>
+              </div>
+            </>
+          )}
+        </aside>
+      </div>
 
-                <div className="cart-preview">
-                  <div className="cart-total"><span>{txt(lang, 'Subtotal', 'المجموع الفرعي')}</span><b>{fmt(selectedExistingOrder.subtotalMinor, selectedExistingOrder.currency)}</b></div>
-                  {selectedExistingOrder.serviceChargeEnabled && (
-                    <div className="cart-total">
-                      <span>{txt(lang, `Service (${selectedExistingOrder.serviceChargePercent}%)`, `الخدمة (${selectedExistingOrder.serviceChargePercent}%)`)}</span>
-                      <b>{fmt(selectedExistingOrder.serviceChargeMinor, selectedExistingOrder.currency)}</b>
-                    </div>
-                  )}
-                  {selectedExistingOrder.vatEnabled && (
-                    <div className="cart-total">
-                      <span>{txt(lang, `VAT (${selectedExistingOrder.vatPercent}%)`, `ضريبة القيمة المضافة (${selectedExistingOrder.vatPercent}%)`)}</span>
-                      <b>{fmt(selectedExistingOrder.vatMinor, selectedExistingOrder.currency)}</b>
-                    </div>
-                  )}
-                  <div className="cart-total" style={{ fontSize: '1.05rem', borderTop: '1px solid var(--border)' }}>
-                    <strong>{text('total')}</strong>
-                    <strong>{fmt(selectedExistingOrder.totalMinor, selectedExistingOrder.currency)}</strong>
-                  </div>
-                  {selectedExistingOrder.paidMinor > 0 && (
-                    <div className="cart-total">
-                      <span>{text('due')}</span>
-                      <b>{fmt(selectedExistingOrder.dueMinor, selectedExistingOrder.currency)}</b>
-                    </div>
-                  )}
+      {/* Bottom POS Quick Action Bar */}
+      <nav className="cafe-bottom-action-bar" aria-label={txt(lang, 'Café POS actions', 'إجراءات نقطة البيع')}>
+        <button
+          type="button"
+          className="cafe-bottom-btn"
+          onClick={() => {
+            if (onNavigate) onNavigate(user.role === 'management' ? 'dashboard' : 'cafe');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        >
+          <Home size={16} />
+          <span>{text('homeAction')}</span>
+        </button>
+
+        <button type="button" className="cafe-bottom-btn" onClick={handleResetFilters}>
+          <RotateCcw size={16} />
+          <span>{text('resetAction')}</span>
+        </button>
+
+        <button
+          type="button"
+          className="cafe-bottom-btn navy"
+          onClick={() => menuPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+        >
+          <ShoppingCart size={16} />
+          <span>{text('addToOrder')}</span>
+        </button>
+
+        <button
+          type="button"
+          className="cafe-bottom-btn shift-highlight"
+          onClick={() => void openShiftSummaryModal()}
+        >
+          <BarChart3 size={16} />
+          <span>{text('shiftRevenueToday')}</span>
+        </button>
+
+        <button
+          type="button"
+          className="cafe-bottom-btn"
+          disabled={busy || !selectedExistingOrder || selectedExistingOrder.paidMinor > 0}
+          onClick={() => { if (selectedExistingOrder) setCancelOrder(selectedExistingOrder); }}
+        >
+          <Trash2 size={16} />
+          <span>{text('deleteOrder')}</span>
+        </button>
+
+        <button
+          type="button"
+          className="cafe-bottom-btn"
+          disabled={!selectedExistingOrder}
+          onClick={() => {
+            if (selectedExistingOrder) setReceiptPreviewOrder(selectedExistingOrder);
+          }}
+        >
+          <CheckCircle2 size={16} />
+          <span>{text('closeInvoice')}</span>
+        </button>
+      </nav>
+
+      {/* Open & Historical Invoices Drawer */}
+      <div ref={ordersSectionRef}>
+        <Card className="orders-panel">
+          <SectionTitle
+            extra={
+              <div className="inline-actions">
+                <Button kind={!showHistory ? 'secondary' : 'quiet'} onClick={() => { setShowHistory(false); setShowOrdersSection(true); }}>
+                  {txt(lang, 'Open invoices', 'الفواتير المفتوحة')} ({activeOrderList.length})
+                </Button>
+                <Button kind={showHistory ? 'secondary' : 'quiet'} onClick={() => { setShowHistory(true); setShowOrdersSection(true); }}>
+                  {txt(lang, 'Settled history', 'سجل الفواتير')}
+                </Button>
+                <Button kind="quiet" onClick={() => void load()}><RefreshCw size={15} />{text('refresh')}</Button>
+                <Button kind="quiet" onClick={() => setShowOrdersSection((prev) => !prev)}>
+                  {showOrdersSection ? txt(lang, 'Collapse', 'طي') : txt(lang, 'Expand', 'توسيع')}
+                </Button>
+              </div>
+            }
+          >
+            {showHistory ? txt(lang, 'Settled & closed invoices', 'الفواتير المسواة والمغلقة') : txt(lang, 'All open table invoices', 'جميع الفواتير المفتوحة')}
+          </SectionTitle>
+
+          {showOrdersSection && (
+            <>
+              <Field label={txt(lang, 'Search table, invoice # or status', 'بحث بالطاولة أو رقم الفاتورة أو الحالة')}>
+                <Input value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder={txt(lang, 'Search…', 'ابحث…')} />
+              </Field>
+              {filteredOrders.length === 0 ? (
+                <EmptyState
+                  title={text('noData')}
+                  detail={showHistory
+                    ? txt(lang, 'Settled invoices appear here for reprint.', 'تظهر الفواتير المسواة هنا لإعادة الطباعة.')
+                    : txt(lang, 'Tap any table above to open its invoice.', 'اضغط على أي طاولة أعلاه لفتح فاتورتها.')}
+                />
+              ) : (
+                <div className="order-list">
+                  {filteredOrders.map((order: any) => (
+                    <OrderCard
+                      key={order.id}
+                      order={order}
+                      fmt={fmt}
+                      lang={lang}
+                      text={text}
+                      statusLabel={statusLabel}
+                      busy={busy}
+                      onSelectTable={() => {
+                        if (order.tableId) setSelectedTableId(String(order.tableId));
+                      }}
+                      onPay={(o) => openPayment(o)}
+                      onRefund={openRefund}
+                      onPrint={(snapshot) => setReceiptPreviewOrder(snapshot)}
+                      canRefund={user.role === 'management'}
+                      onCancel={(o) => setCancelOrder(o)}
+                    />
+                  ))}
                 </div>
+              )}
+            </>
+          )}
+        </Card>
+      </div>
 
-                <div className="form-actions">
-                  <Button kind="success" disabled={busy || selectedExistingOrder.dueMinor <= 0 || network === 'offline'} onClick={() => openPayment(selectedExistingOrder)}>
-                    <WalletCards size={15} />{text('settleInvoice')}
-                  </Button>
-                  <Button kind="secondary" disabled={busy} onClick={() => setReceiptPreviewOrder(selectedExistingOrder)}>
-                    <ReceiptText size={15} />{txt(lang, 'Preview', 'معاينة')}
-                  </Button>
-                  {selectedExistingOrder.paidMinor === 0 && (
-                    <Button kind="danger" disabled={busy} onClick={() => setCancelOrder(selectedExistingOrder)}>
-                      {text('cancel')}
-                    </Button>
-                  )}
+      {/* Upgraded Shift Revenue Modal (أرباح الوردية اليوم) */}
+      {showShiftSummary && (
+        <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setShowShiftSummary(false); }}>
+          <section className="modal-card session-detail-modal" role="dialog" aria-modal="true" aria-labelledby="cafe-shift-summary-title">
+            <div className="modal-heading">
+              <h2 id="cafe-shift-summary-title">{text('shiftRevenueToday')}</h2>
+              <Button kind="quiet" onClick={() => setShowShiftSummary(false)}><X size={17} /></Button>
+            </div>
+            {!selectedShift ? (
+              <Alert kind="warning">{txt(lang, 'No open Café shift at the moment.', 'لا توجد وردية مقهى مفتوحة حالياً.')}</Alert>
+            ) : shiftSummaryLoading ? (
+              <p className="subtle-note">{text('loading')}…</p>
+            ) : (
+              <div className="stack">
+                <div className="ticket-drawer-specs">
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('staff')}</span>
+                    <strong>{selectedShift.openedByName || selectedShift.openedByUsername || user.name || user.username}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('invoiceCount')}</span>
+                    <strong>{Number(shiftSummaryStats?.invoiceCount || 0)} ({txt(lang, 'Open', 'مفتوحة')}: {Number(shiftSummaryStats?.openOrderCount ?? activeOrderList.length)})</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('grossSales')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.grossSalesMinor || 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('serviceChargeTotal')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.serviceChargeTotalMinor || 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('totalRefunds')}</span>
+                    <strong>−{fmt(Number(shiftSummaryStats?.totalRefundsMinor || 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('netSales')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.netSalesMinor || 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('cash')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.cashPaymentsMinor ?? shiftSummaryStats?.byMethod?.cash ?? 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('instapay')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.instapayPaymentsMinor ?? shiftSummaryStats?.byMethod?.instapay ?? 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('visa')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.cardPaymentsMinor ?? shiftSummaryStats?.byMethod?.card ?? 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('openingFloat')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.openingFloatMinor ?? selectedShift.openingFloatMinor ?? 0), selectedShift.currency)}</strong>
+                  </div>
+                  <div className="ticket-drawer-spec-row">
+                    <span>{text('expectedCash')}</span>
+                    <strong>{fmt(Number(shiftSummaryStats?.expectedMinor ?? selectedShift.openingFloatMinor ?? 0), selectedShift.currency)}</strong>
+                  </div>
                 </div>
               </div>
             )}
-          </Card>
+          </section>
         </div>
       )}
 
-      {/* Open & Historical Invoices */}
-      <Card className="orders-panel">
-        <SectionTitle
-          extra={
-            <div className="inline-actions">
-              <Button kind={!showHistory ? 'secondary' : 'quiet'} onClick={() => setShowHistory(false)}>{txt(lang, 'Open invoices', 'الفواتير المفتوحة')}</Button>
-              <Button kind={showHistory ? 'secondary' : 'quiet'} onClick={() => setShowHistory(true)}>{txt(lang, 'Settled history', 'سجل الفواتير')}</Button>
-              <Button kind="quiet" onClick={() => void load()}><RefreshCw size={15} />{text('refresh')}</Button>
-            </div>
-          }
-        >
-          {showHistory ? txt(lang, 'Settled & closed invoices', 'الفواتير المسواة والمغلقة') : txt(lang, 'All open table invoices', 'جميع الفواتير المفتوحة')}
-        </SectionTitle>
-        <Field label={txt(lang, 'Search table, invoice # or status', 'بحث بالطاولة أو رقم الفاتورة أو الحالة')}>
-          <Input value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder={txt(lang, 'Search…', 'ابحث…')} />
-        </Field>
-        {filteredOrders.length === 0 ? (
-          <EmptyState title={text('noData')} detail={showHistory ? txt(lang, 'Settled invoices appear here for reprint.', 'تظهر الفواتير المسواة هنا لإعادة الطباعة.') : txt(lang, 'Tap any table above to open its invoice.', 'اضغط على أي طاولة أعلاه لفتح فاتورتها.')} />
-        ) : (
-          <div className="order-list">
-            {filteredOrders.map((order: any) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                fmt={fmt}
-                lang={lang}
-                text={text}
-                statusLabel={statusLabel}
-                busy={busy}
-                onSelectTable={() => {
-                  if (order.tableId) setSelectedTableId(String(order.tableId));
-                }}
-                onPay={openPayment}
-                onRefund={openRefund}
-                onPrint={(snapshot) => setReceiptPreviewOrder(snapshot)}
-                canRefund={user.role === 'management'}
-                onCancel={(o) => setCancelOrder(o)}
-              />
-            ))}
-          </div>
-        )}
-      </Card>
-
-      {/* Table Settings Modal (Popup cleanly separates config from daily POS table grid) */}
+      {/* Table Settings Modal */}
       {showTableSettings && canEditTables && (
         <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setShowTableSettings(false); }}>
           <section className="modal-card session-detail-modal" role="dialog" aria-modal="true" aria-labelledby="table-settings-title">
@@ -749,7 +1807,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
               <Button kind="quiet" onClick={() => setShowTableSettings(false)}><X size={17} /></Button>
             </div>
             <div className="table-config-list" style={{ marginBottom: 14 }}>
-              {tables.map((table: any) => (
+              {orderTablesRtlRows(tables).map((table: any) => (
                 <div className="table-config-row" key={table.id}>
                   <Field label={`${txt(lang, 'Table', 'طاولة')} #${table.id}`}>
                     <Input value={tableNames[table.id] ?? table.label} onChange={(event) => setTableNames((current) => ({ ...current, [table.id]: event.target.value }))} maxLength={48} />
@@ -766,7 +1824,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
               ))}
             </div>
             <form className="add-table-form" onSubmit={(event) => void addTable(event)}>
-              <Field label={txt(lang, 'Add new table (17+)', 'إضافة طاولة جديدة')}>
+              <Field label={txt(lang, 'Add new table', 'إضافة طاولة جديدة')}>
                 <Input value={newTableLabel} onChange={(event) => setNewTableLabel(event.target.value)} maxLength={48} placeholder={`${tables.length + 1}`} required />
               </Field>
               <Button type="submit" disabled={busy}><Plus size={15} />{text('add')}</Button>
@@ -778,7 +1836,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
       {/* Variants & Add-ons Modal */}
       {optionItem && (
         <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setOptionItem(null); }}>
-          <form className="modal-card stack" role="dialog" aria-modal="true" onSubmit={(e) => void submitProductOption(e)}>
+          <form className="modal-card stack" role="dialog" aria-modal="true" onSubmit={submitProductOption}>
             <div className="modal-heading">
               <h2>{lang === 'ar' ? (optionItem.nameAr || optionItem.name) : optionItem.name}</h2>
               <Button kind="quiet" type="button" onClick={() => setOptionItem(null)}><X size={17} /></Button>
@@ -814,7 +1872,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
             </div>
             <div className="form-actions">
               <Button kind="secondary" type="button" onClick={() => setOptionItem(null)}>{text('cancel')}</Button>
-              <Button type="submit" loading={busy}><Plus size={15} />{text('addToOrder')}</Button>
+              <Button type="submit"><Plus size={15} />{text('addToOrder')}</Button>
             </div>
           </form>
         </div>
@@ -833,7 +1891,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
               <small>{txt(lang, 'Café · Invoice preview', 'المقهى · معاينة الفاتورة')}</small>
               <div className="receipt-preview-meta">
                 <span>{txt(lang, 'Table', 'الطاولة')}: {payOrder.stationLabel || '—'}</span>
-                <span>#{String(payOrder.id).slice(0, 10)}</span>
+                <span>{payOrder.invoiceNumber || `#${String(payOrder.id).slice(0, 10)}`}</span>
               </div>
               {(payOrder.items || []).map((line: any) => (
                 <div className="receipt-preview-line" key={line.id}>
@@ -878,6 +1936,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
         </div>
       )}
 
+      {/* Receipt Preview Modal */}
       {receiptPreviewOrder && (
         <div className="modal-backdrop">
           <section className="modal-card receipt-modal" role="dialog" aria-modal="true" aria-labelledby="cafe-receipt-preview-title">
@@ -903,6 +1962,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
         </div>
       )}
 
+      {/* Refund Modal */}
       {refundOrder && (
         <div className="modal-backdrop">
           <form className="modal-card" role="dialog" aria-modal="true" onSubmit={(event) => void refund(event)}>
@@ -922,6 +1982,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify }: V
         </div>
       )}
 
+      {/* Cancel Confirmation Modal */}
       {cancelOrder && (
         <div className="modal-backdrop">
           <section className="modal-card" role="dialog" aria-modal="true">
@@ -951,8 +2012,8 @@ function OrderCard({
     <article className={`order-card order-${order.status}`}>
       <div className="order-head">
         <div>
-          <strong>{order.stationLabel || (lang === 'ar' ? 'فاتورة' : 'Invoice')} <span className="id-short">#{String(order.id).slice(0, 8)}</span></strong>
-          <small>{formatDate(order.createdAt, lang)}{order.invoiceNumber ? ` · ${order.invoiceNumber}` : ''}</small>
+          <strong>{order.stationLabel || (lang === 'ar' ? 'فاتورة' : 'Invoice')} <span className="id-short">{order.invoiceNumber || `#${String(order.id).slice(0, 8)}`}</span></strong>
+          <small>{formatDate(order.createdAt, lang)}</small>
         </div>
         <Badge kind={statusKind}>{statusLabel(order.status)}</Badge>
       </div>

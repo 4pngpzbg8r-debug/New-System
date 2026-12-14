@@ -66,10 +66,14 @@ declare global {
 
 function createInitialStore(): MockStore {
   const now = new Date().toISOString();
-  const catCoffee = randomUUID();
+  const catEspresso = randomUUID();
+  const catHot = randomUUID();
+  const catIced = randomUUID();
+  const catFrappe = randomUUID();
+  const catShakes = randomUUID();
   const catCold = randomUUID();
-  const catSnacks = randomUUID();
   const catDessert = randomUUID();
+  const catSnacks = randomUUID();
 
   return {
     setupComplete: false,
@@ -108,8 +112,12 @@ function createInitialStore(): MockStore {
         area: 'kids',
         status: 'open',
         currency: 'EGP',
-        openedBy: 'System',
+        openedBy: 'system',
+        openedByUsername: 'system',
+        openedByName: 'System',
         closedBy: null,
+        closedByUsername: null,
+        closedByName: null,
         openingFloatMinor: 50000,
         expectedMinor: 50000,
         actualMinor: null,
@@ -125,8 +133,12 @@ function createInitialStore(): MockStore {
         area: 'cafe',
         status: 'open',
         currency: 'EGP',
-        openedBy: 'System',
+        openedBy: 'system',
+        openedByUsername: 'system',
+        openedByName: 'System',
         closedBy: null,
+        closedByUsername: null,
+        closedByName: null,
         openingFloatMinor: 50000,
         expectedMinor: 50000,
         actualMinor: null,
@@ -145,23 +157,40 @@ function createInitialStore(): MockStore {
     membershipPlans: [],
     memberships: [],
     categories: [
-      { id: catCoffee, name: 'Hot Drinks', nameAr: 'مشروبات ساخنة', sortOrder: 1, active: true },
-      { id: catCold, name: 'Cold Drinks', nameAr: 'مشروبات باردة', sortOrder: 2, active: true },
-      { id: catSnacks, name: 'Snacks', nameAr: 'سناكس', sortOrder: 3, active: true },
-      { id: catDessert, name: 'Desserts', nameAr: 'حلويات', sortOrder: 4, active: true },
+      { id: catEspresso, name: 'Espresso & Coffee', nameAr: 'إسبريسو وقهوة', sortOrder: 1, active: true },
+      { id: catHot, name: 'Hot Drinks', nameAr: 'مشروبات ساخنة', sortOrder: 2, active: true },
+      { id: catIced, name: 'Iced Coffee', nameAr: 'قهوة مثلجة', sortOrder: 3, active: true },
+      { id: catFrappe, name: 'Frappé', nameAr: 'فرابيه', sortOrder: 4, active: true },
+      { id: catShakes, name: 'Milkshakes', nameAr: 'ميلك شيك', sortOrder: 5, active: true },
+      { id: catCold, name: 'Mojito & Fresh Juice', nameAr: 'موهيتو وعصائر طازجة', sortOrder: 6, active: true },
+      { id: catDessert, name: 'Waffles & Desserts', nameAr: 'وافل وحلويات', sortOrder: 7, active: true },
+      { id: catSnacks, name: 'Snacks', nameAr: 'سناكس', sortOrder: 8, active: true },
     ],
     menuItems: [
-      { id: randomUUID(), categoryId: catCoffee, category: 'Hot Drinks', name: 'Espresso', nameAr: 'إسبريسو', description: 'Single or double shot espresso', priceMinor: 5500, currency: 'EGP', variants: [{ name: 'Single', priceMinor: 0 }, { name: 'Double', priceMinor: 2000 }], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
-      { id: randomUUID(), categoryId: catCoffee, category: 'Hot Drinks', name: 'Cappuccino', nameAr: 'كابتشينو', description: 'Velvety micro-foam cappuccino', priceMinor: 7500, currency: 'EGP', variants: [], addons: [{ name: 'Extra Shot', priceMinor: 2000 }, { name: 'Oat Milk', priceMinor: 2500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
-      { id: randomUUID(), categoryId: catCold, category: 'Cold Drinks', name: 'Iced Spanish Latte', nameAr: 'سبانش لاتيه مثلج', description: 'Chilled espresso with condensed milk', priceMinor: 9500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
-      { id: randomUUID(), categoryId: catCold, category: 'Cold Drinks', name: 'Classic Mojito', nameAr: 'موهيتو كلاسيك', description: 'Mint, lime and sparkling soda', priceMinor: 8500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catEspresso, category: 'Espresso & Coffee', name: 'Espresso', nameAr: 'إسبريسو', description: 'Single or double shot espresso', priceMinor: 5500, currency: 'EGP', variants: [{ name: 'Single', priceMinor: 0 }, { name: 'Double', priceMinor: 2000 }], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catEspresso, category: 'Espresso & Coffee', name: 'Cappuccino', nameAr: 'كابتشينو', description: 'Velvety micro-foam cappuccino', priceMinor: 7500, currency: 'EGP', variants: [], addons: [{ name: 'Extra Shot', priceMinor: 2000 }, { name: 'Oat Milk', priceMinor: 2500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catEspresso, category: 'Espresso & Coffee', name: 'Café Latte', nameAr: 'لاتيه', description: 'Balanced espresso with steamed milk', priceMinor: 8000, currency: 'EGP', variants: [], addons: [{ name: 'Vanilla Syrup', priceMinor: 1500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catHot, category: 'Hot Drinks', name: 'Hot Chocolate', nameAr: 'هوت شوكليت', description: 'Rich Belgian hot cocoa', priceMinor: 8500, currency: 'EGP', variants: [], addons: [{ name: 'Marshmallows', priceMinor: 1500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catIced, category: 'Iced Coffee', name: 'Iced Spanish Latte', nameAr: 'سبانش لاتيه مثلج', description: 'Chilled espresso with condensed milk', priceMinor: 9500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catFrappe, category: 'Frappé', name: 'Caramel Frappé', nameAr: 'كراميل فرابيه', description: 'Blended iced coffee with caramel drizzle', priceMinor: 10500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catShakes, category: 'Milkshakes', name: 'Chocolate Milkshake', nameAr: 'ميلك شيك شوكولاتة', description: 'Creamy chocolate shake with whipped cream', priceMinor: 10000, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catCold, category: 'Mojito & Fresh Juice', name: 'Classic Mojito', nameAr: 'موهيتو كلاسيك', description: 'Mint, lime and sparkling soda', priceMinor: 8500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catDessert, category: 'Waffles & Desserts', name: 'Belgian Waffle', nameAr: 'وافل بلجيكي', description: 'Warm Belgian waffle with chocolate drizzle', priceMinor: 11500, currency: 'EGP', variants: [], addons: [{ name: 'Nutella', priceMinor: 2500 }, { name: 'Lotus', priceMinor: 2500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catDessert, category: 'Waffles & Desserts', name: 'Mini Pancakes', nameAr: 'ميني بانكيك', description: 'Warm mini pancakes with chocolate drizzle', priceMinor: 11000, currency: 'EGP', variants: [], addons: [{ name: 'Nutella', priceMinor: 2500 }, { name: 'Lotus', priceMinor: 2500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catDessert, category: 'Waffles & Desserts', name: 'San Sebastian Cheesecake', nameAr: 'سان سيباستيان تشيزكيك', description: 'Creamy Basque burnt cheesecake', priceMinor: 12000, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catDessert, category: 'Waffles & Desserts', name: 'Ice Cream Scoop Duo', nameAr: 'آيس كريم', description: 'Two creamy scoops of artisanal gelato', priceMinor: 7500, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
       { id: randomUUID(), categoryId: catSnacks, category: 'Snacks', name: 'Popcorn Cup', nameAr: 'فشار', description: 'Fresh salted or caramel popcorn', priceMinor: 4500, currency: 'EGP', variants: [{ name: 'Salted', priceMinor: 0 }, { name: 'Caramel', priceMinor: 1500 }], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
-      { id: randomUUID(), categoryId: catDessert, category: 'Desserts', name: 'Mini Pancakes', nameAr: 'ميني بانكيك', description: 'Warm mini pancakes with chocolate drizzle', priceMinor: 11000, currency: 'EGP', variants: [], addons: [{ name: 'Nutella', priceMinor: 2500 }, { name: 'Lotus', priceMinor: 2500 }], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
+      { id: randomUUID(), categoryId: catSnacks, category: 'Snacks', name: 'Cotton Candy Cloud', nameAr: 'غزل البنات', description: 'Fresh spun sugar cotton candy', priceMinor: 4000, currency: 'EGP', variants: [], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
     ],
     tables: Array.from({ length: 16 }, (_, i) => ({
       id: i + 1,
       label: `Table ${i + 1}`,
       sortOrder: i + 1,
+      tableNumber: i + 1,
+      capacity: 4,
+      reserved: false,
+      posX: null as number | null,
+      posY: null as number | null,
       active: true,
       version: 1,
       status: 'free',
@@ -377,7 +406,10 @@ export async function handleMockApiRequest(method: string, path: string, request
       customers: store.customers,
       membershipPlans: store.membershipPlans,
       memberships: store.memberships,
-      menu: { categories: store.categories.filter((c) => c.active), items: store.menuItems.filter((i) => i.active) },
+      menu: {
+        categories: [...store.categories].filter((c) => c.active).sort((a, b) => Number(a.sortOrder || 99) - Number(b.sortOrder || 99)),
+        items: store.menuItems.filter((i) => i.active),
+      },
       orders: store.orders.filter((o) => !['paid', 'cancelled', 'refunded'].includes(o.status)),
       users: store.users,
       inventory: store.inventory,
@@ -598,8 +630,11 @@ export async function handleMockApiRequest(method: string, path: string, request
     const actor = requireActor(request, store, ['management', 'cafe_cashier']);
     if (actor instanceof Response) return actor;
     const includeInactive = actor.role === 'management' && search.get('includeInactive') === 'true';
+    const cats = (includeInactive ? store.categories : store.categories.filter((c) => c.active))
+      .slice()
+      .sort((a, b) => Number(a.sortOrder || 99) - Number(b.sortOrder || 99));
     return json({
-      categories: includeInactive ? store.categories : store.categories.filter((c) => c.active),
+      categories: cats,
       items: includeInactive ? store.menuItems : store.menuItems.filter((i) => i.active),
     });
   }
@@ -681,6 +716,32 @@ export async function handleMockApiRequest(method: string, path: string, request
     store.tables.push(table);
     return json({ table }, 201);
   }
+  if (method === 'POST' && path === '/api/cafe/tables/layout') {
+    const actor = requireActor(request, store, ['management']);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    if (body.action === 'reset') {
+      for (const t of store.tables) {
+        t.posX = null;
+        t.posY = null;
+        t.sortOrder = t.id;
+        t.version += 1;
+      }
+      return json({ ok: true, action: 'reset' });
+    }
+    if (body.action === 'save' && Array.isArray(body.positions)) {
+      for (const p of body.positions) {
+        const t = store.tables.find((x) => x.id === Number(p.id));
+        if (!t) continue;
+        t.posX = p.posX ?? null;
+        t.posY = p.posY ?? null;
+        if (p.sortOrder !== undefined) t.sortOrder = Number(p.sortOrder);
+        t.version += 1;
+      }
+      return json({ ok: true, action: 'save' });
+    }
+    return json({ error: 'invalid_layout_action' }, 400);
+  }
   params = matchPath('/api/cafe/tables/:id', path);
   if (method === 'PATCH' && params) {
     const actor = requireActor(request, store, ['management']);
@@ -690,6 +751,7 @@ export async function handleMockApiRequest(method: string, path: string, request
     if (!table) return json({ error: 'table_not_found' }, 404);
     if (body.label !== undefined) table.label = body.label;
     if (body.active !== undefined) table.active = Boolean(body.active);
+    if (body.reserved !== undefined) table.reserved = Boolean(body.reserved);
     table.version += 1;
     return json({ table });
   }
@@ -732,6 +794,7 @@ export async function handleMockApiRequest(method: string, path: string, request
     const subtotalMinor = items.reduce((s: number, x: any) => s + x.lineMinor, 0);
     const charges = calculateCafeCharges(subtotalMinor, 0, store.cafeSettings);
     const table = body.tableId ? store.tables.find((t) => t.id === Number(body.tableId)) : null;
+    const invoiceNumber = `#${String(store.orders.length + 1).padStart(3, '0')}`;
     const order = {
       id: randomUUID(),
       tableId: table ? table.id : null,
@@ -747,9 +810,12 @@ export async function handleMockApiRequest(method: string, path: string, request
       vatMinor: charges.vatMinor,
       totalMinor: charges.totalMinor,
       paidMinor: 0,
+      dueMinor: charges.totalMinor,
       currency: openShift.currency,
       shiftId: openShift.id,
       version: 1,
+      invoiceNumber,
+      notes: body.notes || null,
       items,
       payments: [],
       createdAt: new Date().toISOString(),
@@ -760,6 +826,17 @@ export async function handleMockApiRequest(method: string, path: string, request
       table.activeOrderId = order.id;
     }
     return json({ order }, 201);
+  }
+  params = matchPath('/api/cafe/orders/:id/notes', path);
+  if (method === 'PATCH' && params) {
+    const actor = requireActor(request, store, ['management', 'cafe_cashier']);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order) return json({ error: 'order_not_found' }, 404);
+    order.notes = body.notes ? String(body.notes).trim() : null;
+    order.version += 1;
+    return json({ order });
   }
   params = matchPath('/api/cafe/orders/:id/status', path);
   if (method === 'PATCH' && params) {
@@ -776,7 +853,7 @@ export async function handleMockApiRequest(method: string, path: string, request
     }
     return json({ order });
   }
-  params = matchPath('/api/cafe/orders/:id/pay', path);
+  params = matchPath('/api/cafe/orders/:id/payments', path) || matchPath('/api/cafe/orders/:id/pay', path);
   if (method === 'POST' && params) {
     const actor = requireActor(request, store, ['management', 'cafe_cashier']);
     if (actor instanceof Response) return actor;
@@ -785,6 +862,7 @@ export async function handleMockApiRequest(method: string, path: string, request
     if (!order) return json({ error: 'order_not_found' }, 404);
     const amountMinor = Number(body.amountMinor || order.totalMinor - order.paidMinor);
     order.paidMinor += amountMinor;
+    order.dueMinor = Math.max(0, order.totalMinor - order.paidMinor);
     const payment = { id: randomUUID(), kind: 'payment', method: body.method || 'cash', amountMinor, currency: order.currency, createdAt: new Date().toISOString() };
     order.payments.push(payment);
     store.payments.push({ id: payment.id, business_type: 'cafe_order', business_id: order.id, shift_id: order.shiftId, kind: 'payment', amountMinor, currency: order.currency, method: payment.method, createdAt: payment.createdAt });
@@ -792,7 +870,7 @@ export async function handleMockApiRequest(method: string, path: string, request
       order.status = 'paid';
       order.paymentMethod = payment.method;
       order.settledAt = new Date().toISOString();
-      order.invoiceNumber = `CAFE-${String(store.orders.length).padStart(4, '0')}`;
+      order.invoiceNumber = order.invoiceNumber || `#${String(store.orders.length).padStart(3, '0')}`;
       if (order.tableId) {
         const t = store.tables.find((x) => x.id === order.tableId);
         if (t) { t.status = 'free'; t.activeOrderId = null; }
@@ -821,8 +899,12 @@ export async function handleMockApiRequest(method: string, path: string, request
       area,
       status: 'open',
       currency: store.pricing.currency,
-      openedBy: actor.display_name,
+      openedBy: actor.id,
+      openedByUsername: actor.username || actor.display_name,
+      openedByName: actor.display_name,
       closedBy: null,
+      closedByUsername: null,
+      closedByName: null,
       openingFloatMinor: Number(body.openingFloatMinor || 0),
       expectedMinor: Number(body.openingFloatMinor || 0),
       actualMinor: null,
@@ -847,6 +929,19 @@ export async function handleMockApiRequest(method: string, path: string, request
     const cashRefundsMinor = sp.filter((p) => p.method === 'cash' && p.kind === 'refund').reduce((a, b) => a + b.amountMinor, 0);
     const instapayPaymentsMinor = sp.filter((p) => p.method === 'instapay' && p.kind === 'payment').reduce((a, b) => a + b.amountMinor, 0);
     const instapayRefundsMinor = sp.filter((p) => p.method === 'instapay' && p.kind === 'refund').reduce((a, b) => a + b.amountMinor, 0);
+    const cardPaymentsMinor = sp.filter((p) => p.method === 'card' && p.kind === 'payment').reduce((a, b) => a + b.amountMinor, 0);
+    const cardRefundsMinor = sp.filter((p) => p.method === 'card' && p.kind === 'refund').reduce((a, b) => a + b.amountMinor, 0);
+    const otherPaymentsMinor = sp.filter((p) => p.method === 'other' && p.kind === 'payment').reduce((a, b) => a + b.amountMinor, 0);
+    const otherRefundsMinor = sp.filter((p) => p.method === 'other' && p.kind === 'refund').reduce((a, b) => a + b.amountMinor, 0);
+    const totalCollectedMinor = sp.filter((p) => p.kind === 'payment').reduce((a, b) => a + b.amountMinor, 0);
+    const totalRefundsMinor = sp.filter((p) => p.kind === 'refund').reduce((a, b) => a + b.amountMinor, 0);
+    const netSalesMinor = totalCollectedMinor - totalRefundsMinor;
+    const shiftOrders = store.orders.filter((o) => o.shiftId === shift.id && o.status !== 'cancelled');
+    const settledOrders = shiftOrders.filter((o) => o.status === 'paid' || o.status === 'refunded' || Number(o.paidMinor || 0) > 0);
+    const openOrderCount = shiftOrders.filter((o) => ['open', 'sent', 'preparing', 'ready', 'served'].includes(o.status)).length;
+    const serviceChargeTotalMinor = settledOrders.reduce((a, b) => a + Number(b.serviceChargeMinor || 0), 0);
+    const vatTotalMinor = settledOrders.reduce((a, b) => a + Number(b.vatMinor || 0), 0);
+    const grossSalesMinor = settledOrders.reduce((a, b) => a + Number(b.totalMinor || 0), 0) || totalCollectedMinor;
     const sm = store.cashMovements.filter((m) => m.shiftId === shift.id);
     const cashInMinor = sm.filter((m) => m.direction === 'in').reduce((a, b) => a + b.amountMinor, 0);
     const cashOutMinor = sm.filter((m) => m.direction === 'out').reduce((a, b) => a + b.amountMinor, 0);
@@ -857,7 +952,18 @@ export async function handleMockApiRequest(method: string, path: string, request
         shiftId: shift.id, area: shift.area, status: shift.status, currency: shift.currency,
         openingFloatMinor: shift.openingFloatMinor, expectedMinor, actualMinor: shift.actualMinor,
         expectedInstapayMinor, actualInstapayMinor: shift.actualInstapayMinor, instapayVarianceMinor: shift.instapayVarianceMinor,
-        cashPaymentsMinor, cashRefundsMinor, instapayPaymentsMinor, instapayRefundsMinor, cashInMinor, cashOutMinor,
+        cashPaymentsMinor, cashRefundsMinor, instapayPaymentsMinor, instapayRefundsMinor,
+        cardPaymentsMinor, cardRefundsMinor, otherPaymentsMinor, otherRefundsMinor,
+        cashInMinor, cashOutMinor,
+        invoiceCount: settledOrders.length, openOrderCount,
+        serviceChargeTotalMinor, vatTotalMinor, grossSalesMinor,
+        totalCollectedMinor, totalRefundsMinor, netSalesMinor,
+        byMethod: {
+          cash: cashPaymentsMinor - cashRefundsMinor,
+          instapay: instapayPaymentsMinor - instapayRefundsMinor,
+          card: cardPaymentsMinor - cardRefundsMinor,
+          other: otherPaymentsMinor - otherRefundsMinor,
+        },
       },
     });
   }
@@ -883,7 +989,9 @@ export async function handleMockApiRequest(method: string, path: string, request
     const shift = store.shifts.find((s) => s.id === params!.id);
     if (!shift) return json({ error: 'shift_not_found' }, 404);
     shift.status = 'closed';
-    shift.closedBy = actor.display_name;
+    shift.closedBy = actor.id;
+    shift.closedByUsername = actor.username || actor.display_name;
+    shift.closedByName = actor.display_name;
     shift.actualMinor = Number(body.actualMinor ?? 0);
     shift.varianceMinor = shift.actualMinor - shift.expectedMinor;
     shift.actualInstapayMinor = body.actualInstapayMinor ?? null;

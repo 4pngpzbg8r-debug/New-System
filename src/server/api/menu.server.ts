@@ -87,11 +87,33 @@ async function requireUniformMenuCurrency(connection: TxConnection, expected: st
   const rows = await connection.rows(`SELECT DISTINCT currency FROM menu_items WHERE active=TRUE ${excludingId ? 'AND id<>?' : ''}`, excludingId ? [excludingId] : []);
   if ((rows as any[]).some((x) => x.currency !== expected)) throw Object.assign(new Error('All active Café menu items must use one currency. Change the whole active menu together through a reviewed import.'), { status: 409, code: 'menu_currency_mismatch' });
 }
-async function categoryIdFor(connection: TxConnection, name: string, nameAr: string | null, actorId: string) {
+function defaultCategorySortOrder(name: string, nameAr?: string | null): number {
+  const hay = `${name || ''} ${nameAr || ''}`.toLowerCase();
+  if (/espresso|coffee\s*bar|hot\s*coffee|قهوة\s*مختصة|إسبريسو|اسبريسو/.test(hay)) return 1;
+  if (/hot\s*drink|tea|sahlab|cocoa|ساخن|ساخنة|شاي/.test(hay)) return 2;
+  if (/matcha|ماتشا/.test(hay)) return 3;
+  if (/signature|special|سيجنتشر|سبيشال/.test(hay)) return 4;
+  if (/iced|ice\s*coffee|cold\s*brew|مثلج|بارد/.test(hay) && /coffee|latte|قهوة/.test(hay)) return 5;
+  if (/iced|cold\s*coffee/.test(hay)) return 5;
+  if (/frapp[eé]|frappuccino|blender|فرابيه/.test(hay)) return 6;
+  if (/milk\s*shake|milkshake|ميلك\s*شيك/.test(hay)) return 7;
+  if (/mojito|sparkling|bubble|fresh\s*juice|juice|smoothie|cold\s*drink|باردة|موهيتو|عصير|سموزي|صودا/.test(hay)) return 8;
+  if (/soft\s*drink|water|soda|مياه|غازية/.test(hay)) return 9;
+  if (/ice\s*cream|أيس\s*كريم|ايس\s*كريم/.test(hay)) return 10;
+  if (/waffle|وافل/.test(hay)) return 11;
+  if (/pancake|crepe|بان\s*كيك|بانكيك/.test(hay)) return 12;
+  if (/cheesecake|cheese\s*cake|cake|pastry|dessert|حلويات|تشيز|كيك/.test(hay)) return 13;
+  if (/popcorn|cotton\s*candy|cand|snack|فشار|غزل|سناكس|حلوى/.test(hay)) return 14;
+  if (/coffee|latte|قهوة/.test(hay)) return 1;
+  return 50;
+}
+
+async function categoryIdFor(connection: TxConnection, name: string, nameAr: string | null, _actorId: string) {
   const rows = await connection.rows('SELECT id FROM menu_categories WHERE lower(name)=lower(?) LIMIT 1 FOR UPDATE', [name]);
   if (rows[0]) return String(rows[0].id);
   const id = randomUUID();
-  await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,0,TRUE)', [id, name, nameAr]);
+  const sortOrder = defaultCategorySortOrder(name, nameAr);
+  await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,?,TRUE)', [id, name, nameAr, sortOrder]);
   return id;
 }
 function importPayload(row: any, items: any[]) {
@@ -137,8 +159,9 @@ register.post('/api/menu/categories', manager, async (req, res, next) => {
       const duplicate = await findIdempotent<any>(connection, key, actor.id, 'menu.category.create');
       if (duplicate) return { response: duplicate, event: null };
       const id = randomUUID();
-      await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,?,TRUE)', [id, input.name, input.nameAr || null, input.sortOrder]);
-      const response = { category: { id, ...input, active: true } };
+      const effectiveSort = input.sortOrder !== 0 ? input.sortOrder : defaultCategorySortOrder(input.name, input.nameAr);
+      await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,?,TRUE)', [id, input.name, input.nameAr || null, effectiveSort]);
+      const response = { category: { id, ...input, sortOrder: effectiveSort, active: true } };
       const event = await writeEvent(connection, actor.id, 'menu', id, 'category_created', response.category, ['management', 'cafe_cashier']);
       await writeAudit(connection, actor.id, 'menu.category_created', 'menu_category', id, null, response.category);
       await saveIdempotent(connection, key, actor.id, 'menu.category.create', response);

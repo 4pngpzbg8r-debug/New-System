@@ -14,7 +14,7 @@ const emptyItem: ItemDraft = {
 };
 const txt = (lang: string, en: string, ar: string) => (lang === 'ar' ? ar : en);
 
-export function InventoryView({ data, lang, text, refresh, notify }: ViewProps) {
+export function InventoryView({ data, lang, text, refresh, notify, globalSearch = '' }: ViewProps) {
   const [items, setItems] = useState<any[]>(data.inventory || []);
   const [recipes, setRecipes] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
@@ -35,9 +35,10 @@ export function InventoryView({ data, lang, text, refresh, notify }: ViewProps) 
   const [loadError, setLoadError] = useState('');
 
   const menuItems = (data.menu?.items || []).filter((item: any) => item.active);
+  const effectiveSearch = (search || globalSearch).trim().toLocaleLowerCase();
   const filtered = useMemo(
-    () => items.filter((item) => `${item.name} ${item.sku || ''} ${item.category || ''} ${item.supplier || ''}`.toLocaleLowerCase().includes(search.toLocaleLowerCase())),
-    [items, search],
+    () => items.filter((item) => `${item.name} ${item.sku || ''} ${item.category || ''} ${item.supplier || ''}`.toLocaleLowerCase().includes(effectiveSearch)),
+    [items, effectiveSearch],
   );
   const activeItems = items.filter((item) => item.active);
   const lowStock = activeItems.filter((item) => item.belowReorder).length;

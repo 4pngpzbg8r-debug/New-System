@@ -36,7 +36,11 @@ function shiftPayload(row: Record<string, any>) {
     status: row.status,
     currency: row.currency,
     openedBy: row.opened_by,
+    openedByUsername: row.opened_by_username || row.opened_by_name || null,
+    openedByName: row.opened_by_name || null,
     closedBy: row.closed_by,
+    closedByUsername: row.closed_by_username || row.closed_by_name || null,
+    closedByName: row.closed_by_name || null,
     openingFloatMinor: Number(row.opening_float_minor),
     expectedMinor: Number(row.expected_minor),
     actualMinor: row.actual_minor === null ? null : Number(row.actual_minor),
@@ -99,7 +103,13 @@ export const routes: ApiRoute[] = [
       }
       const chosen = area || roleArea(role);
       const shifts = await rows(
-        `SELECT * FROM shifts ${chosen ? 'WHERE area=?' : ''} ORDER BY opened_at DESC LIMIT 100`,
+        `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
+                uc.username AS closed_by_username, uc.display_name AS closed_by_name
+         FROM shifts s
+         LEFT JOIN app_users uo ON uo.id = s.opened_by
+         LEFT JOIN app_users uc ON uc.id = s.closed_by
+         ${chosen ? 'WHERE s.area=?' : ''}
+         ORDER BY s.opened_at DESC LIMIT 100`,
         chosen ? [chosen] : [],
       );
       return json({ shifts: shifts.map(shiftPayload) });
@@ -158,6 +168,11 @@ export const routes: ApiRoute[] = [
             area,
             status: 'open',
             openedBy: actor.id,
+            openedByUsername: actor.username || actor.display_name,
+            openedByName: actor.display_name,
+            closedBy: null,
+            closedByUsername: null,
+            closedByName: null,
             currency,
             openingFloatMinor: opening,
             expectedMinor: opening,
@@ -298,11 +313,22 @@ export const routes: ApiRoute[] = [
           },
         );
 
+        const opener = shift.opened_by
+          ? await tx.first<{ username: string | null; display_name: string | null }>(
+              'SELECT username, display_name FROM app_users WHERE id=? LIMIT 1',
+              [shift.opened_by],
+            )
+          : null;
+
         const response = {
           shift: shiftPayload({
             ...shift,
             status: 'closed',
+            opened_by_username: opener?.username ?? null,
+            opened_by_name: opener?.display_name ?? null,
             closed_by: actor.id,
+            closed_by_username: actor.username || actor.display_name,
+            closed_by_name: actor.display_name,
             expected_minor: expected,
             actual_minor: actual,
             variance_minor: variance,
@@ -464,13 +490,39 @@ export const routes: ApiRoute[] = [
       if (!allowedArea(actor.role, shift.area)) return json({ error: 'permission_denied' }, 403);
 
       const paymentRows = await first<Record<string, any>>(
-        "SELECT COALESCE(SUM(CASE WHEN method='cash' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS paid, COALESCE(SUM(CASE WHEN method='cash' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS refunded, COALESCE(SUM(CASE WHEN method='cash' THEN CASE WHEN kind='payment' THEN amount_minor ELSE -amount_minor END ELSE 0 END),0) AS net, COALESCE(SUM(CASE WHEN method='instapay' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS instapay_paid, COALESCE(SUM(CASE WHEN method='instapay' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS instapay_refunded, COALESCE(SUM(CASE WHEN method='instapay' THEN CASE WHEN kind='payment' THEN amount_minor ELSE -amount_minor END ELSE 0 END),0) AS instapay_net FROM payments WHERE shift_id=?",
+        `SELECT
+          COALESCE(SUM(CASE WHEN method='cash' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS paid,
+          COALESCE(SUM(CASE WHEN method='cash' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS refunded,
+          COALESCE(SUM(CASE WHEN method='cash' THEN CASE WHEN kind='payment' THEN amount_minor ELSE -amount_minor END ELSE 0 END),0) AS net,
+          COALESCE(SUM(CASE WHEN method='instapay' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS instapay_paid,
+          COALESCE(SUM(CASE WHEN method='instapay' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS instapay_refunded,
+          COALESCE(SUM(CASE WHEN method='instapay' THEN CASE WHEN kind='payment' THEN amount_minor ELSE -amount_minor END ELSE 0 END),0) AS instapay_net,
+          COALESCE(SUM(CASE WHEN method='card' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS card_paid,
+          COALESCE(SUM(CASE WHEN method='card' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS card_refunded,
+          COALESCE(SUM(CASE WHEN method='other' AND kind='payment' THEN amount_minor ELSE 0 END),0) AS other_paid,
+          COALESCE(SUM(CASE WHEN method='other' AND kind='refund' THEN amount_minor ELSE 0 END),0) AS other_refunded,
+          COALESCE(SUM(CASE WHEN kind='payment' THEN amount_minor ELSE 0 END),0) AS total_paid,
+          COALESCE(SUM(CASE WHEN kind='refund' THEN amount_minor ELSE 0 END),0) AS total_refunded
+         FROM payments WHERE shift_id=?`,
         [shiftId],
       );
       const movementRows = await first<Record<string, any>>(
         "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount_minor ELSE 0 END),0) AS cash_in, COALESCE(SUM(CASE WHEN direction='out' THEN amount_minor ELSE 0 END),0) AS cash_out, COALESCE(SUM(CASE WHEN direction='in' THEN amount_minor ELSE -amount_minor END),0) AS net FROM cash_movements WHERE shift_id=?",
         [shiftId],
       );
+      const cafeOrderStats = shift.area === 'cafe'
+        ? await first<Record<string, any>>(
+          `SELECT
+            COUNT(*) FILTER (WHERE status IN ('paid','refunded') OR paid_minor > 0) AS invoice_count,
+            COUNT(*) FILTER (WHERE status IN ('open','sent','preparing','ready','served')) AS open_order_count,
+            COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN subtotal_minor ELSE 0 END),0) AS subtotal_total,
+            COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN service_charge_minor ELSE 0 END),0) AS service_total,
+            COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN vat_minor ELSE 0 END),0) AS vat_total,
+            COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN total_minor ELSE 0 END),0) AS gross_total
+           FROM cafe_orders WHERE shift_id=?`,
+          [shiftId],
+        )
+        : null;
 
       const opening = Number(shift.opening_float_minor);
       let computed: { expectedCashMinor: number; expectedInstapayMinor: number } | null = null;
@@ -489,17 +541,37 @@ export const routes: ApiRoute[] = [
 
       const expected = computed?.expectedCashMinor ?? Number(shift.expected_minor);
       const expectedInstapay = computed?.expectedInstapayMinor ?? Number(shift.expected_instapay_minor || 0);
+      const cashPaymentsMinor = Number(paymentRows?.paid);
+      const cashRefundsMinor = Number(paymentRows?.refunded);
+      const instapayPaymentsMinor = Number(paymentRows?.instapay_paid);
+      const instapayRefundsMinor = Number(paymentRows?.instapay_refunded);
+      const cardPaymentsMinor = Number(paymentRows?.card_paid || 0);
+      const cardRefundsMinor = Number(paymentRows?.card_refunded || 0);
+      const otherPaymentsMinor = Number(paymentRows?.other_paid || 0);
+      const otherRefundsMinor = Number(paymentRows?.other_refunded || 0);
+      const totalCollectedMinor = Number(paymentRows?.total_paid || 0);
+      const totalRefundsMinor = Number(paymentRows?.total_refunded || 0);
+      const netSalesMinor = totalCollectedMinor - totalRefundsMinor;
+      const cashInMinor = Number(movementRows?.cash_in);
+      const cashOutMinor = Number(movementRows?.cash_out);
+
       if (
         ![
           opening,
           expected,
           expectedInstapay,
-          Number(paymentRows?.paid),
-          Number(paymentRows?.refunded),
-          Number(paymentRows?.instapay_paid),
-          Number(paymentRows?.instapay_refunded),
-          Number(movementRows?.cash_in),
-          Number(movementRows?.cash_out),
+          cashPaymentsMinor,
+          cashRefundsMinor,
+          instapayPaymentsMinor,
+          instapayRefundsMinor,
+          cardPaymentsMinor,
+          cardRefundsMinor,
+          otherPaymentsMinor,
+          otherRefundsMinor,
+          totalCollectedMinor,
+          totalRefundsMinor,
+          cashInMinor,
+          cashOutMinor,
         ].every(Number.isSafeInteger) ||
         expected < 0 ||
         expectedInstapay < 0
@@ -521,12 +593,31 @@ export const routes: ApiRoute[] = [
             shift.actual_instapay_minor == null ? null : Number(shift.actual_instapay_minor),
           instapayVarianceMinor:
             shift.instapay_variance_minor == null ? null : Number(shift.instapay_variance_minor),
-          cashPaymentsMinor: Number(paymentRows?.paid),
-          cashRefundsMinor: Number(paymentRows?.refunded),
-          instapayPaymentsMinor: Number(paymentRows?.instapay_paid),
-          instapayRefundsMinor: Number(paymentRows?.instapay_refunded),
-          cashInMinor: Number(movementRows?.cash_in),
-          cashOutMinor: Number(movementRows?.cash_out),
+          cashPaymentsMinor,
+          cashRefundsMinor,
+          instapayPaymentsMinor,
+          instapayRefundsMinor,
+          cardPaymentsMinor,
+          cardRefundsMinor,
+          otherPaymentsMinor,
+          otherRefundsMinor,
+          cashInMinor,
+          cashOutMinor,
+          invoiceCount: Number(cafeOrderStats?.invoice_count || 0),
+          openOrderCount: Number(cafeOrderStats?.open_order_count || 0),
+          subtotalSalesMinor: Number(cafeOrderStats?.subtotal_total || totalCollectedMinor),
+          serviceChargeTotalMinor: Number(cafeOrderStats?.service_total || 0),
+          vatTotalMinor: Number(cafeOrderStats?.vat_total || 0),
+          grossSalesMinor: Number(cafeOrderStats?.gross_total || totalCollectedMinor),
+          totalCollectedMinor,
+          totalRefundsMinor,
+          netSalesMinor,
+          byMethod: {
+            cash: cashPaymentsMinor - cashRefundsMinor,
+            instapay: instapayPaymentsMinor - instapayRefundsMinor,
+            card: cardPaymentsMinor - cardRefundsMinor,
+            other: otherPaymentsMinor - otherRefundsMinor,
+          },
         },
       });
     },

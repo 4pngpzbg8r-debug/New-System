@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { lovable } from '@/integrations/lovable';
 import {
-  Bell, Coffee, LayoutDashboard, LogOut, Moon, Settings, ShieldCheck, Sun, Users,
-  WalletCards, Baby, Boxes, BadgePercent, RefreshCw, ClipboardList, ScrollText,
+  AlertTriangle, Bell, Boxes, Clock, Coffee, LayoutDashboard, LogOut, MessageSquare, Moon, Settings, ShieldCheck, Sun, Users,
+  WalletCards, Baby, BadgePercent, RefreshCw, ClipboardList, ScrollText,
 } from 'lucide-react';
 import { signInWithUsername, setupOwnerAccount, signOutEverywhere, usesLovableOAuthBroker } from './authBridge.js';
 import { api, formatMoney, idempotencyKey } from './api.js';
@@ -101,7 +101,7 @@ export function App() {
   const [loginEmail, setLoginEmail] = useState('');
   const [localPassword, setLocalPassword] = useState('');
   const [lang, setLang] = useState<Language>('ar');
-  const [theme, setTheme] = useState<'claymorphism' | 'newtheme'>('claymorphism');
+  const theme = 'claymorphism' as const;
   const [dark, setDark] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const [page, setPage] = useState<Page>('dashboard');
@@ -117,12 +117,44 @@ export function App() {
   }, []);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [liveDateTime, setLiveDateTime] = useState<{ date: string; time: string } | null>(null);
+  const notifRef = useRef<HTMLDivElement | null>(null);
   const channelRef = useRef<any>(null);
   const presenceRef = useRef<any>(null);
   const reloadTimer = useRef<number | null>(null);
   const reconnectTimer = useRef<number | null>(null);
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
+
+  // Hydration-safe date/time display updated every 15s on client mount
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      const locale = lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+      setLiveDateTime({
+        date: now.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' }),
+        time: now.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+      });
+    };
+    updateClock();
+    const timer = window.setInterval(updateClock, 15_000);
+    return () => window.clearInterval(timer);
+  }, [lang]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setNotifOpen(false); };
+    const onPointer = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onPointer);
+    };
+  }, [notifOpen]);
 
   const notify = useCallback((message: string, type: NoticeType = 'info') => {
     const id = idempotencyKey();
@@ -222,31 +254,32 @@ export function App() {
 
   // Hydrate browser-only preferences after mount so initial client render matches SSR HTML
   useEffect(() => {
-    const storedLang = safeStored('PLAYPAUSE_LANGUAGE');
-    const storedTheme = safeStored('PLAYPAUSE_THEME');
+    const storedLang = safeStored('PLAYPAUSE_LANGUAGE') || safeStored('pp_lang_v2');
     const storedDark = safeStored('PLAYPAUSE_DARK');
+    const storedPpTheme = safeStored('pp_theme');
     if (storedLang === 'en') setLang('en');
-    if (storedTheme === 'newtheme') setTheme('newtheme');
-    if (storedDark === 'true') setDark(true);
+    if (storedDark === 'true' || (storedDark === null && storedPpTheme === 'dark')) setDark(true);
     if (typeof navigator !== 'undefined' && !navigator.onLine) setNetwork('offline');
     setPrefsReady(true);
   }, []);
 
-  // Document language / RTL / theme / day-night sync
+  // Document language / RTL / unified theme / light-dark sync
   useEffect(() => {
     if (!prefsReady) return;
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.theme = 'claymorphism';
     document.documentElement.classList.toggle('dark', dark);
     try {
       localStorage.setItem('PLAYPAUSE_LANGUAGE', lang);
-      localStorage.setItem('PLAYPAUSE_THEME', theme);
+      localStorage.setItem('pp_lang_v2', lang);
+      localStorage.setItem('PLAYPAUSE_THEME', 'claymorphism');
       localStorage.setItem('PLAYPAUSE_DARK', String(dark));
+      localStorage.setItem('pp_theme', dark ? 'dark' : 'light');
     } catch {
       /* storage may be unavailable */
     }
-  }, [prefsReady, lang, theme, dark]);
+  }, [prefsReady, lang, dark]);
 
   useEffect(() => {
     void loadIdentity();
@@ -602,6 +635,73 @@ export function App() {
   };
 
   const pagesForRole = useMemo(() => (me ? pages.filter((item) => item.roles.includes(me.role)) : []), [me]);
+  const navTo = useCallback((target: string) => {
+    const allowed = pagesForRole.map((item) => item.key);
+    if (allowed.includes(target as Page) || target === 'messages') {
+      setPage(target as Page);
+    }
+  }, [pagesForRole]);
+
+  const alertItems = useMemo(() => {
+    if (!me) return [];
+    const items: Array<{ id: string; tone: 'danger' | 'warning' | 'info'; title: string; sub: string; target: Page }> = [];
+    const nowMs = Date.now();
+    const canSeeKids = me.role === 'management' || me.role === 'kids_cashier';
+    if (canSeeKids) {
+      for (const ticket of data.tickets) {
+        if (ticket.status === 'checked_out' || ticket.status === 'cancelled') continue;
+        const endMs = new Date(ticket.expectedEndAt).getTime();
+        const diffMin = Math.round((endMs - nowMs) / 60_000);
+        if (ticket.status === 'overtime' || diffMin <= 0) {
+          items.push({
+            id: `overtime-${ticket.id}`,
+            tone: 'danger',
+            title: `${text('overdueAlertTitle')}: ${ticket.childName}`,
+            sub: `#${ticket.ticketNumber} · ${Math.abs(Math.min(0, diffMin))} ${text('minutes')}`,
+            target: 'kids',
+          });
+        } else if (diffMin <= 15) {
+          items.push({
+            id: `near-${ticket.id}`,
+            tone: 'warning',
+            title: `${text('nearExpiryAlertTitle')}: ${ticket.childName}`,
+            sub: `#${ticket.ticketNumber} · ${diffMin} ${text('minutes')}`,
+            target: 'kids',
+          });
+        }
+      }
+    }
+    if (me.role === 'management') {
+      for (const stock of data.inventory) {
+        if (stock.active && stock.quantityOnHand <= stock.reorderLevel) {
+          items.push({
+            id: `stock-${stock.id}`,
+            tone: 'warning',
+            title: `${text('lowStockAlertTitle')}: ${stock.name}`,
+            sub: `${stock.quantityOnHand} ${stock.unit} (${text('reorderLevel')}: ${stock.reorderLevel})`,
+            target: 'inventory',
+          });
+        }
+      }
+    }
+    const unreadMsgs = data.messages.filter((m) => m.senderId !== me.id && !(m.readByUserIds || []).includes(me.id));
+    if (unreadMsgs.length > 0) {
+      items.push({
+        id: 'unread-msgs',
+        tone: 'info',
+        title: `${text('unreadMessagesAlert')} (${unreadMsgs.length})`,
+        sub: unreadMsgs[unreadMsgs.length - 1]?.senderName || '',
+        target: 'messages',
+      });
+    }
+    return items.slice(0, 14);
+  }, [data.tickets, data.inventory, data.messages, me, text]);
+
+  const userInitials = useMemo(() => {
+    const parts = (me?.name || me?.username || 'U').trim().split(/\s+/);
+    return parts.slice(0, 2).map((p) => p[0]?.toUpperCase() || '').join('') || 'U';
+  }, [me?.name, me?.username]);
+
   const runRefresh = async () => {
     try {
       const outcome = await refresh();
@@ -657,10 +757,22 @@ export function App() {
     );
   }
 
-  const props = { user: me, data, lang, text, network, refresh, notify, onlineStaff, currentPage: page };
+  const props = {
+    user: me,
+    data,
+    lang,
+    text,
+    network,
+    refresh,
+    notify,
+    onlineStaff,
+    currentPage: page,
+    onNavigate: navTo,
+  };
+
   let content: React.ReactNode;
   switch (page) {
-    case 'dashboard': content = <DashboardView {...props} onNavigate={(target) => setPage(target as Page)} />; break;
+    case 'dashboard': content = <DashboardView {...props} onNavigate={navTo} />; break;
     case 'kids': content = <KidsView {...props} />; break;
     case 'cafe': content = <CafeView {...props} />; break;
     case 'menu': content = <MenuView {...props} />; break;
@@ -672,59 +784,119 @@ export function App() {
     case 'audit': content = <AuditView {...props} />; break;
     case 'team': content = <TeamView {...props} />; break;
     case 'messages': content = <MessagesView {...props} />; break;
-    default: content = <SettingsView {...props} theme={theme} dark={dark} setTheme={setTheme} setDark={setDark} setLang={setLang} />;
+    default: content = <SettingsView {...props} theme={theme} dark={dark} setTheme={() => {}} setDark={setDark} setLang={setLang} />;
   }
 
   const syncAgo = (() => {
-    if (!lastSynced) return lang === 'ar' ? 'لم تتم المزامنة بعد' : 'not synced yet';
+    if (!lastSynced) return lang === 'ar' ? 'جاري المزامنة' : 'syncing';
     const sec = Math.round((Date.now() - lastSynced) / 1000);
-    const time = new Date(lastSynced).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
-    if (sec < 30) return lang === 'ar' ? `آخر تحديث الآن (${time})` : `updated just now (${time})`;
+    if (sec < 30) return lang === 'ar' ? 'الآن' : 'now';
     const min = Math.round(sec / 60);
-    return lang === 'ar' ? `آخر تحديث منذ ${Math.max(1, min)} د (${time})` : `updated ${Math.max(1, min)} min ago (${time})`;
+    return lang === 'ar' ? `${Math.max(1, min)} د` : `${Math.max(1, min)}m`;
   })();
   const networkKind = network === 'online' ? 'success' : network === 'offline' ? 'danger' : network === 'error' ? 'warning' : 'neutral';
 
   return (
     <div className="app-shell" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-      <header className="sidebar">
+      <header className="pp-topbar">
         <div className="topbar-main">
-          <div className="brand-lockup">
+          <button
+            type="button"
+            className="brand-lockup"
+            onClick={() => setPage(roleHome[me.role])}
+          >
             <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
-            <div><strong>PLAYPAUSE OS</strong><small>{text('welcome')}</small></div>
-          </div>
-          <div className="onduty-line">
-            <small>{lang === 'ar' ? 'الموظف المسؤول الحالي:' : 'On duty:'}</small>
-            <b>{me.name}</b>
-            <span>({me.username || me.email || '—'})</span>
-            <span className="presence-count-badge" title={text('onlineStaff')}>
-              <span className="presence-dot-live" />
-              {onlineStaff.length || 1} {lang === 'ar' ? 'متصل' : 'online'}
-            </span>
-          </div>
+            <div>
+              <strong>PLAYPAUSE OS</strong>
+              <small>{onlineStaff.length || 1} {lang === 'ar' ? 'متصل الآن' : 'online'}</small>
+            </div>
+          </button>
+
           <div className="topbar-controls">
-            <span className={`network-pill ${networkKind}`} title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB') : ''}>
+            <div className="pp-notif-anchor" ref={notifRef}>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={text('notifications')}
+                title={text('notifications')}
+                aria-expanded={notifOpen}
+                onClick={() => setNotifOpen((open) => !open)}
+              >
+                <Bell size={17} />
+                {alertItems.length > 0 ? <span className="pp-notif-badge">{alertItems.length}</span> : null}
+              </button>
+              {notifOpen ? (
+                <div className="pp-notif-popover" role="region" aria-label={text('notifications')}>
+                  <div className="pp-notif-head">
+                    <span>{text('notifications')}</span>
+                    <span className="badge badge-neutral">{alertItems.length}</span>
+                  </div>
+                  {alertItems.length === 0 ? (
+                    <div className="subtle-note" style={{ padding: '10px 4px' }}>{text('noNotifications')}</div>
+                  ) : alertItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`pp-notif-item ${item.tone}`}
+                      onClick={() => {
+                        setNotifOpen(false);
+                        navTo(item.target);
+                      }}
+                    >
+                      {item.tone === 'danger' ? <AlertTriangle size={16} style={{ color: 'var(--danger)' }} />
+                        : item.tone === 'warning' ? <Boxes size={16} style={{ color: 'var(--warning)' }} />
+                          : <MessageSquare size={16} style={{ color: 'var(--primary)' }} />}
+                      <div>
+                        <strong>{item.title}</strong>
+                        <small>{item.sub}</small>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {liveDateTime ? (
+              <span className="topbar-datetime" aria-label={text('expected')}>
+                <Clock size={14} style={{ color: 'var(--primary)' }} />
+                <span>{liveDateTime.time}</span>
+                <small>{liveDateTime.date}</small>
+              </span>
+            ) : null}
+
+            <span className={`network-pill ${networkKind}`} title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB') : ''}>
               <span className={`sync-dot sync-dot-${network}`} />
               {text(statusText[network])}
               <span className="sync-time">· {syncAgo}</span>
             </span>
-            <button className="icon-button" aria-label={dark ? text('lightMode') : text('darkMode')} title={dark ? text('lightMode') : text('darkMode')} onClick={() => setDark((x) => !x)}>
+
+            <button type="button" className="icon-button" aria-label={text('language')} title={text('language')} onClick={() => setLang((x) => (x === 'ar' ? 'en' : 'ar'))}>
+              {lang === 'ar' ? 'EN' : 'AR'}
+            </button>
+            <button type="button" className="icon-button" aria-label={dark ? text('lightMode') : text('darkMode')} title={dark ? text('lightMode') : text('darkMode')} onClick={() => setDark((x) => !x)}>
               {dark ? <Sun size={17} /> : <Moon size={17} />}
             </button>
-            <button className="icon-button" aria-label={text('language')} title={text('language')} onClick={() => setLang((x) => (x === 'ar' ? 'en' : 'ar'))}>
-              {lang === 'ar' ? 'EN' : 'ع'}
-            </button>
-            <button className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}>
+            <button type="button" className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}>
               <RefreshCw size={16} />
             </button>
-            <button className="btn btn-danger exit-button" onClick={() => void logout()}>
-              <LogOut size={16} />{lang === 'ar' ? 'خروج' : 'Exit'}
+
+            <div className="pp-employee-chip">
+              <span className="topbar-avatar" aria-hidden="true">{userInitials}</span>
+              <div className="pp-employee-chip-copy">
+                <b>{me.name}</b>
+                <small>{text(me.role)}</small>
+              </div>
+            </div>
+
+            <button type="button" className="btn btn-danger exit-button" onClick={() => void logout()}>
+              <LogOut size={15} />{lang === 'ar' ? 'خروج' : 'Exit'}
             </button>
           </div>
         </div>
         <nav className="main-nav" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
           {pagesForRole.map(({ key, label, icon: Icon }) => (
             <button
+              type="button"
               key={key}
               className={`nav-item ${page === key ? 'active' : ''}`}
               onClick={() => setPage(key)}
@@ -741,7 +913,44 @@ export function App() {
         <div className="workspace-content">{content}</div>
       </main>
 
-      <MessengerWidget {...props} />
+      <div className="pp-floating-dock" aria-label={lang === 'ar' ? 'أزرار الوصول السريع' : 'Quick floating actions'}>
+        <button
+          type="button"
+          className={`floating-home-glass-btn floating-icon-only${page === roleHome[me.role] ? ' is-current' : ''}`}
+          onClick={() => navTo(roleHome[me.role])}
+          aria-label={lang === 'ar' ? 'العودة للرئيسية' : 'Back to Homepage'}
+          title={lang === 'ar' ? 'العودة للرئيسية' : 'Back to Homepage'}
+        >
+          <svg
+            className="floating-home-svg"
+            viewBox="0 0 80 80"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <linearGradient id="pp-home-bar-grad" x1="9" y1="6" x2="9" y2="74" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#1C92FF" />
+                <stop offset="55%" stopColor="#0C75FF" />
+                <stop offset="100%" stopColor="#085CE0" />
+              </linearGradient>
+              <linearGradient id="pp-home-play-grad" x1="25" y1="8" x2="73" y2="66" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FF9624" />
+                <stop offset="55%" stopColor="#FF7A00" />
+                <stop offset="100%" stopColor="#EC6000" />
+              </linearGradient>
+            </defs>
+            {/* Left vertical rounded blue Pause bar */}
+            <rect x="4" y="6" width="11" height="68" rx="5.5" fill="url(#pp-home-bar-grad)" />
+            {/* Right rounded orange Play triangle */}
+            <path
+              d="M23 15.2C23 8.1 30.8 3.7 36.9 7.4L71.2 31.8C76.7 35.7 76.7 44.3 71.2 48.2L36.9 72.6C30.8 76.3 23 71.9 23 64.8V15.2Z"
+              fill="url(#pp-home-play-grad)"
+            />
+          </svg>
+        </button>
+        <MessengerWidget {...props} />
+      </div>
 
       <div className="notice-stack" aria-live="polite">
         {notices.map((notice) => (

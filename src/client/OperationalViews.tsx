@@ -156,7 +156,7 @@ export function ShiftsView({ user, data, lang, text, refresh, notify }: ViewProp
               ) : (
                 <>
                   <div className="shift-live-summary">
-                    <div><small>{text('openedBy')}</small><span>{shift.openedBy}</span></div>
+                    <div><small>{text('openedBy')}</small><span>{shift.openedByUsername || shift.openedByName || shift.openedBy || '—'}</span></div>
                     <div><small>{text('expectedCash')}</small><strong>{summary ? formatMoney(summary.expectedMinor, shift.currency, lang) : '…'}</strong></div>
                     <div><small>{lang === 'ar' ? 'المتوقع عبر InstaPay' : 'Expected InstaPay'}</small><strong>{summary ? formatMoney(summary.expectedInstapayMinor || 0, shift.currency, lang) : '…'}</strong></div>
                     <div><small>{text('currency')}</small><strong>{shift.currency}</strong></div>
@@ -227,7 +227,7 @@ export function ShiftsView({ user, data, lang, text, refresh, notify }: ViewProp
         {data.shifts.length === 0 ? <EmptyState title={text('noData')} /> : (
           <TableWrap>
             <thead><tr><th>{text('area')}</th><th>{text('status')}</th><th>{lang === 'ar' ? 'فتح بواسطة' : 'Opened by'}</th><th>{text('openedAt')}</th><th>{text('currency')}</th><th>{text('expectedCash')}</th><th>{text('actualCash')}</th><th>{lang === 'ar' ? 'فرق النقد' : 'Cash variance'}</th><th>{lang === 'ar' ? 'المتوقع InstaPay' : 'Expected InstaPay'}</th><th>{lang === 'ar' ? 'الفعلي InstaPay' : 'Actual InstaPay'}</th><th>{lang === 'ar' ? 'فرق InstaPay' : 'InstaPay variance'}</th><th>{lang === 'ar' ? 'إغلاق' : 'Closed'}</th></tr></thead>
-            <tbody>{data.shifts.map((s: any) => <tr key={s.id}><td>{text(s.area)}</td><td><Badge kind={s.status === 'open' ? 'success' : 'neutral'}>{text(s.status)}</Badge></td><td>{s.openedBy || '—'}</td><td>{formatDate(s.openedAt, lang)}</td><td>{s.currency}</td><td>{formatMoney(s.expectedMinor, s.currency, lang)}</td><td>{s.actualMinor == null ? '—' : formatMoney(s.actualMinor, s.currency, lang)}</td><td>{s.varianceMinor == null ? '—' : <Badge kind={s.varianceMinor === 0 ? 'success' : s.varianceMinor < 0 ? 'danger' : 'info'}>{formatMoney(s.varianceMinor, s.currency, lang)}</Badge>}</td><td>{formatMoney(s.expectedInstapayMinor || 0, s.currency, lang)}</td><td>{s.actualInstapayMinor == null ? '—' : formatMoney(s.actualInstapayMinor, s.currency, lang)}</td><td>{s.instapayVarianceMinor == null ? '—' : <Badge kind={s.instapayVarianceMinor === 0 ? 'success' : s.instapayVarianceMinor < 0 ? 'danger' : 'info'}>{formatMoney(s.instapayVarianceMinor, s.currency, lang)}</Badge>}</td><td>{formatDate(s.closedAt, lang)}</td></tr>)}</tbody>
+            <tbody>{data.shifts.map((s: any) => <tr key={s.id}><td>{text(s.area)}</td><td><Badge kind={s.status === 'open' ? 'success' : 'neutral'}>{text(s.status)}</Badge></td><td>{s.openedByUsername || s.openedByName || s.openedBy || '—'}</td><td>{formatDate(s.openedAt, lang)}</td><td>{s.currency}</td><td>{formatMoney(s.expectedMinor, s.currency, lang)}</td><td>{s.actualMinor == null ? '—' : formatMoney(s.actualMinor, s.currency, lang)}</td><td>{s.varianceMinor == null ? '—' : <Badge kind={s.varianceMinor === 0 ? 'success' : s.varianceMinor < 0 ? 'danger' : 'info'}>{formatMoney(s.varianceMinor, s.currency, lang)}</Badge>}</td><td>{formatMoney(s.expectedInstapayMinor || 0, s.currency, lang)}</td><td>{s.actualInstapayMinor == null ? '—' : formatMoney(s.actualInstapayMinor, s.currency, lang)}</td><td>{s.instapayVarianceMinor == null ? '—' : <Badge kind={s.instapayVarianceMinor === 0 ? 'success' : s.instapayVarianceMinor < 0 ? 'danger' : 'info'}>{formatMoney(s.instapayVarianceMinor, s.currency, lang)}</Badge>}</td><td>{formatDate(s.closedAt, lang)}</td></tr>)}</tbody>
           </TableWrap>
         )}
       </Card>
@@ -722,18 +722,16 @@ export function SettingsView({ user, data, lang, text, refresh, notify, theme, d
 
       <Card>
         <SectionTitle>{text('theme')}</SectionTitle>
-        <div className="theme-options">
-          <button className={`theme-option theme-option-clay ${theme === 'claymorphism' ? 'selected' : ''}`} onClick={() => setTheme('claymorphism')}>
-            <span className="theme-swatch clay-swatch" /><b>{text('themeClay')}</b><small>{lang === 'ar' ? 'السطوح الدافئة والعمق الملموس' : 'Warm surfaces, tactile depth'}</small>
-          </button>
-          <button className={`theme-option theme-option-glass ${theme === 'newtheme' ? 'selected' : ''}`} onClick={() => setTheme('newtheme')}>
-            <span className="theme-swatch glass-swatch" /><b>{text('themeGlass')}</b><small>{lang === 'ar' ? 'أسطح عصرية واضحة' : 'Clean modern layered surfaces'}</small>
-          </button>
-        </div>
-
         <div className="settings-row">
-          <div><b>{lang === 'ar' ? 'الوضع الداكن / النهاري' : 'Light / Dark appearance'}</b><small>{lang === 'ar' ? 'الوضع النهاري هو الافتراضي الواضح؛ يمكنك التبديل إلى الوضع الداكن في أي وقت.' : 'Light mode is default; switch to Dark mode anytime.'}</small></div>
-          <label className="toggle-control"><input type="checkbox" checked={dark} onChange={(e) => setDark(e.target.checked)} /><span>{dark ? (lang === 'ar' ? 'الوضع الداكن' : 'Dark') : (lang === 'ar' ? 'الوضع النهاري' : 'Light')}</span></label>
+          <div>
+            <b>{lang === 'ar' ? 'المظهر الموحد (البيج النهاري / الأسود الداكن)' : 'Appearance (Beige Light / Black Dark)'}</b>
+            <small>
+              {lang === 'ar'
+                ? 'خلفية بيج كاملة في الوضع النهاري (#F3EAD5) وخلفية سوداء كاملة في الوضع الداكن (#000000).'
+                : 'Complete warm beige canvas in Light mode (#F3EAD5) and pure black canvas in Dark mode (#000000).'}
+            </small>
+          </div>
+          <label className="toggle-control"><input type="checkbox" checked={dark} onChange={(e) => setDark(e.target.checked)} /><span>{dark ? (lang === 'ar' ? 'الوضع الأسود الداكن' : 'Black Dark') : (lang === 'ar' ? 'الوضع البيج النهاري' : 'Beige Light')}</span></label>
         </div>
 
         <div className="settings-row">

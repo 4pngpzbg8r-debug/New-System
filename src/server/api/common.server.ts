@@ -109,10 +109,37 @@ async function bootstrap(request: Request): Promise<Response> {
   const [pr] = await rows(
     'SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1',
   );
-  const shifts = await rows(
-    role === 'management' ? 'SELECT * FROM shifts ORDER BY opened_at DESC LIMIT 30' : 'SELECT * FROM shifts WHERE area = ? ORDER BY opened_at DESC LIMIT 20',
+  const shiftRows = await rows(
+    `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
+            uc.username AS closed_by_username, uc.display_name AS closed_by_name
+     FROM shifts s
+     LEFT JOIN app_users uo ON uo.id = s.opened_by
+     LEFT JOIN app_users uc ON uc.id = s.closed_by
+     ${role === 'management' ? '' : 'WHERE s.area = ?'}
+     ORDER BY s.opened_at DESC LIMIT ${role === 'management' ? 30 : 20}`,
     role === 'management' ? [] : [role === 'kids_cashier' ? 'kids' : 'cafe'],
   );
+  const shifts = (shiftRows as any[]).map((s) => ({
+    id: s.id,
+    area: s.area,
+    status: s.status,
+    currency: s.currency,
+    openedBy: s.opened_by,
+    openedByUsername: s.opened_by_username || s.opened_by_name || null,
+    openedByName: s.opened_by_name || null,
+    closedBy: s.closed_by,
+    closedByUsername: s.closed_by_username || s.closed_by_name || null,
+    closedByName: s.closed_by_name || null,
+    openingFloatMinor: Number(s.opening_float_minor),
+    expectedMinor: Number(s.expected_minor),
+    actualMinor: s.actual_minor === null ? null : Number(s.actual_minor),
+    varianceMinor: s.variance_minor === null ? null : Number(s.variance_minor),
+    expectedInstapayMinor: Number(s.expected_instapay_minor || 0),
+    actualInstapayMinor: s.actual_instapay_minor == null ? null : Number(s.actual_instapay_minor),
+    instapayVarianceMinor: s.instapay_variance_minor == null ? null : Number(s.instapay_variance_minor),
+    openedAt: s.opened_at,
+    closedAt: s.closed_at,
+  }));
 
   const cafeCharges = {
     serviceEnabled: Boolean(pr?.cafe_service_enabled ?? false),
@@ -289,6 +316,7 @@ async function bootstrap(request: Request): Promise<Response> {
       shiftId: x.shift_id,
       version: Number(x.version),
       invoiceNumber: x.invoice_number ?? null,
+      notes: x.notes ?? null,
       itemCount: Number(x.item_count),
       items: itemsByOrder.get(String(x.id)) || [],
       createdAt: x.created_at,

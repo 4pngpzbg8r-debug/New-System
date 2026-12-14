@@ -76,7 +76,7 @@ export function MembershipCardPreview({
   );
 }
 
-export function MembershipsView({ user, data, lang, text, refresh, notify }: ViewProps) {
+export function MembershipsView({ user, data, lang, text, refresh, notify, globalSearch = '' }: ViewProps) {
   const enabled = Boolean(data.memberships.enabled);
   const manager = user.role === 'management';
   const currency = data.bootstrap?.pricing?.currency || 'EGP';
@@ -119,9 +119,10 @@ export function MembershipsView({ user, data, lang, text, refresh, notify }: Vie
   const [confirmStatusId, setConfirmStatusId] = useState<{ id: string; next: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const effectiveFilter = (filter || globalSearch).trim().toLowerCase();
   const customers = useMemo(
-    () => data.customers.filter((x: any) => `${x.name} ${x.phone || ''} ${x.email || ''}`.toLowerCase().includes(filter.toLowerCase())),
-    [data.customers, filter],
+    () => data.customers.filter((x: any) => `${x.name} ${x.phone || ''} ${x.email || ''}`.toLowerCase().includes(effectiveFilter)),
+    [data.customers, effectiveFilter],
   );
   const plans = data.memberships.plans || [];
   const memberships = data.memberships.memberships || [];
@@ -131,9 +132,9 @@ export function MembershipsView({ user, data, lang, text, refresh, notify }: Vie
       memberships.filter((m: any) =>
         `${m.memberCode || ''} ${m.childName || ''} ${m.customerName || ''} ${m.parentPhone || ''} ${m.planName || ''} ${m.status || ''}`
           .toLowerCase()
-          .includes(filter.toLowerCase()),
+          .includes(effectiveFilter),
       ),
-    [memberships, filter],
+    [memberships, effectiveFilter],
   );
 
   const run = async (fn: () => Promise<any>, success: string) => {
@@ -358,10 +359,10 @@ export function MembershipsView({ user, data, lang, text, refresh, notify }: Vie
 
   const printCard = (member: any) => {
     const markup = `<style>
-      .pp-print-card{width:340px;min-height:200px;border-radius:18px;border:2px solid #df1111;padding:18px;background:linear-gradient(125deg,#df1111 0 32%,#f7941d 32% 45%,#fff 45% 100%);color:#0f172a;display:flex;flex-direction:column;justify-content:space-between;font-family:Inter,Arial,sans-serif;margin:12px auto}
-      .pp-print-card .brand{color:#fff;font-weight:900;font-size:22px;line-height:1}.pp-print-card .box{background:rgba(255,255,255,.92);padding:10px;border-radius:10px;margin-top:12px}
+      .pp-print-card{width:340px;min-height:200px;border-radius:18px;border:2px solid #1c3299;padding:18px;background:linear-gradient(125deg,#1c3299 0 34%,#f3ead5 34% 46%,#fff 46% 100%);color:#0d1b4c;display:flex;flex-direction:column;justify-content:space-between;font-family:Inter,Arial,sans-serif;margin:12px auto}
+      .pp-print-card .brand{color:#fff;font-weight:900;font-size:22px;line-height:1}.pp-print-card .box{background:rgba(255,255,255,.94);padding:10px;border-radius:10px;margin-top:12px}
       .pp-print-card .foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-weight:800;font-size:12px}
-      .pp-print-card .pill{background:#091e42;color:#fff;padding:5px 12px;border-radius:9px}
+      .pp-print-card .pill{background:#0d1b4c;color:#fff;padding:5px 12px;border-radius:9px}
     </style><div class="pp-print-card"><div class="brand">PLAY<br>PAUSE<br><small style="font-size:9px;letter-spacing:2px">MEMBERSHIP</small></div><div class="box"><strong>${member.childName || member.customerName}</strong><div style="font-size:12px;color:#334155">${member.parentName || member.customerName} ${member.parentPhone ? '· ' + member.parentPhone : ''}</div><div style="font-size:12px">${member.planName}</div></div><div class="foot"><span>${member.memberCode || ''}</span><span class="pill">${member.usageLimit ? `${member.usesCount}/${member.usageLimit}` : 'ACTIVE'}</span></div></div>`;
     const ok = openReceiptPrint(markup, `PLAYPAUSE Card · ${member.memberCode || ''}`);
     notify(ok ? (lang === 'ar' ? 'تم تجهيز الطباعة.' : 'Print ready.') : (lang === 'ar' ? 'تعذر فتح نافذة الطباعة.' : 'Could not open print dialog.'), ok ? 'info' : 'warning');

@@ -345,8 +345,8 @@ export function DashboardView({
                 })}
               </div>
               <div className="chart-legend">
-                <span><i className="legend-swatch" style={{ background: '#2463eb' }} />{text('kids')}</span>
-                <span><i className="legend-swatch" style={{ background: '#ff8a2e' }} />{text('cafe')}</span>
+                <span><i className="legend-swatch" style={{ background: '#145BFF' }} />{text('kids')}</span>
+                <span><i className="legend-swatch" style={{ background: '#FF8A32' }} />{text('cafe')}</span>
               </div>
             </>
           )}
@@ -373,7 +373,7 @@ export function DashboardView({
             </div>
             <div className="session-insight">
               <small>{lang === 'ar' ? 'قريبة من الانتهاء (<30 د)' : 'Ending Soon (<30m)'}</small>
-              <strong style={{ color: '#ff8a2e' }}>{kidsOverview.approachingCount}</strong>
+              <strong style={{ color: '#FF8A32' }}>{kidsOverview.approachingCount}</strong>
             </div>
             <div className="session-insight session-insight-overdue">
               <small>{lang === 'ar' ? 'تذاكر منتهية / متأخرة' : 'Expired / Overtime'}</small>
@@ -446,7 +446,7 @@ export function DashboardView({
                   <span className="shift-area-icon">{shift.area === 'kids' ? <Baby size={17} /> : <Coffee size={17} />}</span>
                   <span>
                     <b>{shift.area === 'kids' ? text('kids') : text('cafe')}</b>
-                    <small>{formatDate(shift.openedAt || shift.opened_at, lang)} · {shift.currency}</small>
+                    <small>{shift.openedByUsername || shift.openedByName ? `${shift.openedByUsername || shift.openedByName} · ` : ''}{formatDate(shift.openedAt || shift.opened_at, lang)} · {shift.currency}</small>
                   </span>
                   <strong>{formatMoney(Number(shift.expectedMinor ?? shift.expected_minor ?? 0), shift.currency, lang)}</strong>
                   <Badge kind="success">{text('open')}</Badge>

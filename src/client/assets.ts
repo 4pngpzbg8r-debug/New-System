@@ -25,7 +25,7 @@ import cheesecake from '../images/menu-cheesecake.webp?url';
 import popcorn from '../images/menu-popcorn.webp?url';
 import cottonCandy from '../images/menu-cotton-candy.webp?url';
 
-// Custom transparent 3D PLAYPAUSE shortcut and floating messenger icons.
+// Legacy asset URLs preserved only for export compatibility; active UI uses crisp Lucide icons & Liquid Glass surfaces.
 const iconPricing = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__1__1f82a625.png';
 const iconMenu = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__2__67726b7e.png';
 const iconTeam = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__3__4486302c.png';
@@ -69,7 +69,7 @@ export const shortcutAssets = {
   settings: { ar: iconSettings, en: iconSettings },
 };
 
-const menuPhotoAssets = {
+export const menuPhotoAssets = {
   espresso,
   hotDrinks,
   icedCoffee,
@@ -84,20 +84,42 @@ const menuPhotoAssets = {
   cottonCandy,
 };
 
-export function resolveMenuItemPhoto(item: { imageUrl?: string | null; name?: string; categoryName?: string; category?: string }): string | null {
+const PADDED_MENU_PATTERN = /menu-(?:espresso|hot-drinks|iced-coffee|frappe|milkshakes|mojito|icecream|waffle|pancakes|cheesecake|popcorn|cotton-candy)/i;
+
+export function isPaddedMenuPhoto(url: string | null | undefined): boolean {
+  return Boolean(url && PADDED_MENU_PATTERN.test(url));
+}
+
+export function resolveMenuItemPhoto(item: {
+  imageUrl?: string | null;
+  name?: string;
+  nameAr?: string | null;
+  categoryName?: string;
+  category?: string;
+}): string | null {
   if (item.imageUrl) return item.imageUrl;
-  const hay = `${item.name || ''} ${item.categoryName || item.category || ''}`.toLowerCase();
-  if (/cotton\s*candy|غزل/.test(hay)) return menuPhotoAssets.cottonCandy;
-  if (/popcorn|فشار/.test(hay)) return menuPhotoAssets.popcorn;
+  const hay = `${item.name || ''} ${item.nameAr || ''} ${item.categoryName || item.category || ''}`.toLowerCase();
+  if (/cotton\s*candy|candy|candies|marshmallow|غزل|حلوى\s*الاطفال/.test(hay)) return menuPhotoAssets.cottonCandy;
+  if (/popcorn|snack|savory|فشار|سناكس|مقرمشات/.test(hay)) return menuPhotoAssets.popcorn;
   if (/waffle|وافل/.test(hay)) return menuPhotoAssets.waffle;
-  if (/pancake|pan\s*cake|بان\s*كيك/.test(hay)) return menuPhotoAssets.pancakes;
-  if (/cheese\s*cake|cheesecake|sebastian|san\s*sebastian|تشيز|سان\s*سيب/.test(hay)) return menuPhotoAssets.cheesecake;
-  if (/ice\s*cream|gelato|scoop|أيس\s*كريم|ايس\s*كريم/.test(hay)) return menuPhotoAssets.icecream;
-  if (/mojito|soda|boba|smoothie|fresh\s*juice|soft\s*drink|موهيتو|عصير/.test(hay)) return menuPhotoAssets.mojito;
-  if (/milk\s*shake|milkshake|ميلك\s*شيك/.test(hay)) return menuPhotoAssets.milkshakes;
-  if (/frappe|frappuccino|فرابيه/.test(hay)) return menuPhotoAssets.frappe;
-  if (/iced|ice\s*coffee|cold\s*brew|spanish|matcha|ايس/.test(hay)) return menuPhotoAssets.icedCoffee;
-  if (/espresso|cappuccino|latte|macchiato|mocha|americano|flat\s*white|turkish|french|قهوة|اسبريسو|لاتيه|كابتشينو/.test(hay)) return menuPhotoAssets.espresso;
-  if (/tea|chocolate|cocoa|sahlab|hot|شاي|هوت|مشروب\s*ساخن/.test(hay)) return menuPhotoAssets.hotDrinks;
-  return brandAssets.menuCover;
+  if (/pancake|pan\s*cake|crepe|بان\s*كيك|بانكيك|كريب/.test(hay)) return menuPhotoAssets.pancakes;
+  if (/cheese\s*cake|cheesecake|sebastian|san\s*sebastian|cake|brownie|croissant|pastry|cookies|muffin|dessert|حلويات|تشيز|سان\s*سيب|كيك|براوني|كرواسون|باتيه|كوكيز/.test(hay)) return menuPhotoAssets.cheesecake;
+  if (/ice\s*cream|gelato|scoop|sundae|أيس\s*كريم|ايس\s*كريم|جيلاتو/.test(hay)) return menuPhotoAssets.icecream;
+  if (/frapp[eé]|frappuccino|blender|فرابيه|فرابتشينو/.test(hay)) return menuPhotoAssets.frappe;
+  if (/milk\s*shake|milkshake|shake|ميلك\s*شيك/.test(hay)) return menuPhotoAssets.milkshakes;
+  if (/mojito|sparkling|bubble|soda|boba|smoothie|fresh\s*juice|orange|mango|strawberry|lemon|guava|juice|soft\s*drink|water|cola|sprite|fanta|cold\s*drink|موهيتو|صودا|سموزي|عصير|مانجو|برتقال|فراولة|ليمون|جوافة|مشروب\s*بارد|مياه/.test(hay)) return menuPhotoAssets.mojito;
+  if (/iced|ice\s*coffee|cold\s*brew|iced\s*latte|iced\s*mocha|iced\s*matcha|spanish\s*latte|ايس|مثلج|باردة/.test(hay)) return menuPhotoAssets.icedCoffee;
+  if (/hot\s*drink|tea|chocolate|cocoa|sahlab|cider|herbal|mint\s*tea|hot\s*matcha|شاي|هوت|سحلب|مشروب\s*ساخن|ساخنة/.test(hay)) return menuPhotoAssets.hotDrinks;
+  if (/espresso|cappuccino|latte|cortado|macchiato|mocha|americano|flat\s*white|turkish|french|coffee|signature|matcha|قهوة|اسبريسو|إسبريسو|لاتيه|كابتشينو|موكا|ماتشا|تركي|فرنساوي/.test(hay)) return menuPhotoAssets.espresso;
+  return menuPhotoAssets.espresso;
+}
+
+export function resolveCategoryPhoto(category: { name?: string; nameAr?: string | null }, itemsInCategory: Array<{ imageUrl?: string | null; name?: string; nameAr?: string | null }> = []): string {
+  const customImage = itemsInCategory.find((x) => Boolean(x.imageUrl))?.imageUrl;
+  if (customImage) return customImage;
+  const label = `${category.name || ''} ${category.nameAr || ''}`.trim();
+  return resolveMenuItemPhoto({
+    name: label,
+    categoryName: label,
+  }) || menuPhotoAssets.espresso;
 }

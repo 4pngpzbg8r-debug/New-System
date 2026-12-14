@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { CheckCheck, Search, Send, Users, WifiOff, X } from 'lucide-react';
+import { CheckCheck, MessageSquare, Search, Send, Users, WifiOff, X } from 'lucide-react';
 import { api, idempotencyKey } from './api.js';
 import { brandAssets } from './assets.js';
 import { Badge, Button, EmptyState, Input, Textarea, formatDate } from './components.js';
@@ -161,7 +161,9 @@ export function MessengerWidget({ user, data, lang, text, refresh, notify, onlin
         <section className="messenger-panel-two" role="dialog" aria-label={text('messages')} aria-modal="false">
           <header className="messenger-two-header">
             <div className="inline-actions" style={{ gap: '10px' }}>
-              <img src={brandAssets.chatIcon} alt="" width={34} height={34} decoding="async" style={{ width: '34px', height: '34px', objectFit: 'contain' }} />
+              <span className="quick-shortcut-glass-frame" style={{ width: '36px', height: '36px', borderRadius: '11px' }}>
+                <MessageSquare size={18} />
+              </span>
               <div>
                 <strong style={{ display: 'block', fontSize: '.95rem' }}>{text('messages')}</strong>
                 <small style={{ color: 'var(--muted-2)', fontSize: '.72rem' }}>
@@ -295,13 +297,13 @@ export function MessengerWidget({ user, data, lang, text, refresh, notify, onlin
 
       <button
         type="button"
-        className={`floating-messenger-art-btn${unreadCount > 0 ? ' has-unread' : ''}${open ? ' is-open' : ''}`}
+        className={`floating-messenger-glass-btn floating-icon-only${unreadCount > 0 ? ' has-unread' : ''}${open ? ' is-open' : ''}`}
         onClick={() => setOpen((current) => !current)}
         aria-label={text('messages')}
         aria-expanded={open}
         title={text('messages')}
       >
-        <img src={brandAssets.chatIcon} alt={text('messages')} width={72} height={72} decoding="async" />
+        <img src={brandAssets.chatIcon} alt="" className="floating-btn-standalone-chat" />
         {unreadCount > 0 && <i className="messenger-unread">{Math.min(unreadCount, 99)}</i>}
       </button>
     </div>

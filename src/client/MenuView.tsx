@@ -2,17 +2,19 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CheckCheck, Download, FileUp, ImagePlus, Pencil, Plus, RotateCcw, Save, Search, Trash2, Upload, X } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
 import { getAccessToken } from './authBridge.js';
-import { resolveMenuItemPhoto } from './assets.js';
+import { isPaddedMenuPhoto, resolveMenuItemPhoto } from './assets.js';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, TableWrap, Textarea, formatDate } from './components.js';
+import { sortMenuCategories, sortMenuItems } from './posHelpers.js';
 import type { ViewProps } from './types.js';
 
 type RecipeDraftLine = { inventoryItemId: string; amount: string; unit: string; wastePercent: string };
 
-export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps) {
+export function MenuView({ user, data, lang, text, refresh, notify, globalSearch = '' }: ViewProps) {
   const manager = user.role === 'management';
   const currentCurrency = data.menu.items.find((x: any) => x.active)?.currency || data.bootstrap?.pricing?.currency || 'EGP';
   const items = data.menu.items || [];
   const categories = data.menu.categories || [];
+  const sortedCategories = useMemo(() => sortMenuCategories(categories), [categories]);
   const [categoryName, setCategoryName] = useState('');
   const [categoryNameAr, setCategoryNameAr] = useState('');
   const [newName, setNewName] = useState('');
@@ -73,10 +75,11 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
     }
   }, [editing?.id, manager]);
 
-  const visibleItems = useMemo(
-    () => items.filter((x: any) => `${x.name} ${x.nameAr || ''} ${x.category || ''}`.toLowerCase().includes(search.toLowerCase())),
-    [items, search],
-  );
+  const effectiveSearch = (search || globalSearch).trim().toLowerCase();
+  const visibleItems = useMemo(() => {
+    const filtered = items.filter((x: any) => `${x.name} ${x.nameAr || ''} ${x.category || ''}`.toLowerCase().includes(effectiveSearch));
+    return sortMenuItems(filtered, sortedCategories);
+  }, [items, effectiveSearch, sortedCategories]);
 
   const draftItems = useMemo(() => {
     const q = draftSearch.trim().toLowerCase();
@@ -524,7 +527,7 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
               <Field label={text('category')}>
                 <Select value={newCategory} onChange={(e) => setNewCategory(e.target.value)} required>
                   <option value="">{lang === 'ar' ? 'اختر فئة' : 'Choose category'}</option>
-                  {categories.filter((x: any) => x.active).map((x: any) => <option key={x.id} value={x.id}>{lang === 'ar' && x.nameAr ? x.nameAr : x.name}</option>)}
+                  {sortedCategories.filter((x: any) => x.active).map((x: any) => <option key={x.id} value={x.id}>{lang === 'ar' && x.nameAr ? x.nameAr : x.name}</option>)}
                 </Select>
               </Field>
               <Field label={text('itemName')}><Input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={191} required /></Field>
@@ -543,7 +546,7 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
               <Button type="submit" loading={busy}>{text('add')}</Button>
             </form>
             <div className="category-chips">
-              {categories.map((x: any) => <Badge key={x.id} kind={x.active ? 'neutral' : 'warning'}>{x.name}{x.nameAr ? ` · ${x.nameAr}` : ''}</Badge>)}
+              {sortedCategories.map((x: any) => <Badge key={x.id} kind={x.active ? 'neutral' : 'warning'}>{x.name}{x.nameAr ? ` · ${x.nameAr}` : ''}</Badge>)}
             </div>
           </Card>
         </div>
@@ -689,7 +692,7 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
           <form className="form-grid" onSubmit={saveMenuItem}>
             <Field label={text('category')}>
               <Select value={editing.categoryId} onChange={(e) => setEditing((x: any) => ({ ...x, categoryId: e.target.value }))} required>
-                {categories.filter((x: any) => x.active || x.id === editing.categoryId).map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                {sortedCategories.filter((x: any) => x.active || x.id === editing.categoryId).map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
               </Select>
             </Field>
             <Field label={text('itemName')}><Input value={editing.name} onChange={(e) => setEditing((x: any) => ({ ...x, name: e.target.value }))} maxLength={191} required /></Field>
@@ -700,7 +703,16 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
             <Field label={lang === 'ar' ? 'الأحجام والمتغيرات (JSON)' : 'Sizes and variants (JSON list)'}><Textarea value={editing.variantsText} onChange={(e) => setEditing((x: any) => ({ ...x, variantsText: e.target.value }))} rows={3} /></Field>
             <Field label={`${text('addons')} (JSON)`}><Textarea value={editing.addonsText} onChange={(e) => setEditing((x: any) => ({ ...x, addonsText: e.target.value }))} rows={3} /></Field>
             <Field label={lang === 'ar' ? 'صورة المنتج' : 'Product photo'}>
-              <img className="menu-list-image" src={resolveMenuItemPhoto({ name: editing.name, category: editing.category, imageUrl: editing.imageUrl }) || undefined} alt={editing.name} />
+              {(() => {
+                const editPhoto = resolveMenuItemPhoto({ name: editing.name, nameAr: editing.nameAr, categoryName: editing.category, imageUrl: editing.imageUrl });
+                return (
+                  <img
+                    className={`menu-list-image ${isPaddedMenuPhoto(editPhoto) ? 'pp-menu-crop-thumb' : ''}`}
+                    src={editPhoto || undefined}
+                    alt={editing.name}
+                  />
+                );
+              })()}
               <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setEditPhotoFile(e.target.files?.[0] || null)} />
               <Button type="button" kind="quiet" disabled={!editing.imageKey} onClick={() => { setEditing((x: any) => ({ ...x, imageKey: null })); setEditPhotoFile(null); }}>{lang === 'ar' ? 'إزالة الصورة' : 'Remove photo'}</Button>
             </Field>
@@ -797,12 +809,14 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
               </tr>
             </thead>
             <tbody>
-              {visibleItems.map((x: any) => (
+              {visibleItems.map((x: any) => {
+                const rowPhoto = resolveMenuItemPhoto({ name: x.name, nameAr: x.nameAr, categoryName: x.category, imageUrl: x.imageUrl });
+                return (
                 <tr key={x.id}>
                   <td>{x.category}</td>
                   <td>{x.name}</td>
                   <td>{x.nameAr || '—'}</td>
-                  <td><img className="menu-list-image" src={resolveMenuItemPhoto({ name: x.name, category: x.category, imageUrl: x.imageUrl }) || undefined} alt={x.name} loading="lazy" /></td>
+                  <td><img className={`menu-list-image ${isPaddedMenuPhoto(rowPhoto) ? 'pp-menu-crop-thumb' : ''}`} src={rowPhoto || undefined} alt={x.name} loading="lazy" /></td>
                   <td>{formatMoney(x.priceMinor, x.currency, lang)}</td>
                   <td><Badge kind={x.active ? 'success' : 'neutral'}>{x.active ? text('active') : text('inactive')}</Badge></td>
                   {manager && (
@@ -814,7 +828,8 @@ export function MenuView({ user, data, lang, text, refresh, notify }: ViewProps)
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </TableWrap>
         )}
