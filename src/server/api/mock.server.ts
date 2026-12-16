@@ -1051,14 +1051,18 @@ export async function handleMockApiRequest(
   }
 
   // Kids tickets & pricing
-  if (method === "GET" && path === "/api/kids/tickets/preview") {
+  if ((method === "GET" || method === "POST") && path === "/api/kids/tickets/preview") {
     const actor = requireActor(request, store, ["management", "kids_cashier"]);
     if (actor instanceof Response) return actor;
-    const duration = Number(search.get("durationMinutes") || 60);
-    const siblings = Number(search.get("siblings") || 0);
-    const companions = Number(search.get("companions") || 1);
-    const membershipId = search.get("membershipId");
-    return json(computeTicketQuote(store, duration, siblings, companions, membershipId));
+    const body = method === "POST" ? await readJson(request) : {};
+    const duration = Number(body.durationMinutes ?? search.get("durationMinutes") ?? 60);
+    const siblings = Number(body.siblings ?? search.get("siblings") ?? 0);
+    const companions = Number(
+      body.companionCount ?? body.supervisors ?? search.get("companions") ?? 1,
+    );
+    const membershipId = body.membershipId ?? search.get("membershipId") ?? null;
+    const quote = computeTicketQuote(store, duration, siblings, companions, membershipId);
+    return json({ quote, ...quote });
   }
 
   if (method === "GET" && path === "/api/kids/tickets") {
@@ -2210,6 +2214,94 @@ export async function handleMockApiRequest(
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     return json({ movements: store.inventoryMovements });
+  }
+  if (method === "GET" && path === "/api/inventory/waste-report") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const byItem = new Map<
+      string,
+      {
+        itemId: string;
+        name: string;
+        unit: string;
+        wasteQty: number;
+        wasteCount: number;
+        costMinor: number | null;
+        costCurrency: string;
+        lastWasteAt: string | null;
+      }
+    >();
+    for (const mv of store.inventoryMovements) {
+      if (mv.type !== "waste" && mv.type !== "damage") continue;
+      const item = store.inventory.find((x) => x.id === mv.itemId);
+      const qty = Math.abs(Number(mv.delta || 0));
+      const existing = byItem.get(mv.itemId) || {
+        itemId: mv.itemId,
+        name: item?.name || mv.itemName || "Item",
+        unit: item?.unit || mv.unit || "unit",
+        wasteQty: 0,
+        wasteCount: 0,
+        costMinor: item?.costMinor ?? null,
+        costCurrency: item?.costCurrency || "EGP",
+        lastWasteAt: mv.createdAt || null,
+      };
+      existing.wasteQty = Number((existing.wasteQty + qty).toFixed(3));
+      existing.wasteCount += 1;
+      if (mv.createdAt && (!existing.lastWasteAt || mv.createdAt > existing.lastWasteAt)) {
+        existing.lastWasteAt = mv.createdAt;
+      }
+      byItem.set(mv.itemId, existing);
+    }
+    const topWasted = [...byItem.values()]
+      .sort((a, b) => b.wasteQty - a.wasteQty)
+      .map((row) => ({
+        itemId: row.itemId,
+        name: row.name,
+        unit: row.unit,
+        wasteQty: row.wasteQty.toFixed(3),
+        wasteCount: row.wasteCount,
+        estimatedCostMinor: row.costMinor == null ? null : Math.round(row.wasteQty * row.costMinor),
+        costCurrency: row.costCurrency,
+        lastWasteAt: row.lastWasteAt,
+      }));
+    return json({ topWasted, variances: [], spikes: [] });
+  }
+  if (method === "GET" && path === "/api/inventory/export.csv") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const header = "name,sku,category,quantity,unit,reorder_level,cost_minor,currency\n";
+    const rows = store.inventory
+      .map((item) =>
+        [
+          item.name,
+          item.sku || "",
+          item.category || "",
+          item.quantity,
+          item.unit,
+          item.reorderLevel || "",
+          item.costMinor ?? "",
+          item.costCurrency || "EGP",
+        ]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(","),
+      )
+      .join("\n");
+    return new Response(header + rows, {
+      status: 200,
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": 'attachment; filename="playpause-inventory.csv"',
+      },
+    });
+  }
+  params = matchPath("/api/inventory/:id/acknowledge-alert", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const item = store.inventory.find((x) => x.id === params!.id);
+    if (!item) return err(404, "not_found", "Inventory item not found.");
+    item.alertUnacknowledged = false;
+    return json({ item });
   }
 
   // Team & Messages

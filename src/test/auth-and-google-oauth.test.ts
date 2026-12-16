@@ -137,4 +137,40 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     );
     expect(badOriginRes.status).toBe(403);
   });
+
+  it("serves waste-report and POST kids ticket preview in standalone mode for continuous sync", async () => {
+    const token = signStandaloneToken("owner-waelyoussef", 1);
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const wasteRes = await handleMockApiRequest(
+      "GET",
+      "/api/inventory/waste-report",
+      new Request("http://localhost:3000/api/inventory/waste-report?days=7", {
+        method: "GET",
+        headers: authHeaders,
+      }),
+    );
+    expect(wasteRes.status).toBe(200);
+    const wasteData = await wasteRes.json();
+    expect(Array.isArray(wasteData.topWasted)).toBe(true);
+    expect(Array.isArray(wasteData.variances)).toBe(true);
+    expect(Array.isArray(wasteData.spikes)).toBe(true);
+
+    const previewRes = await handleMockApiRequest(
+      "POST",
+      "/api/kids/tickets/preview",
+      new Request("http://localhost:3000/api/kids/tickets/preview", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ durationMinutes: 60, childCount: 2 }),
+      }),
+    );
+    expect(previewRes.status).toBe(200);
+    const previewData = await previewRes.json();
+    expect(previewData.quote).toBeTruthy();
+    expect(previewData.quote.totalMinor).toBeGreaterThan(0);
+  });
 });

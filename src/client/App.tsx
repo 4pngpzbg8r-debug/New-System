@@ -224,6 +224,8 @@ export function App() {
   const [localPassword, setLocalPassword] = useState("");
   const [lang, setLang] = useState<Language>("ar");
   const theme = "claymorphism" as const;
+  // Login page defaults to Dark theme; intro animation & workspace system default to Light theme.
+  const [loginDark, setLoginDark] = useState(true);
   const [dark, setDark] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const [page, setPage] = useState<Page>("dashboard");
@@ -248,29 +250,39 @@ export function App() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [liveDateTime, setLiveDateTime] = useState<{ date: string; time: string } | null>(null);
   const [splashPhase, setSplashPhase] = useState<"show" | "out" | "gone">("show");
+  const splashTimersRef = useRef<number[]>([]);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const channelRef = useRef<any>(null);
   const presenceRef = useRef<any>(null);
+  const realtimeConnectedRef = useRef(false);
   const reloadTimer = useRef<number | null>(null);
   const reconnectTimer = useRef<number | null>(null);
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
 
-  // Play enhanced startup splash once on every genuine app open/reload; never blocks auth/API
-  useEffect(() => {
+  const playIntroSplash = useCallback(() => {
+    for (const timer of splashTimersRef.current) window.clearTimeout(timer);
+    splashTimersRef.current = [];
     const prefersReduced =
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const holdMs = prefersReduced ? 160 : 1420;
-    const fadeMs = prefersReduced ? 160 : 480;
+    const holdMs = prefersReduced ? 160 : 1320;
+    const fadeMs = prefersReduced ? 160 : 460;
+    setSplashPhase("show");
     const outTimer = window.setTimeout(() => setSplashPhase("out"), holdMs);
     const goneTimer = window.setTimeout(() => setSplashPhase("gone"), holdMs + fadeMs);
-    return () => {
-      window.clearTimeout(outTimer);
-      window.clearTimeout(goneTimer);
-    };
+    splashTimersRef.current = [outTimer, goneTimer];
   }, []);
+
+  // Play enhanced startup splash once on genuine app open/reload; never blocks auth/API
+  useEffect(() => {
+    playIntroSplash();
+    return () => {
+      for (const timer of splashTimersRef.current) window.clearTimeout(timer);
+      splashTimersRef.current = [];
+    };
+  }, [playIntroSplash]);
 
   // Hydration-safe date/time display updated every 15s on client mount
   useEffect(() => {
@@ -426,20 +438,26 @@ export function App() {
       else if (key === "messages") next.messages = value.messages || [];
     });
     setData((previous) => ({ ...previous, ...next }));
-    if (failed.length)
-      setNetwork(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-    else setNetwork("online");
-    if (results.some((x) => x.status === "fulfilled")) setLastSynced(Date.now());
+    const bootstrapSucceeded = !failed.includes("bootstrap");
+    const anySucceeded = results.some((x) => x.status === "fulfilled");
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setNetwork("offline");
+    } else if (bootstrapSucceeded && anySucceeded) {
+      setNetwork("online");
+    } else {
+      setNetwork("error");
+    }
+    if (anySucceeded) setLastSynced(Date.now());
     return { complete: failed.length === 0, failed };
   }, [me]);
 
   // Hydrate browser-only preferences after mount so initial client render matches SSR HTML
   useEffect(() => {
     const storedLang = safeStored("PLAYPAUSE_LANGUAGE") || safeStored("pp_lang_v2");
-    const storedDark = safeStored("PLAYPAUSE_DARK");
-    const storedPpTheme = safeStored("pp_theme");
     if (storedLang === "en") setLang("en");
-    if (storedDark === "true" || (storedDark === null && storedPpTheme === "dark")) setDark(true);
+    // Workspace defaults to Light unless user explicitly toggled it inside the app.
+    const storedWorkspaceTheme = safeStored("PLAYPAUSE_WORKSPACE_THEME");
+    if (storedWorkspaceTheme === "dark") setDark(true);
     try {
       if (window.sessionStorage.getItem("PLAYPAUSE_LOCKED") === "1") setLocked(true);
     } catch {
@@ -448,6 +466,18 @@ export function App() {
     if (typeof navigator !== "undefined" && !navigator.onLine) setNetwork("offline");
     registerPlayPauseServiceWorker();
     setPrefsReady(true);
+  }, []);
+
+  const toggleWorkspaceDark = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setDark((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      try {
+        localStorage.setItem("PLAYPAUSE_WORKSPACE_THEME", resolved ? "dark" : "light");
+      } catch {
+        /* storage may be unavailable */
+      }
+      return resolved;
+    });
   }, []);
 
   useEffect(() => {
@@ -460,22 +490,22 @@ export function App() {
   }, [launcherOpen]);
 
   // Document language / RTL / unified theme / light-dark sync
+  // Keep <html> light during intro splash & unauthenticated login (LoginView manages its own auth-dark/auth-light).
   useEffect(() => {
     if (!prefsReady) return;
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     document.documentElement.dataset.theme = "claymorphism";
-    document.documentElement.classList.toggle("dark", dark);
+    const applyDarkToDocument = auth === "ready" ? dark : false;
+    document.documentElement.classList.toggle("dark", applyDarkToDocument);
     try {
       localStorage.setItem("PLAYPAUSE_LANGUAGE", lang);
       localStorage.setItem("pp_lang_v2", lang);
       localStorage.setItem("PLAYPAUSE_THEME", "claymorphism");
-      localStorage.setItem("PLAYPAUSE_DARK", String(dark));
-      localStorage.setItem("pp_theme", dark ? "dark" : "light");
     } catch {
       /* storage may be unavailable */
     }
-  }, [prefsReady, lang, dark]);
+  }, [prefsReady, lang, dark, auth]);
 
   useEffect(() => {
     void loadIdentity();
@@ -625,10 +655,32 @@ export function App() {
           await teardownChannels();
           if (disposed) return;
           if (isStandaloneSession()) {
+            realtimeConnectedRef.current = false;
+            setOnlineStaff([
+              {
+                userId: currentMe.id,
+                name: currentMe.name,
+                role: currentMe.role,
+                username: currentMe.username || null,
+                page: latestRef.current.page,
+                onlineAt: new Date().toISOString(),
+              },
+            ]);
             setNetwork(
               typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online",
             );
             return;
+          }
+
+          // Ensure Realtime WebSocket uses the latest authenticated JWT before subscribing.
+          try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const jwt = sessionData?.session?.access_token;
+            if (jwt && typeof (supabase as any).realtime?.setAuth === "function") {
+              await (supabase as any).realtime.setAuth(jwt);
+            }
+          } catch {
+            /* proceed with existing realtime auth state */
           }
 
           const seq = ++channelSeqRef.current;
@@ -735,6 +787,7 @@ export function App() {
               if (disposed || channelRef.current !== dbChannel) return;
               if (status === "SUBSCRIBED") {
                 attempt = 0;
+                realtimeConnectedRef.current = true;
                 setNetwork(
                   typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online",
                 );
@@ -743,12 +796,16 @@ export function App() {
                 status === "TIMED_OUT" ||
                 status === "CLOSED"
               ) {
-                setNetwork(
-                  typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error",
-                );
+                realtimeConnectedRef.current = false;
+                if (typeof navigator !== "undefined" && !navigator.onLine) {
+                  setNetwork("offline");
+                } else {
+                  // Fall back smoothly to continuous HTTP sync rather than showing a false server error.
+                  void latestRef.current.refresh();
+                }
                 if (reconnectTimer.current === null && !disposed) {
-                  const delay = Math.min(30_000, 1500 * Math.pow(2, attempt));
-                  attempt = Math.min(attempt + 1, 5);
+                  const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+                  attempt = Math.min(attempt + 1, 4);
                   reconnectTimer.current = window.setTimeout(() => {
                     reconnectTimer.current = null;
                     scheduleConnect();
@@ -803,15 +860,53 @@ export function App() {
           }
         })
         .catch(() => {
-          if (!disposed)
-            setNetwork(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
+          realtimeConnectedRef.current = false;
+          if (!disposed) {
+            if (typeof navigator !== "undefined" && !navigator.onLine) setNetwork("offline");
+            else void latestRef.current.refresh();
+          }
         });
     }
 
     scheduleConnect();
 
+    const handleVisibilityOrFocus = () => {
+      if (disposed || document.hidden) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void latestRef.current.refresh();
+      if (
+        !isStandaloneSession() &&
+        !realtimeConnectedRef.current &&
+        reconnectTimer.current === null
+      ) {
+        scheduleConnect();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
+    // Continuous visibility-aware server sync (10s in standalone/WS-fallback mode, 45s heartbeat when WS is live)
+    let tickCount = 0;
+    const syncHeartbeat = window.setInterval(() => {
+      if (disposed || document.hidden) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setNetwork("offline");
+        return;
+      }
+      tickCount += 1;
+      const shouldSync = !realtimeConnectedRef.current || tickCount % 4 === 0;
+      if (shouldSync) {
+        void latestRef.current.refresh();
+      }
+    }, 10_000);
+
     return () => {
       disposed = true;
+      realtimeConnectedRef.current = false;
+      window.clearInterval(syncHeartbeat);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
       if (reloadTimer.current !== null) {
         window.clearTimeout(reloadTimer.current);
         reloadTimer.current = null;
@@ -878,6 +973,7 @@ export function App() {
     try {
       await signInWithUsername(loginEmail.trim().toLowerCase(), localPassword);
       setLocalPassword("");
+      playIntroSplash();
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
       await loadIdentity();
     } catch (error: any) {
@@ -900,6 +996,7 @@ export function App() {
         });
         if (result.error) throw result.error;
         if (result.redirected) return;
+        playIntroSplash();
         notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
         await loadIdentity();
         return;
@@ -994,6 +1091,7 @@ export function App() {
           );
         });
 
+        playIntroSplash();
         notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
         await loadIdentity();
         return;
@@ -1043,6 +1141,7 @@ export function App() {
       });
       if (result.error) throw result.error;
       if (result.redirected) return;
+      playIntroSplash();
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
       await loadIdentity();
     } catch (error: unknown) {
@@ -1058,6 +1157,7 @@ export function App() {
     try {
       await setupOwnerAccount(loginEmail.trim().toLowerCase(), ownerName.trim(), localPassword);
       setLocalPassword("");
+      playIntroSplash();
       notify(lang === "ar" ? "تم إنشاء الحساب." : "Account created.", "success");
       await loadIdentity();
     } catch (error: any) {
@@ -1311,8 +1411,8 @@ export function App() {
         {splashOverlay}
         <LoginView
           auth={auth === "ready" ? "signedout" : auth}
-          dark={dark}
-          setDark={setDark}
+          dark={loginDark}
+          setDark={setLoginDark}
           lang={lang}
           text={text}
           busy={busy}
@@ -1488,7 +1588,7 @@ export function App() {
           theme={theme}
           dark={dark}
           setTheme={() => {}}
-          setDark={setDark}
+          setDark={toggleWorkspaceDark}
           setLang={setLang}
         />
       );
@@ -1685,7 +1785,7 @@ export function App() {
                   aria-checked={dark}
                   aria-label={dark ? text("lightMode") : text("darkMode")}
                   title={dark ? text("lightMode") : text("darkMode")}
-                  onClick={() => setDark((x) => !x)}
+                  onClick={() => toggleWorkspaceDark((x) => !x)}
                 >
                   <span className="pp-theme-switch-track">
                     <span className="pp-theme-switch-sun" aria-hidden="true">
