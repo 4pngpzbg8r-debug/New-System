@@ -25,13 +25,18 @@ import cheesecake from '../images/menu-cheesecake.webp?url';
 import popcorn from '../images/menu-popcorn.webp?url';
 import cottonCandy from '../images/menu-cotton-candy.webp?url';
 
-// Legacy asset URLs preserved only for export compatibility; active UI uses crisp Lucide icons & Liquid Glass surfaces.
+// Custom transparent-background artwork assets isolated from the approved PLAYPAUSE visual references.
+const navKidsArtwork = '/assets/nav-kids-transparent.png';
+const navMenuArtwork = '/assets/nav-menu-transparent.png';
+const navDashboardArtwork = '/assets/nav-dashboard-transparent.png';
+const navAuditArtwork = '/assets/nav-audit-transparent.png';
+
+export const cafeFloorPlanImage = '/assets/aistudio/IMG_9924_8fdaa007.jpeg';
+
 const iconPricing = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__1__1f82a625.png';
-const iconMenu = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__2__67726b7e.png';
 const iconTeam = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__3__4486302c.png';
 const iconChat = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__4__3e44e84b.png';
 const iconReports = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__5__ea5a186f.png';
-const iconKids = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__6__cb057203.png';
 const iconCafe = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__7__28672ced.png';
 const iconShifts = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__8__e3a01dfd.png';
 const iconInventory = '/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__9__20e6fe91.png';
@@ -54,16 +59,16 @@ export const brandAssets = {
 };
 
 export const shortcutAssets = {
-  dashboard: { ar: dashboardAr, en: dashboardEn },
-  kids: { ar: iconKids, en: iconKids },
+  dashboard: { ar: navDashboardArtwork, en: navDashboardArtwork },
+  kids: { ar: navKidsArtwork, en: navKidsArtwork },
   cafe: { ar: iconCafe, en: iconCafe },
-  menu: { ar: iconMenu, en: iconMenu },
+  menu: { ar: navMenuArtwork, en: navMenuArtwork },
   pricing: { ar: iconPricing, en: iconPricing },
   memberships: { ar: iconMemberships, en: iconMemberships },
   shifts: { ar: iconShifts, en: iconShifts },
   inventory: { ar: iconInventory, en: iconInventory },
   reports: { ar: iconReports, en: iconReports },
-  audit: { ar: iconReports, en: iconReports },
+  audit: { ar: navAuditArtwork, en: navAuditArtwork },
   team: { ar: iconTeam, en: iconTeam },
   messages: { ar: iconChat, en: iconChat },
   settings: { ar: iconSettings, en: iconSettings },
@@ -114,7 +119,8 @@ export function resolveMenuItemPhoto(item: {
   return menuPhotoAssets.espresso;
 }
 
-export function resolveCategoryPhoto(category: { name?: string; nameAr?: string | null }, itemsInCategory: Array<{ imageUrl?: string | null; name?: string; nameAr?: string | null }> = []): string {
+export function resolveCategoryPhoto(category: { name?: string; nameAr?: string | null; imageUrl?: string | null }, itemsInCategory: Array<{ imageUrl?: string | null; name?: string; nameAr?: string | null }> = []): string {
+  if (category.imageUrl) return category.imageUrl;
   const customImage = itemsInCategory.find((x) => Boolean(x.imageUrl))?.imageUrl;
   if (customImage) return customImage;
   const label = `${category.name || ''} ${category.nameAr || ''}`.trim();

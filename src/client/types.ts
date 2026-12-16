@@ -1,4 +1,5 @@
 import type { Language } from './i18n.js';
+import type { CustomPermissionsMap, PermissionKey } from '../shared/permissions.js';
 
 export type Role = 'management' | 'kids_cashier' | 'cafe_cashier';
 export type NetworkState = 'connecting' | 'online' | 'offline' | 'error';
@@ -11,6 +12,8 @@ export interface User {
   name: string;
   role: Role;
   isOwner?: boolean;
+  permissions?: PermissionKey[];
+  customPermissions?: CustomPermissionsMap | null;
   hasLocalPassword?: boolean;
   authMethod?: 'local' | 'manus';
   createdAt?: string;

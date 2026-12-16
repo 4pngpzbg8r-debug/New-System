@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { fromJson, withTransaction } from '@/server/db.server';
 import { validatePricingConfig, type PricingConfig } from '@/server/domain/pricing.server';
-import { HttpError, findIdempotent, lockAppState, requiredIdempotencyKey, requireUser, saveIdempotent, writeAudit, writeEvent } from '@/server/http.server';
+import { HttpError, findIdempotent, lockAppState, requiredIdempotencyKey, requirePermission, saveIdempotent, writeAudit, writeEvent } from '@/server/http.server';
 import type { ApiRoute } from './router.server';
 
 const weekday = z.number().int().min(0).max(6);
@@ -29,7 +29,7 @@ export const routes: ApiRoute[] = [
     method: 'PUT',
     pattern: '/api/kids/pricing',
     handler: async ({ request }) => {
-      const actor = await requireUser(request, ['management']);
+      const actor = await requirePermission(request, ['manage_prices', 'manage_offers']);
       const body = await request.json().catch(() => null) as unknown;
       const parsed = configBody.safeParse(body);
       if (!parsed.success) throw new HttpError(400, 'invalid_pricing_config', 'Invalid pricing configuration.', parsed.error.issues.map((x) => x.message));

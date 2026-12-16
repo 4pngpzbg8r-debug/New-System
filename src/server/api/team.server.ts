@@ -1,7 +1,14 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { rows as dbRows, withTransaction, fromJson } from '../db.server';
-import { requireUser, requiredIdempotencyKey, lockAppState, findIdempotent, saveIdempotent, writeAudit, writeEvent, readJson, type Role, type AppUser } from '../http.server';
+import { requirePermission, requireUser, requiredIdempotencyKey, lockAppState, findIdempotent, saveIdempotent, writeAudit, writeEvent, readJson, type Role, type AppUser } from '../http.server';
+import {
+  OWNER_ONLY_PERMISSIONS,
+  parseCustomPermissions,
+  resolveUserPermissions,
+  sanitizeCustomPermissions,
+  type CustomPermissionsMap,
+} from '@/shared/permissions';
 import type { ApiRoute } from './router.server';
 
 export const routes: ApiRoute[] = [];
@@ -9,7 +16,9 @@ export const routes: ApiRoute[] = [];
 type LegacyHandler = (req: any, res: any, next: (error: unknown) => never) => unknown;
 function register(method: string, pattern: string, management: boolean, handler: LegacyHandler) {
   routes.push({ method, pattern, handler: async ({ request, params }) => {
-    const actor = await requireUser(request, management ? ['management'] : undefined);
+    const actor = management
+      ? await requirePermission(request, method === 'GET' ? ['view_employees', 'manage_employees'] : ['manage_employees'])
+      : await requireUser(request);
     let response: Response | undefined; let status = 200;
     const res = { status(code: number) { status = code; return res; }, json(body: unknown) { response = Response.json(body, { status }); return response; }, end() { response = new Response(null, { status }); return response; } };
     const req = { actor, request, params, query: Object.fromEntries(new URL(request.url).searchParams), body: ['POST','PATCH'].includes(method) ? await readJson(request) : undefined };
@@ -145,14 +154,32 @@ const revokeUserRealtime = (_id: string) => {};
 const managementRouter = { get: (p: string, _: unknown, h: LegacyHandler) => register('GET', p, true, h), post: (p: string, _: unknown, h: LegacyHandler) => register('POST', p, true, h), patch: (p: string, _: unknown, h: LegacyHandler) => register('PATCH', p, true, h), delete: (p: string, _: unknown, h: LegacyHandler) => register('DELETE', p, true, h) };
 const roleSchema = z.enum(['management', 'kids_cashier', 'cafe_cashier']);
 const inviteSchema = z.object({ email: z.string().trim().email().max(254), role: roleSchema }).strict();
-const localUserSchema = z.object({ username: z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/), email: z.string().trim().email().max(254).optional(), password: z.string().min(12).max(128).optional(), displayName: z.string().trim().min(1).max(191), role: roleSchema }).strict();
+const localUserSchema = z.object({
+  username: z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/),
+  email: z.string().trim().email().max(254).optional(),
+  password: z.string().min(12).max(128).optional(),
+  displayName: z.string().trim().min(1).max(191),
+  role: roleSchema,
+  permissions: z.record(z.string(), z.boolean()).nullable().optional(),
+}).strict();
 const localPasswordSchema = z.object({ password: z.string().min(12).max(128).optional(), newPassword: z.string().min(12).max(128).optional() }).strict().refine(x => Boolean(x.password || x.newPassword));
 const uuidSchema = z.string().uuid();
 
 managementRouter.get('/api/team/users', manager, async (_req, res, next) => {
   try {
     const users = await dbRows('SELECT id,email,username,display_name,role,active,is_owner,permissions_json,(floor(extract(epoch from updated_at)*1000)::bigint) AS "sessionVersion",TRUE AS "hasLocalPassword",created_at,updated_at FROM app_users ORDER BY active DESC,role,display_name');
-    return res.json({ users: users.map(user => ({ ...user, sessionVersion: Number(user.sessionVersion) })) });
+    return res.json({
+      users: users.map((user: any) => {
+        const customPermissions = parseCustomPermissions(user.permissions_json);
+        const permissions = resolveUserPermissions(user.role as Role, Boolean(user.is_owner), user.permissions_json);
+        return {
+          ...user,
+          sessionVersion: Number(user.sessionVersion),
+          customPermissions,
+          permissions,
+        };
+      }),
+    });
   } catch (error) { next(error); }
 });
 
@@ -161,6 +188,20 @@ managementRouter.post('/api/team/local-users', manager, async (req, res, next) =
   if (!parsed.success) return res.status(400).json({ error: 'invalid_local_user', details: parsed.error.issues.map((issue) => issue.message) });
   const actor = userOf(req);
   if (parsed.data.role === 'management' && !actor.is_owner) return res.status(403).json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can create another management account.' });
+  let customPermissions: CustomPermissionsMap | null = null;
+  if (parsed.data.permissions !== undefined) {
+    try {
+      customPermissions = sanitizeCustomPermissions(parsed.data.permissions);
+    } catch (err: any) {
+      return res.status(400).json({ error: 'invalid_permissions', message: err.message });
+    }
+    if (customPermissions && !actor.is_owner) {
+      const touchesOwnerPerm = Object.entries(customPermissions).some(([k, v]) => v === true && OWNER_ONLY_PERMISSIONS.has(k as any));
+      if (touchesOwnerPerm) {
+        return res.status(403).json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can grant administrative employee or system-settings permissions.' });
+      }
+    }
+  }
   let key: string;
   try { key = legacyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
   
@@ -182,12 +223,16 @@ managementRouter.post('/api/team/local-users', manager, async (req, res, next) =
       if (created.error || !created.data.user) throw Object.assign(new Error(created.error?.message || 'Account creation failed.'), { status: 400, code: 'local_user_create_failed' });
       const id = created.data.user.id;
       // Auth's insert trigger creates the application row outside this transaction.
-      await connection.execute('UPDATE app_users SET role=?,active=TRUE,display_name=?,username=?,updated_at=clock_timestamp() WHERE id=?', [parsed.data.role, parsed.data.displayName, username, id]);
+      await connection.execute(
+        'UPDATE app_users SET role=?,active=TRUE,display_name=?,username=?,permissions_json=?,updated_at=clock_timestamp() WHERE id=?',
+        [parsed.data.role, parsed.data.displayName, username, customPermissions ? JSON.stringify(customPermissions) : null, id],
+      );
       await connection.execute('INSERT INTO user_roles (user_id, role) VALUES (?, ?::pp_role) ON CONFLICT (user_id, role) DO NOTHING', [id, parsed.data.role]);
       await connection.execute('DELETE FROM user_roles WHERE user_id=? AND role::text <> ?', [id, parsed.data.role]);
-      const user = { id, email, username, name: parsed.data.displayName, role: parsed.data.role, active: true, isOwner: false, hasLocalPassword: true };
+      const permissions = resolveUserPermissions(parsed.data.role, false, customPermissions);
+      const user = { id, email, username, name: parsed.data.displayName, role: parsed.data.role, active: true, isOwner: false, hasLocalPassword: true, permissions, customPermissions };
       const event = (await writeEvent(connection, actor.id, 'user', id, 'local_account_created', user, ['management']), true);
-      await writeAudit(connection, actor.id, 'user.local_account_created', 'user', id, null, { username, role: parsed.data.role, displayName: parsed.data.displayName });
+      await writeAudit(connection, actor.id, 'user.local_account_created', 'user', id, null, { username, role: parsed.data.role, displayName: parsed.data.displayName, customPermissions });
       const response = { user, ...(!parsed.data.password ? { initialPassword } : {}) };
       await saveIdempotent(connection, key, actor.id, 'team_local_user.create', response);
       return { response, event: true, created: true };
@@ -251,32 +296,73 @@ managementRouter.patch('/api/team/users/:id', manager, async (req, res, next) =>
   const role = roleSchema.safeParse(req.body?.role); const active = z.boolean().safeParse(req.body?.active);
   const expectedSessionVersion = z.number().int().min(1).safeParse(req.body?.expectedSessionVersion);
   if (!uuidSchema.safeParse(id).success || !role.success || !active.success || !expectedSessionVersion.success) return res.status(400).json({ error: 'invalid_user_update' });
+  const hasPermissionsField = Object.prototype.hasOwnProperty.call(req.body || {}, 'permissions');
+  let nextCustomPermissions: CustomPermissionsMap | null | undefined = undefined;
+  if (hasPermissionsField) {
+    try {
+      nextCustomPermissions = sanitizeCustomPermissions(req.body.permissions);
+    } catch (err: any) {
+      return res.status(400).json({ error: 'invalid_permissions', message: err.message });
+    }
+  }
   let key: string;
   try { key = legacyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
   const actor = userOf(req);
+  if (id === actor.id && hasPermissionsField) {
+    return res.status(403).json({ error: 'self_permission_edit_forbidden', message: 'You cannot modify your own permissions.' });
+  }
   try {
     const result = await withTransaction(async (connection) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, 'team_user.access_update');
       if (duplicate) return { response: duplicate, event: null, targetId: id, accessChanged: false };
-      const rows = await connection.rows('SELECT id,email,display_name,role,active,is_owner,(floor(extract(epoch from updated_at)*1000)::bigint) AS session_version FROM app_users WHERE id=? FOR UPDATE', [id]);
+      const rows = await connection.rows('SELECT id,email,display_name,role,active,is_owner,permissions_json,(floor(extract(epoch from updated_at)*1000)::bigint) AS session_version FROM app_users WHERE id=? FOR UPDATE', [id]);
       const target = rows[0]; if (!target) throw Object.assign(new Error('User was not found.'), { status: 404, code: 'user_not_found' });
       if (Number(target.session_version) !== expectedSessionVersion.data) throw Object.assign(new Error('User access changed on another device; refresh before editing.'), { status: 409, code: 'user_version_conflict' });
       const isActive = Boolean(active.data);
-      if (Boolean(target.is_owner) && (!isActive || role.data !== 'management')) throw Object.assign(new Error('The PLAYPAUSE owner account cannot be deactivated or demoted.'), { status: 409, code: 'owner_account_protected' });
+      if (Boolean(target.is_owner) && (!isActive || role.data !== 'management' || hasPermissionsField)) {
+        throw Object.assign(new Error('The PLAYPAUSE owner account cannot be deactivated, demoted, or restricted.'), { status: 409, code: 'owner_account_protected' });
+      }
+      if ((target.role === 'management' || role.data === 'management') && !actor.is_owner) {
+        throw Object.assign(new Error('Only the PLAYPAUSE owner can modify management accounts or assign management roles.'), { status: 403, code: 'owner_required' });
+      }
+      if (hasPermissionsField && nextCustomPermissions && !actor.is_owner) {
+        const touchesOwnerPerm = Object.entries(nextCustomPermissions).some(([k, v]) => v === true && OWNER_ONLY_PERMISSIONS.has(k as any));
+        if (touchesOwnerPerm) {
+          throw Object.assign(new Error('Only the PLAYPAUSE owner can grant administrative employee or system-settings permissions.'), { status: 403, code: 'owner_required' });
+        }
+      }
       if ((target.role !== role.data || Boolean(target.active) !== isActive) && target.role === 'management' && (!isActive || role.data !== 'management')) {
         const counts = await connection.rows("SELECT COUNT(*) AS total FROM app_users WHERE role='management' AND active=TRUE");
         if (Number(counts[0]?.total || 0) <= 1) throw Object.assign(new Error('The last active manager cannot be deactivated or demoted.'), { status: 409, code: 'last_manager_protected' });
       }
-      const accessChanged = target.role !== role.data || Boolean(target.active) !== isActive;
+      const prevCustomPermissions = parseCustomPermissions(target.permissions_json);
+      const effectiveCustomPermissions = hasPermissionsField ? (nextCustomPermissions ?? null) : prevCustomPermissions;
+      const permissionsChanged = hasPermissionsField && JSON.stringify(prevCustomPermissions) !== JSON.stringify(effectiveCustomPermissions);
+      const accessChanged = target.role !== role.data || Boolean(target.active) !== isActive || permissionsChanged;
       const nameChanged = displayName !== undefined && displayName !== target.display_name;
       const nextVersion = accessChanged || nameChanged ? Math.max(Date.now(), Number(target.session_version) + 1) : Number(target.session_version);
-      await connection.execute('UPDATE app_users SET role=?,active=?,display_name=?,updated_at=to_timestamp(?::double precision/1000) WHERE id=?', [role.data, isActive, displayName ?? target.display_name, nextVersion, id]);
+      await connection.execute(
+        'UPDATE app_users SET role=?,active=?,display_name=?,permissions_json=?,updated_at=to_timestamp(?::double precision/1000) WHERE id=?',
+        [role.data, isActive, displayName ?? target.display_name, effectiveCustomPermissions ? JSON.stringify(effectiveCustomPermissions) : null, nextVersion, id],
+      );
       await connection.execute('INSERT INTO user_roles (user_id, role) VALUES (?, ?::pp_role) ON CONFLICT (user_id, role) DO NOTHING', [id, role.data]);
       await connection.execute('DELETE FROM user_roles WHERE user_id=? AND role::text <> ?', [id, role.data]);
       if (nameChanged) await writeAudit(connection, actor.id, 'user.display_name_updated', 'user', id, { displayName: target.display_name }, { displayName });
-      const response = { user: { id, role: role.data, active: isActive, sessionVersion: nextVersion, ...(displayName !== undefined ? { name: displayName, displayName } : {}) } };
-      const event = accessChanged ? (await writeEvent(connection, actor.id, 'user', id, 'access_updated', { id, role: role.data, active: isActive }, ['management']), true) : null;
+      if (permissionsChanged) await writeAudit(connection, actor.id, 'user.permissions_updated', 'user', id, { permissions: prevCustomPermissions }, { permissions: effectiveCustomPermissions });
+      const resolvedPermissions = resolveUserPermissions(role.data, Boolean(target.is_owner), effectiveCustomPermissions);
+      const response = {
+        user: {
+          id,
+          role: role.data,
+          active: isActive,
+          sessionVersion: nextVersion,
+          permissions: resolvedPermissions,
+          customPermissions: effectiveCustomPermissions,
+          ...(displayName !== undefined ? { name: displayName, displayName } : {}),
+        },
+      };
+      const event = accessChanged ? (await writeEvent(connection, actor.id, 'user', id, 'access_updated', { id, role: role.data, active: isActive, permissions: resolvedPermissions }, ['management']), true) : null;
       if (accessChanged) await writeAudit(connection, actor.id, 'user.access_updated', 'user', id, { role: target.role, active: Boolean(target.active) }, { role: role.data, active: isActive });
       await saveIdempotent(connection, key, actor.id, 'team_user.access_update', response);
       return { response, targetId: id, accessChanged, event };

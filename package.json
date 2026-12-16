@@ -20,11 +20,13 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",
+    "@types/three": "^0.187.0",
     "clsx": "^2.1.1",
     "postgres": "^4.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tailwind-merge": "^3.5.0",
+    "three": "^0.187.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

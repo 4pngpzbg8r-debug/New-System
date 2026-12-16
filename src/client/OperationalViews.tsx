@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BarChart3, Download, FileSpreadsheet, MessageCircle, Plus, Printer, RefreshCw, Shield, Wallet } from 'lucide-react';
+import { BarChart3, Download, FileSpreadsheet, MessageCircle, Plus, Printer, RefreshCw, RotateCcw, Shield, SlidersHorizontal, Wallet, X } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, TableWrap, formatDate } from './components.js';
 import { aggregatePaymentsByCurrency, businessTypeTranslationKey } from './reporting.js';
@@ -8,6 +8,16 @@ import { openReceiptPrint } from './receiptTemplates.js';
 import type { ViewProps } from './types.js';
 import type { Language } from './i18n.js';
 import { LocalAccountPanel } from './LocalAccountPanel.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  OWNER_ONLY_PERMISSIONS,
+  PERMISSION_CATALOG,
+  PERMISSION_GROUPS,
+  resolveUserPermissions,
+  type CustomPermissionsMap,
+  type PermissionKey,
+  type StaffRole,
+} from '../shared/permissions.js';
 
 type Theme = 'claymorphism' | 'newtheme';
 const areas = ['kids', 'cafe'] as const;
@@ -248,13 +258,18 @@ function VarianceRow({ label, expected, actual, variance, state, currency, lang 
   );
 }
 
-export function ReportsView({ data, lang, text, refresh, notify }: ViewProps) {
+export function ReportsView({ data, lang, text, refresh, notify, embedded = false }: ViewProps & { embedded?: boolean }) {
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [report, setReport] = useState<any>(data.report || null);
-  const [from, setFrom] = useState<string>(data.report?.from || data.report?.date || '');
-  const [to, setTo] = useState<string>(data.report?.to || data.report?.date || '');
+  const [from, setFrom] = useState<string>(data.report?.from || data.report?.date || todayIso);
+  const [to, setTo] = useState<string>(data.report?.to || data.report?.date || todayIso);
   const [division, setDivision] = useState('all');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    if (data.report && !report) setReport(data.report);
+  }, [data.report, report]);
 
   useEffect(() => {
     if (!from || !to) return;
@@ -343,19 +358,34 @@ export function ReportsView({ data, lang, text, refresh, notify }: ViewProps) {
   };
 
   return (
-    <div className="view-stack">
-      <PageHeader
-        title={text('reports')}
-        subtitle={`${text('report')} · ${from} — ${to} · ${report?.timezone || data.bootstrap?.pricing?.timezone || 'Africa/Cairo'}`}
-        action={
+    <div className="view-stack" id={embedded ? 'dashboard-reports' : undefined}>
+      {embedded ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 900 }}>{text('integratedReports')}</h2>
+            <small className="subtle-note">{from} — {to} · {report?.timezone || data.bootstrap?.pricing?.timezone || 'Africa/Cairo'}</small>
+          </div>
           <div className="inline-actions">
             <Button kind="quiet" disabled={loading} onClick={() => void refresh()}><RefreshCw size={15} />{text('refresh')}</Button>
             <Button kind="secondary" disabled={!report || loading} onClick={exportCsv}><Download size={15} />CSV</Button>
             <Button kind="secondary" disabled={!report || loading} onClick={exportXlsx}><FileSpreadsheet size={15} />Excel</Button>
             <Button kind="secondary" disabled={!report || loading} onClick={exportPdf}><Printer size={15} />PDF</Button>
           </div>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          title={text('reports')}
+          subtitle={`${text('report')} · ${from} — ${to} · ${report?.timezone || data.bootstrap?.pricing?.timezone || 'Africa/Cairo'}`}
+          action={
+            <div className="inline-actions">
+              <Button kind="quiet" disabled={loading} onClick={() => void refresh()}><RefreshCw size={15} />{text('refresh')}</Button>
+              <Button kind="secondary" disabled={!report || loading} onClick={exportCsv}><Download size={15} />CSV</Button>
+              <Button kind="secondary" disabled={!report || loading} onClick={exportXlsx}><FileSpreadsheet size={15} />Excel</Button>
+              <Button kind="secondary" disabled={!report || loading} onClick={exportPdf}><Printer size={15} />PDF</Button>
+            </div>
+          }
+        />
+      )}
       <Card>
         <SectionTitle>{lang === 'ar' ? 'نطاق التقرير' : 'Report filters'}</SectionTitle>
         <div className="report-filters">
@@ -488,6 +518,8 @@ function Kpi({ label, value, detail }: { label: string; value: string; detail: s
 
 export function TeamView({ user, data, lang, text, refresh, notify }: ViewProps) {
   const [confirmTarget, setConfirmTarget] = useState<{ id: string; role: string; active: boolean } | null>(null);
+  const [permTarget, setPermTarget] = useState<any | null>(null);
+  const [permDraft, setPermDraft] = useState<Record<PermissionKey, boolean>>({} as Record<PermissionKey, boolean>);
   const [busy, setBusy] = useState(false);
 
   const run = async (fn: () => Promise<any>, success: string) => {
@@ -503,6 +535,53 @@ export function TeamView({ user, data, lang, text, refresh, notify }: ViewProps)
     } finally {
       setBusy(false);
     }
+  };
+
+  const openPermEditor = (target: any) => {
+    const resolved = resolveUserPermissions(
+      target.role as StaffRole,
+      Boolean(target.is_owner ?? target.isOwner),
+      target.customPermissions ?? target.permissions_json,
+    );
+    const map = {} as Record<PermissionKey, boolean>;
+    for (const def of PERMISSION_CATALOG) {
+      map[def.key] = resolved.includes(def.key);
+    }
+    setPermDraft(map);
+    setPermTarget(target);
+  };
+
+  const savePermissions = async (resetToDefault = false) => {
+    if (!permTarget) return;
+    let payloadPermissions: CustomPermissionsMap | null = null;
+    if (!resetToDefault) {
+      const roleDefaults = new Set(DEFAULT_ROLE_PERMISSIONS[permTarget.role as StaffRole] || []);
+      const overrides: CustomPermissionsMap = {};
+      for (const def of PERMISSION_CATALOG) {
+        const wanted = Boolean(permDraft[def.key]);
+        const isDefault = roleDefaults.has(def.key);
+        if (wanted !== isDefault) {
+          overrides[def.key] = wanted;
+        }
+      }
+      payloadPermissions = Object.keys(overrides).length ? overrides : null;
+    }
+    const res = await run(
+      () => api(`/api/public/team/users/${permTarget.id}`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({
+          role: permTarget.role,
+          active: Boolean(permTarget.active),
+          expectedSessionVersion: Number(permTarget.sessionVersion ?? permTarget.session_version ?? 1),
+          permissions: payloadPermissions,
+        }),
+      }),
+      resetToDefault
+        ? (lang === 'ar' ? 'تمت استعادة الصلاحيات الافتراضية للدور.' : 'Permissions reset to role defaults.')
+        : (lang === 'ar' ? 'تم حفظ الصلاحيات المخصصة وتفعيلها على الخادم.' : 'Custom permissions saved and enforced on server.'),
+    );
+    if (res) setPermTarget(null);
   };
 
   const updateUser = async (target: any, nextRole: string, active: boolean, skipConfirm = false) => {
@@ -528,7 +607,7 @@ export function TeamView({ user, data, lang, text, refresh, notify }: ViewProps)
     <div className="view-stack">
       <PageHeader
         title={text('team')}
-        subtitle={lang === 'ar' ? 'تُربط الصلاحية بالهوية الموثقة وتُنفذ على الخادم، وليست خاصية للجهاز.' : 'Role access is bound to authenticated identity and enforced by the server, never by device type.'}
+        subtitle={lang === 'ar' ? 'تُربط الصلاحية بالهوية الموثقة وتُنفذ على الخادم مع تحكم دقيق لكل موظف.' : 'Granular permissions bound to authenticated identity and enforced server-side.'}
         action={<Badge kind="info"><Shield size={15} />{data.users.filter((x: any) => x.active).length} {lang === 'ar' ? 'حساب نشط' : 'active accounts'}</Badge>}
       />
       <LocalAccountPanel mode="management" user={user} data={data} lang={lang} text={text} refresh={refresh} notify={notify} />
@@ -556,32 +635,150 @@ export function TeamView({ user, data, lang, text, refresh, notify }: ViewProps)
         )}
         {data.users.length === 0 ? <EmptyState title={text('noData')} /> : (
           <TableWrap>
-            <thead><tr><th>{text('name')}</th><th>{lang === 'ar' ? 'اسم المستخدم' : 'Username'}</th><th>{text('role')}</th><th>{text('status')}</th><th>{lang === 'ar' ? 'آخر تحديث' : 'Updated'}</th><th>{text('action')}</th></tr></thead>
+            <thead>
+              <tr>
+                <th>{text('name')}</th>
+                <th>{lang === 'ar' ? 'اسم المستخدم' : 'Username'}</th>
+                <th>{text('role')}</th>
+                <th>{lang === 'ar' ? 'الصلاحيات' : 'Permissions'}</th>
+                <th>{text('status')}</th>
+                <th>{lang === 'ar' ? 'آخر تحديث' : 'Updated'}</th>
+                <th>{text('action')}</th>
+              </tr>
+            </thead>
             <tbody>
-              {data.users.map((target: any) => (
-                <tr key={target.id}>
-                  <td>{target.display_name || target.email}{target.id === user.id && <small> · {lang === 'ar' ? 'أنت' : 'You'}</small>}</td>
-                  <td>{target.username || target.email}</td>
-                  <td>
-                    <Select aria-label={`${text('role')} ${target.email}`} value={target.role} onChange={(e) => void updateUser(target, e.target.value, Boolean(target.active), true)} disabled={!target.active || target.id === user.id}>
-                      <option value="management">{text('manager')}</option>
-                      <option value="kids_cashier">{text('kids_cashier')}</option>
-                      <option value="cafe_cashier">{text('cafe_cashier')}</option>
-                    </Select>
-                  </td>
-                  <td><Badge kind={target.active ? 'success' : 'neutral'}>{target.active ? text('active') : text('inactive')}</Badge></td>
-                  <td>{formatDate(target.updated_at, lang)}</td>
-                  <td>
-                    <Button kind={target.active ? 'danger' : 'secondary'} disabled={busy || target.id === user.id} onClick={() => void updateUser(target, target.role, !target.active)}>
-                      {text(target.active ? 'deactivate' : 'activate')}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
+              {data.users.map((target: any) => {
+                const isTargetOwner = Boolean(target.is_owner ?? target.isOwner);
+                const resolvedPerms = resolveUserPermissions(
+                  target.role as StaffRole,
+                  isTargetOwner,
+                  target.customPermissions ?? target.permissions_json,
+                );
+                const hasCustom = Boolean(target.customPermissions || (target.permissions_json && Object.keys(target.permissions_json || {}).length));
+                const canEditPerms = !isTargetOwner && target.id !== user.id && (Boolean(user.isOwner) || target.role !== 'management');
+                return (
+                  <tr key={target.id}>
+                    <td>
+                      {target.display_name || target.email}
+                      {target.id === user.id && <small> · {lang === 'ar' ? 'أنت' : 'You'}</small>}
+                      {isTargetOwner && <span style={{ marginInlineStart: 6 }}><Badge kind="info">{lang === 'ar' ? 'المالك' : 'Owner'}</Badge></span>}
+                    </td>
+                    <td>{target.username || target.email}</td>
+                    <td>
+                      <Select
+                        aria-label={`${text('role')} ${target.email}`}
+                        value={target.role}
+                        onChange={(e) => void updateUser(target, e.target.value, Boolean(target.active), true)}
+                        disabled={!target.active || target.id === user.id || isTargetOwner || (!user.isOwner && target.role === 'management')}
+                      >
+                        {user.isOwner && <option value="management">{text('manager')}</option>}
+                        <option value="kids_cashier">{text('kids_cashier')}</option>
+                        <option value="cafe_cashier">{text('cafe_cashier')}</option>
+                      </Select>
+                    </td>
+                    <td>
+                      <div className="inline-actions" style={{ gap: 6 }}>
+                        <Badge kind={isTargetOwner ? 'success' : hasCustom ? 'warning' : 'neutral'}>
+                          {isTargetOwner
+                            ? (lang === 'ar' ? 'كامل الصلاحيات' : 'Full Owner')
+                            : `${resolvedPerms.length}/${PERMISSION_CATALOG.length}${hasCustom ? (lang === 'ar' ? ' · مخصص' : ' · Custom') : ''}`}
+                        </Badge>
+                        {canEditPerms && (
+                          <Button kind="quiet" disabled={busy} onClick={() => openPermEditor(target)} style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.75rem' }}>
+                            <SlidersHorizontal size={13} />
+                            {lang === 'ar' ? 'تخصيص' : 'Customize'}
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                    <td><Badge kind={target.active ? 'success' : 'neutral'}>{target.active ? text('active') : text('inactive')}</Badge></td>
+                    <td>{formatDate(target.updated_at, lang)}</td>
+                    <td>
+                      <Button kind={target.active ? 'danger' : 'secondary'} disabled={busy || target.id === user.id || isTargetOwner} onClick={() => void updateUser(target, target.role, !target.active)}>
+                        {text(target.active ? 'deactivate' : 'activate')}
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </TableWrap>
         )}
       </Card>
+
+      {permTarget && (
+        <div
+          className="kids-centered-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lang === 'ar' ? 'تخصيص صلاحيات الموظف' : 'Customize Employee Permissions'}
+          onClick={(e) => { if (e.target === e.currentTarget) setPermTarget(null); }}
+        >
+          <div className="rbac-modal-card">
+            <div className="rbac-modal-head">
+              <div>
+                <h3>
+                  <Shield size={18} />
+                  {lang === 'ar' ? 'تخصيص صلاحيات الموظف' : 'Customize Employee Permissions'}
+                </h3>
+                <small className="subtle-note">
+                  {permTarget.display_name || permTarget.username} · {text(permTarget.role)}
+                </small>
+              </div>
+              <button type="button" className="icon-button" aria-label={text('close')} onClick={() => setPermTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="rbac-groups-scroll">
+              {PERMISSION_GROUPS.map((group) => {
+                const defs = PERMISSION_CATALOG.filter((d) => d.group === group.key);
+                return (
+                  <div key={group.key} className="rbac-group-box">
+                    <h4>{lang === 'ar' ? group.labelAr : group.labelEn}</h4>
+                    <div className="rbac-perm-list">
+                      {defs.map((def) => {
+                        const checked = Boolean(permDraft[def.key]);
+                        const lockedForActor = Boolean(!user.isOwner && OWNER_ONLY_PERMISSIONS.has(def.key));
+                        return (
+                          <label key={def.key} className={`rbac-perm-row${checked ? ' is-on' : ''}${lockedForActor ? ' is-locked' : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={lockedForActor}
+                              onChange={(e) => setPermDraft((prev) => ({ ...prev, [def.key]: e.target.checked }))}
+                            />
+                            <div>
+                              <strong>
+                                {lang === 'ar' ? def.labelAr : def.labelEn}
+                                {def.ownerOnly && <span className="rbac-owner-tag">{lang === 'ar' ? 'للمالك' : 'Owner'}</span>}
+                              </strong>
+                              <small>{lang === 'ar' ? def.descriptionAr : def.descriptionEn}</small>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rbac-modal-foot">
+              <Button kind="quiet" disabled={busy} onClick={() => void savePermissions(true)}>
+                <RotateCcw size={14} />
+                {lang === 'ar' ? 'استعادة افتراضي الدور' : 'Reset to Role Defaults'}
+              </Button>
+              <div className="inline-actions">
+                <Button kind="quiet" disabled={busy} onClick={() => setPermTarget(null)}>{text('cancel')}</Button>
+                <Button kind="primary" loading={busy} onClick={() => void savePermissions(false)}>
+                  {lang === 'ar' ? 'حفظ الصلاحيات' : 'Save Permissions'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

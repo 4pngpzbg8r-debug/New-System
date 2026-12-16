@@ -5,6 +5,12 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { rows, first, fromJson, type TxConnection } from './db.server';
 import { getSupabaseAdmin } from './supabase.server';
+import {
+  parseCustomPermissions,
+  resolveUserPermissions,
+  type CustomPermissionsMap,
+  type PermissionKey,
+} from '@/shared/permissions';
 
 export type Role = 'management' | 'kids_cashier' | 'cafe_cashier';
 
@@ -17,6 +23,8 @@ export interface AppUser {
   active: boolean;
   is_owner: boolean;
   permissions_json: unknown;
+  custom_permissions: CustomPermissionsMap | null;
+  permissions: PermissionKey[];
 }
 
 export class HttpError extends Error {
@@ -68,6 +76,9 @@ export async function requireUser(request: Request, roles?: Role[]): Promise<App
   if (!found || !found.active) throw new HttpError(403, 'account_not_authorized');
   const authoritativeRole = found.user_role as Role | null;
   if (!authoritativeRole) throw new HttpError(403, 'account_not_authorized');
+  const isOwner = Boolean(found.is_owner);
+  const customPermissions = parseCustomPermissions(found.permissions_json);
+  const permissions = resolveUserPermissions(authoritativeRole, isOwner, found.permissions_json);
   if (roles && !roles.includes(authoritativeRole)) throw new HttpError(403, 'permission_denied');
   return {
     id: found.id,
@@ -76,9 +87,25 @@ export async function requireUser(request: Request, roles?: Role[]): Promise<App
     display_name: found.display_name,
     role: authoritativeRole,
     active: true,
-    is_owner: Boolean(found.is_owner),
+    is_owner: isOwner,
     permissions_json: found.permissions_json,
+    custom_permissions: customPermissions,
+    permissions,
   };
+}
+
+export async function requirePermission(
+  request: Request,
+  required: PermissionKey | ReadonlyArray<PermissionKey>,
+): Promise<AppUser> {
+  const actor = await requireUser(request);
+  if (actor.is_owner) return actor;
+  const needed = Array.isArray(required) ? required : [required];
+  const allowed = needed.some((perm) => actor.permissions.includes(perm));
+  if (!allowed) {
+    throw new HttpError(403, 'permission_denied', 'You do not have permission to perform this operation.');
+  }
+  return actor;
 }
 
 export function userOf(user: AppUser | undefined | null): AppUser {

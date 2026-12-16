@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import * as db from '@/server/db.server';
 import { withTransaction, type TxConnection } from '@/server/db.server';
-import { findIdempotent, lockAppState, requiredIdempotencyKey, requireUser, saveIdempotent, writeAudit, writeEvent, readJson, type AppUser } from '@/server/http.server';
+import { findIdempotent, lockAppState, requiredIdempotencyKey, requirePermission, saveIdempotent, writeAudit, writeEvent, readJson, type AppUser } from '@/server/http.server';
 import { publicImageUrl } from '@/server/api/storage.server';
 import type { ApiRoute } from './router.server';
 
@@ -28,7 +28,7 @@ class InventoryResponse {
 }
 function register(method: string, pattern: string, handler: (req: InventoryRequest, res: InventoryResponse, next: (error: unknown) => never) => Promise<Response | undefined>) {
   routes.push({ method, pattern, handler: async ({ request, params }) => {
-    const actor = await requireUser(request, ['management']);
+    const actor = await requirePermission(request, method === 'GET' ? ['view_inventory', 'manage_inventory'] : ['manage_inventory']);
     const body = method === 'GET' ? undefined : await readJson(request);
     const response = await handler({ actor, body, params, query: Object.fromEntries(new URL(request.url).searchParams), headers: request.headers }, new InventoryResponse(), (error) => { throw error; });
     if (!response) throw new Error('Inventory handler did not return a response.');

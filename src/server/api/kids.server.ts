@@ -278,6 +278,13 @@ const ticketInput = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 }).strict();
 const extensionInput = z.object({ extraMinutes: z.number().int().min(30).max(1440).refine((value) => value % 30 === 0, 'Extensions must be in 30-minute increments.') }).strict();
+const durationAdjustInput = z.object({
+  deltaMinutes: z.number().int().min(-1410).max(1410).refine((value) => value !== 0 && value % 30 === 0, 'Duration adjustment must be a non-zero 30-minute increment.'),
+  preview: z.boolean().optional().default(false),
+  confirmRefund: z.boolean().optional().default(false),
+  refundMethod: method.optional().default('cash'),
+  reason: z.string().trim().max(500).optional(),
+}).strict();
 const checkoutInput = z.object({ paymentMethod: method.default('cash') }).strict();
 const paymentInput = z.object({ amountMinor: z.number().int().safe().positive(), method: method.default('cash') }).strict();
 const notesUpdateInput = z.object({ notes: z.string().trim().max(500).nullable() }).strict();
@@ -464,7 +471,7 @@ async function processOvertime(connection: PoolConnection, ticket: TicketRow, ac
     const addedMinor = addedBaseMinor + addedVatMinor;
     if (!Number.isSafeInteger(rateMinor) || rateMinor < 0 || !Number.isSafeInteger(addedMinor) || !Number.isSafeInteger(Number(ticket.total_minor) + addedMinor)) throw new Error('Overtime charge exceeds the supported money range.');
     for (let interval = billedIntervals + 1; interval <= dueIntervals; interval++) {
-      await connection.execute('INSERT INTO ticket_overtime_charges (id,ticket_id,interval_number,amount_minor,currency,grace_minutes,snapshot_json,created_by) VALUES (?,?,?,?,?,?,?,?)', [randomUUID(), ticket.id, interval, rateMinor, ticket.currency, graceMinutes, JSON.stringify({ overtimeHalfHourMinor: rateMinor, intervalMinutes: 30, pricingVersion: config.version, expectedEndAt: ticket.expected_end_at, graceMinutes, vatEnabled: ticketVatEnabled, vatPercent: ticketVatPercent }), actorId]);
+      await connection.execute('INSERT INTO ticket_overtime_charges (id,ticket_id,interval_number,amount_minor,currency,grace_minutes,snapshot_json,created_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (ticket_id, interval_number) DO NOTHING', [randomUUID(), ticket.id, interval, rateMinor, ticket.currency, graceMinutes, JSON.stringify({ overtimeHalfHourMinor: rateMinor, intervalMinutes: 30, pricingVersion: config.version, expectedEndAt: ticket.expected_end_at, graceMinutes, vatEnabled: ticketVatEnabled, vatPercent: ticketVatPercent }), actorId]);
     }
     const charges = [...(Array.isArray(snapshot.overtimeCharges) ? snapshot.overtimeCharges : []), { fromInterval: billedIntervals + 1, toInterval: dueIntervals, intervals: count, amountMinor: addedMinor, baseAddedMinor: addedBaseMinor, vatAddedMinor: addedVatMinor, halfHourMinor: rateMinor, appliedAt: now.toISOString(), graceMinutes, pricingVersion: config.version }];
     const nextSnapshot = { ...snapshot, overtimeCharges: charges };
@@ -722,6 +729,218 @@ kidsRouter.post('/api/kids/tickets/:id/extend', kidsUser, async (req, res, next)
     return res.json(result.response);
   } catch (error: any) {
     if (error?.status) return res.status(error.status).json({ error: error.code || 'ticket_extend_failed', message: error.message });
+    if (error?.name === 'PricingError') return res.status(409).json({ error: 'pricing_not_ready', message: error.message });
+    return next(error);
+  }
+});
+
+kidsRouter.post('/api/kids/tickets/:id/adjust-duration', kidsUser, async (req, res, next) => {
+  const ticketId = id.safeParse(req.params.id);
+  const parsed = durationAdjustInput.safeParse(req.body);
+  if (!ticketId.success || !parsed.success) {
+    return res.status(400).json({ error: 'invalid_duration_adjustment', details: parsed.success ? [] : parsed.error.issues.map((x) => x.message) });
+  }
+  const actor = userOf(req);
+  const input = parsed.data;
+
+  // Read-only preview mode (no idempotency key or DB writes)
+  if (input.preview) {
+    try {
+      const found = await rows('SELECT * FROM kids_tickets WHERE id = ? LIMIT 1', [ticketId.data]);
+      const ticket = found[0] as TicketRow | undefined;
+      if (!ticket || ticket.status !== 'active') return res.status(409).json({ error: 'ticket_not_active', message: 'Only an active ticket can be adjusted.' });
+      const currentMinutes = Number(ticket.duration_minutes);
+      const revisedMinutes = currentMinutes + input.deltaMinutes;
+      if (revisedMinutes < 30 || revisedMinutes > 24 * 60) {
+        return res.status(400).json({ error: 'duration_limit', message: 'Ticket duration must stay between 30 minutes and 24 hours.' });
+      }
+      const snapshot = fromJson<any>(ticket.pricing_snapshot, {});
+      const [cfgRows] = await pool.query<RowDataPacket[]>('SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1');
+      const curRow = cfgRows[0];
+      const currentCfg: PricingConfig | null = curRow
+        ? {
+            currency: String(curRow.currency), timezone: String(curRow.timezone), intervalMinutes: Number(curRow.interval_minutes),
+            intervalRates: fromJson(curRow.interval_rates, []), promotions: fromJson(curRow.promotions, []),
+            membershipEnabled: Boolean(curRow.membership_enabled), membershipDiscountPercent: Number(curRow.membership_discount_percent),
+            siblingDiscountPercent: Number(curRow.sibling_discount_percent ?? 10), companionFreeCount: Number(curRow.companion_free_count ?? 1),
+            companionFeeMinor: Number(curRow.companion_fee_minor ?? 5000), overtimeGraceMinutes: Number(curRow.overtime_grace_minutes ?? 15),
+            overtimeHalfHourMinor: curRow.overtime_half_hour_minor == null ? null : Number(curRow.overtime_half_hour_minor),
+            kidsVatEnabled: Boolean(curRow.kids_vat_enabled ?? false), kidsVatPercent: Number(curRow.kids_vat_percent ?? 14),
+            version: Number(curRow.version),
+          }
+        : null;
+      const baseCfg = (snapshot.pricingConfig as PricingConfig | undefined) || currentCfg;
+      if (!baseCfg) return res.status(503).json({ error: 'pricing_unavailable' });
+      const config: PricingConfig = {
+        ...baseCfg,
+        membershipEnabled: currentCfg ? currentCfg.membershipEnabled : baseCfg.membershipEnabled,
+        kidsVatEnabled: Boolean(ticket.vat_enabled ?? baseCfg.kidsVatEnabled ?? false),
+        kidsVatPercent: Number(ticket.vat_percent ?? baseCfg.kidsVatPercent ?? 0),
+      };
+      const headCount = Number(snapshot.headCount || (1 + Number(ticket.siblings || 0)));
+      const companionCount = Number(snapshot.companionCount ?? ticket.companion_count ?? 1);
+      const quote = quoteGroup(config, revisedMinutes, headCount, null, companionCount);
+      const overtimeCharges = Array.isArray(snapshot.overtimeCharges) ? snapshot.overtimeCharges : [];
+      const overtimeMinor = overtimeCharges.reduce((s: number, c: any) => s + Number(c?.amountMinor || 0), 0);
+      const originalTotalMinor = Number(ticket.total_minor);
+      const paidMinor = Number(ticket.paid_minor);
+      const computedTotal = quote.totalMinor + overtimeMinor;
+      const revisedTotalMinor = input.deltaMinutes > 0 ? Math.max(originalTotalMinor, computedTotal) : computedTotal;
+      const refundDueMinor = Math.max(0, paidMinor - revisedTotalMinor);
+      const remainingDueMinor = Math.max(0, revisedTotalMinor - paidMinor);
+      return res.json({
+        preview: true,
+        ticketId: ticket.id,
+        originalDurationMinutes: currentMinutes,
+        revisedDurationMinutes: revisedMinutes,
+        deltaMinutes: input.deltaMinutes,
+        originalTotalMinor,
+        revisedTotalMinor,
+        paidMinor,
+        refundDueMinor,
+        remainingDueMinor,
+        currency: ticket.currency,
+        requiresRefundConfirmation: refundDueMinor > 0,
+        managerRequiredForRefund: refundDueMinor > 0,
+      });
+    } catch (error: any) {
+      if (error?.name === 'PricingError') return res.status(409).json({ error: 'pricing_not_ready', message: error.message });
+      return next(error);
+    }
+  }
+
+  let key: string;
+  try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, 'kids.ticket.adjust_duration');
+      if (duplicate) return { response: duplicate, events: [], duplicate: true };
+      const ticket = await ticketById(connection, ticketId.data);
+      if (!ticket || ticket.status !== 'active') throw Object.assign(new Error('Only an active ticket can be adjusted.'), { status: 409, code: 'ticket_not_active' });
+      const currentMinutes = Number(ticket.duration_minutes);
+      const revisedMinutes = currentMinutes + input.deltaMinutes;
+      if (revisedMinutes < 30 || revisedMinutes > 24 * 60) {
+        throw Object.assign(new Error('Ticket duration must stay between 30 minutes and 24 hours.'), { status: 400, code: 'duration_limit' });
+      }
+      const now = new Date();
+      const snapshot = fromJson<any>(ticket.pricing_snapshot, {});
+      const current = await currentConfig(connection);
+      const historicalConfig = (snapshot.pricingConfig as PricingConfig | undefined) || current;
+      const config: PricingConfig = {
+        ...historicalConfig,
+        membershipEnabled: current.membershipEnabled,
+        kidsVatEnabled: Boolean(ticket.vat_enabled ?? historicalConfig.kidsVatEnabled ?? false),
+        kidsVatPercent: Number(ticket.vat_percent ?? historicalConfig.kidsVatPercent ?? 0),
+      };
+      const headCount = Number(snapshot.headCount || (1 + Number(ticket.siblings || 0)));
+      let member: any = null;
+      if (ticket.membership_id && config.membershipEnabled) {
+        try { member = await validMembership(connection, String(ticket.membership_id), ticket.customer_id, false); }
+        catch (error: any) { if (error?.code !== 'membership_ineligible') throw error; }
+      }
+      const companionCount = Number(snapshot.companionCount ?? ticket.companion_count ?? 1);
+      const quote = quoteGroup(config, revisedMinutes, headCount, member, companionCount);
+      const overtimeCharges = Array.isArray(snapshot.overtimeCharges) ? snapshot.overtimeCharges : [];
+      const overtimeMinor = overtimeCharges.reduce((s: number, c: any) => s + Number(c?.amountMinor || 0), 0);
+      const originalTotalMinor = Number(ticket.total_minor);
+      const paidMinor = Number(ticket.paid_minor);
+      const computedTotal = quote.totalMinor + overtimeMinor;
+      const revisedTotalMinor = input.deltaMinutes > 0 ? Math.max(originalTotalMinor, computedTotal) : computedTotal;
+      const refundDueMinor = Math.max(0, paidMinor - revisedTotalMinor);
+      const remainingDueMinor = Math.max(0, revisedTotalMinor - paidMinor);
+
+      if (refundDueMinor > 0) {
+        if (!input.confirmRefund) {
+          throw Object.assign(new Error('Explicit refund confirmation is required before reducing paid session duration.'), {
+            status: 409,
+            code: 'refund_confirmation_required',
+            details: { originalTotalMinor, revisedTotalMinor, paidMinor, refundDueMinor, remainingDueMinor },
+          });
+        }
+        if (actor.role !== 'management') {
+          throw Object.assign(new Error('Manager authorization is required to issue a refund when reducing paid session duration.'), {
+            status: 403,
+            code: 'manager_authorization_required',
+          });
+        }
+        const shift = await activeShift(connection);
+        if (input.refundMethod === 'cash' && (!shift || shift.currency !== ticket.currency)) {
+          throw Object.assign(new Error('Open a Kids Area shift using the ticket currency before issuing a cash refund.'), {
+            status: 409,
+            code: 'kids_shift_required',
+          });
+        }
+        const shiftId = shift && shift.currency === ticket.currency ? shift.id : null;
+        await connection.execute(
+          `INSERT INTO payments (id, business_type, business_id, shift_id, kind, amount_minor, currency, method, idempotency_key, created_by) VALUES (?, 'kids_ticket', ?, ?, 'refund', ?, ?, ?, ?, ?)`,
+          [randomUUID(), ticket.id, shiftId, refundDueMinor, ticket.currency, input.refundMethod, idempotencyForPayment(key, 'duration_refund'), actor.id],
+        );
+      }
+
+      const nextPaidMinor = paidMinor - refundDueMinor;
+      const vatMinor = quote.vatMinor;
+      const baseMinor = Math.max(quote.baseMinor, revisedTotalMinor - vatMinor);
+      const discountMinor = Math.max(0, baseMinor - (revisedTotalMinor - vatMinor));
+      const expected = new Date(new Date(ticket.expected_end_at).getTime() + input.deltaMinutes * 60000);
+      const adjustment = {
+        at: now.toISOString(),
+        deltaMinutes: input.deltaMinutes,
+        oldDurationMinutes: currentMinutes,
+        newDurationMinutes: revisedMinutes,
+        oldTotalMinor: originalTotalMinor,
+        newTotalMinor: revisedTotalMinor,
+        refundedMinor: refundDueMinor,
+        refundMethod: refundDueMinor > 0 ? input.refundMethod : null,
+        reason: input.reason || null,
+        actorId: actor.id,
+      };
+      const nextSnapshot = {
+        ...snapshot,
+        currentQuote: quote,
+        adjustments: [...(Array.isArray(snapshot.adjustments) ? snapshot.adjustments : []), adjustment],
+      };
+      await connection.execute(
+        'UPDATE kids_tickets SET duration_minutes = ?, expected_end_at = ?, base_minor = ?, discount_minor = ?, vat_minor = ?, total_minor = ?, paid_minor = ?, pricing_snapshot = ?, updated_by = ? WHERE id = ?',
+        [revisedMinutes, expected, baseMinor, discountMinor, vatMinor, revisedTotalMinor, nextPaidMinor, JSON.stringify(nextSnapshot), actor.id, ticket.id],
+      );
+      const [updatedRows] = await connection.execute<TicketRow[]>('SELECT * FROM kids_tickets WHERE id = ?', [ticket.id]);
+      await persistTicketReceiptSnapshot(connection, updatedRows[0], {
+        adjustments: nextSnapshot.adjustments,
+        pricingBreakdown: { applied: quote.applied, siblingDiscountMinor: quote.siblingDiscountMinor, companionChargeMinor: quote.companionChargeMinor },
+      });
+      const response = {
+        ticket: ticketView(updatedRows[0]),
+        originalDurationMinutes: currentMinutes,
+        revisedDurationMinutes: revisedMinutes,
+        originalTotalMinor,
+        revisedTotalMinor,
+        refundedMinor: refundDueMinor,
+        remainingDueMinor,
+      };
+      const event = await writeEvent(connection, actor.id, 'ticket', ticket.id, 'duration_adjusted', {
+        id: ticket.id,
+        deltaMinutes: input.deltaMinutes,
+        revisedMinutes,
+        totalMinor: revisedTotalMinor,
+        refundedMinor: refundDueMinor,
+      });
+      await writeAudit(
+        connection,
+        actor.id,
+        'ticket.duration_adjusted',
+        'ticket',
+        ticket.id,
+        { durationMinutes: currentMinutes, totalMinor: originalTotalMinor, paidMinor },
+        { durationMinutes: revisedMinutes, totalMinor: revisedTotalMinor, paidMinor: nextPaidMinor, deltaMinutes: input.deltaMinutes, refundedMinor: refundDueMinor, refundMethod: refundDueMinor > 0 ? input.refundMethod : null, reason: input.reason || null },
+      );
+      await saveIdempotent(connection, key, actor.id, 'kids.ticket.adjust_duration', response);
+      return { response, events: [event], duplicate: false };
+    });
+    result.events?.forEach(publishCommittedEvent);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status) return res.status(error.status).json({ error: error.code || 'ticket_adjust_failed', message: error.message, ...(error.details ? { details: error.details } : {}) });
     if (error?.name === 'PricingError') return res.status(409).json({ error: 'pricing_not_ready', message: error.message });
     return next(error);
   }

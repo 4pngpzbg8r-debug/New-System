@@ -12,8 +12,10 @@ import type { ApiRoute } from './router.server';
 const UUID = z.string().uuid();
 const optionSchema = z.object({ name: z.string().trim().min(1).max(80), priceMinor: z.number().int().safe().min(0) }).strict();
 const optionsSchema = z.array(optionSchema).max(30);
-const categorySchema = z.object({ name: z.string().trim().min(1).max(191), nameAr: z.string().trim().max(191).nullable().optional(), sortOrder: z.number().int().min(-10000).max(10000).default(0) }).strict();
-const itemSchema = z.object({ categoryId: UUID, name: z.string().trim().min(1).max(191), nameAr: z.string().trim().max(191).nullable().optional(), description: z.string().trim().max(1000).nullable().optional(), priceMinor: z.number().int().safe().min(0), currency: z.string().regex(/^[A-Z]{3}$/), variants: optionsSchema.default([]), addons: optionsSchema.default([]), active: z.boolean().default(true), imageKey: z.string().regex(/^playpause\/menu\/[0-9a-f-]{36}\.(?:png|jpg|webp)$/i).nullable().optional() }).strict();
+const menuImageKeyRule = z.string().regex(/^playpause\/menu\/[0-9a-f-]{36}\.(?:png|jpg|webp)$/i);
+const categorySchema = z.object({ name: z.string().trim().min(1).max(191), nameAr: z.string().trim().max(191).nullable().optional(), sortOrder: z.number().int().min(-10000).max(10000).default(0), imageKey: menuImageKeyRule.nullable().optional() }).strict();
+const categoryUpdateSchema = z.object({ name: z.string().trim().min(1).max(191).optional(), nameAr: z.string().trim().max(191).nullable().optional(), sortOrder: z.number().int().min(-10000).max(10000).optional(), active: z.boolean().optional(), imageKey: menuImageKeyRule.nullable().optional() }).strict();
+const itemSchema = z.object({ categoryId: UUID, name: z.string().trim().min(1).max(191), nameAr: z.string().trim().max(191).nullable().optional(), description: z.string().trim().max(1000).nullable().optional(), priceMinor: z.number().int().safe().min(0), currency: z.string().regex(/^[A-Z]{3}$/), variants: optionsSchema.default([]), addons: optionsSchema.default([]), active: z.boolean().default(true), imageKey: menuImageKeyRule.nullable().optional() }).strict();
 const reviewItemSchema = z.object({ expectedVersion: z.number().int().min(1), action: z.enum(['add', 'update', 'deactivate', 'ignore', 'review']), matchMenuItemId: UUID.nullable().optional(), name: z.string().trim().min(1).max(191).optional(), nameAr: z.string().trim().max(191).nullable().optional(), category: z.string().trim().min(1).max(191).optional(), categoryAr: z.string().trim().max(191).nullable().optional(), description: z.string().trim().max(1000).nullable().optional(), priceMinor: z.number().int().safe().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional(), variants: optionsSchema.optional(), addons: optionsSchema.optional(), acknowledgeWarnings: z.boolean().default(false) }).strict();
 
 export const routes: ApiRoute[] = [];
@@ -138,12 +140,48 @@ register.get('/api/menu/source-pdf', manager, async (_req, res) => {
   });
 });
 
+let categoryImageColumnReady = false;
+async function ensureCategoryImageColumn() {
+  if (categoryImageColumnReady) return;
+  try {
+    const existing = await pool.rows(
+      "SELECT 1 FROM information_schema.columns WHERE table_name='menu_categories' AND column_name='image_key' LIMIT 1",
+    );
+    if (existing.length > 0) {
+      categoryImageColumnReady = true;
+      return;
+    }
+    await pool.rows('ALTER TABLE menu_categories ADD COLUMN IF NOT EXISTS image_key TEXT');
+    categoryImageColumnReady = true;
+  } catch {
+    // Role may lack DDL privileges; query fallback handles absence cleanly.
+  }
+}
+
+function categoryView(x: any) {
+  return {
+    id: x.id,
+    name: x.name,
+    nameAr: x.name_ar,
+    sortOrder: Number(x.sort_order),
+    active: Boolean(x.active),
+    imageKey: x.image_key || null,
+    imageUrl: x.image_key ? publicImageUrl(x.image_key) : null,
+  };
+}
+
 register.get('/api/menu', cafeUser, async (req, res, next) => {
   try {
+    await ensureCategoryImageColumn();
     const showInactive = userOf(req).role === 'management' && req.query.includeInactive === 'true';
-    const categories = await pool.rows(`SELECT id,name,name_ar,sort_order,active FROM menu_categories ${showInactive ? '' : 'WHERE active=TRUE'} ORDER BY sort_order,name`);
+    let categories: any[];
+    try {
+      categories = await pool.rows(`SELECT id,name,name_ar,sort_order,active,image_key FROM menu_categories ${showInactive ? '' : 'WHERE active=TRUE'} ORDER BY sort_order,name`);
+    } catch {
+      categories = await pool.rows(`SELECT id,name,name_ar,sort_order,active FROM menu_categories ${showInactive ? '' : 'WHERE active=TRUE'} ORDER BY sort_order,name`);
+    }
     const items = await pool.rows(`SELECT i.*,c.name AS category_name FROM menu_items i JOIN menu_categories c ON c.id=i.category_id ${showInactive ? '' : 'WHERE i.active=TRUE AND c.active=TRUE'} ORDER BY c.sort_order,c.name,i.name`);
-    return res.json({ categories: categories.map((x: any) => ({ id: x.id, name: x.name, nameAr: x.name_ar, sortOrder: Number(x.sort_order), active: Boolean(x.active) })), items: items.map(menuView) });
+    return res.json({ categories: categories.map(categoryView), items: items.map(menuView) });
   } catch (error) { next(error); }
 });
 
@@ -154,20 +192,66 @@ register.post('/api/menu/categories', manager, async (req, res, next) => {
   try { key = requiredIdempotencyKey(req); } catch (error: any) { return res.status(error.status || 400).json({ error: error.code || 'idempotency_key_required' }); }
   const actor = userOf(req); const input = parsed.data;
   try {
+    await ensureCategoryImageColumn();
     const result = await withTransaction(async (connection) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, 'menu.category.create');
       if (duplicate) return { response: duplicate, event: null };
       const id = randomUUID();
       const effectiveSort = input.sortOrder !== 0 ? input.sortOrder : defaultCategorySortOrder(input.name, input.nameAr);
-      await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,?,TRUE)', [id, input.name, input.nameAr || null, effectiveSort]);
-      const response = { category: { id, ...input, sortOrder: effectiveSort, active: true } };
+      const imageKey = input.imageKey || null;
+      if (categoryImageColumnReady) {
+        await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,image_key,active) VALUES (?,?,?,?,?,TRUE)', [id, input.name, input.nameAr || null, effectiveSort, imageKey]);
+      } else {
+        await connection.execute('INSERT INTO menu_categories (id,name,name_ar,sort_order,active) VALUES (?,?,?,?,TRUE)', [id, input.name, input.nameAr || null, effectiveSort]);
+      }
+      const response = { category: { id, ...input, sortOrder: effectiveSort, imageKey, imageUrl: imageKey ? publicImageUrl(imageKey) : null, active: true } };
       const event = await writeEvent(connection, actor.id, 'menu', id, 'category_created', response.category, ['management', 'cafe_cashier']);
       await writeAudit(connection, actor.id, 'menu.category_created', 'menu_category', id, null, response.category);
       await saveIdempotent(connection, key, actor.id, 'menu.category.create', response);
       return { response, event };
     });
     if (result.event) publishCommittedEvent(result.event); return res.status(result.event ? 201 : 200).json(result.response);
+  } catch (error: any) { if (error?.code === '23505') return res.status(409).json({ error: 'category_name_exists' }); if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
+});
+
+register.patch('/api/menu/categories/:id', manager, async (req, res, next) => {
+  const id = typeof req.params.id === 'string' ? req.params.id : '';
+  const parsed = categoryUpdateSchema.safeParse(req.body);
+  if (!UUID.safeParse(id).success || !parsed.success) return res.status(400).json({ error: 'invalid_menu_category_update' });
+  const actor = userOf(req); const input = parsed.data;
+  try {
+    await ensureCategoryImageColumn();
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const found = await connection.rows('SELECT * FROM menu_categories WHERE id=? FOR UPDATE', [id]);
+      const before = found[0];
+      if (!before) throw Object.assign(new Error('Menu category was not found.'), { status: 404, code: 'category_not_found' });
+      const nextName = input.name ?? before.name;
+      const nextNameAr = input.nameAr === undefined ? before.name_ar : input.nameAr;
+      const nextSort = input.sortOrder ?? Number(before.sort_order);
+      const nextActive = input.active ?? Boolean(before.active);
+      const nextImageKey = input.imageKey === undefined ? (before.image_key || null) : input.imageKey;
+      if (categoryImageColumnReady) {
+        await connection.execute('UPDATE menu_categories SET name=?,name_ar=?,sort_order=?,active=?,image_key=? WHERE id=?', [nextName, nextNameAr, nextSort, nextActive, nextImageKey, id]);
+      } else {
+        await connection.execute('UPDATE menu_categories SET name=?,name_ar=?,sort_order=?,active=? WHERE id=?', [nextName, nextNameAr, nextSort, nextActive, id]);
+      }
+      const category = {
+        id,
+        name: nextName,
+        nameAr: nextNameAr,
+        sortOrder: nextSort,
+        active: nextActive,
+        imageKey: nextImageKey,
+        imageUrl: nextImageKey ? publicImageUrl(nextImageKey) : null,
+      };
+      const event = await writeEvent(connection, actor.id, 'menu', id, 'category_updated', category, ['management', 'cafe_cashier']);
+      await writeAudit(connection, actor.id, 'menu.category_updated', 'menu_category', id, { name: before.name, nameAr: before.name_ar, imageKey: before.image_key || null }, { name: nextName, nameAr: nextNameAr, imageKey: nextImageKey });
+      return { response: { category }, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
   } catch (error: any) { if (error?.code === '23505') return res.status(409).json({ error: 'category_name_exists' }); if (error?.status) return res.status(error.status).json({ error: error.code, message: error.message }); return next(error); }
 });
 
@@ -186,10 +270,11 @@ register.post('/api/menu/items', manager, async (req, res, next) => {
       if (!cats[0]) throw Object.assign(new Error('Choose an active category.'), { status: 400, code: 'category_not_found' });
       if (input.active) await requireUniformMenuCurrency(connection, input.currency);
       const id = randomUUID();
-      await connection.execute('INSERT INTO menu_items (id,category_id,name,name_ar,description,price_minor,currency,variants_json,addons_json,image_key,active,created_by,updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', [id, input.categoryId, input.name, input.nameAr || null, input.description || null, input.priceMinor, input.currency, JSON.stringify(input.variants), JSON.stringify(input.addons), input.imageKey || null, input.active, actor.id, actor.id]);
-      const response = { id, ...input, active: input.active, version: 1 };
-      const event = await writeEvent(connection, actor.id, 'menu', id, 'item_created', { id, categoryId: input.categoryId, name: input.name }, ['management', 'cafe_cashier']);
-      await writeAudit(connection, actor.id, 'menu.item_created', 'menu_item', id, null, { name: input.name, priceMinor: input.priceMinor, currency: input.currency });
+      const imageKey = input.imageKey || null;
+      await connection.execute('INSERT INTO menu_items (id,category_id,name,name_ar,description,price_minor,currency,variants_json,addons_json,image_key,active,created_by,updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', [id, input.categoryId, input.name, input.nameAr || null, input.description || null, input.priceMinor, input.currency, JSON.stringify(input.variants), JSON.stringify(input.addons), imageKey, input.active, actor.id, actor.id]);
+      const response = { id, ...input, imageKey, imageUrl: imageKey ? publicImageUrl(imageKey) : null, active: input.active, version: 1 };
+      const event = await writeEvent(connection, actor.id, 'menu', id, 'item_created', { id, categoryId: input.categoryId, name: input.name, imageKey }, ['management', 'cafe_cashier']);
+      await writeAudit(connection, actor.id, 'menu.item_created', 'menu_item', id, null, { name: input.name, priceMinor: input.priceMinor, currency: input.currency, imageKey });
       await saveIdempotent(connection, key, actor.id, 'menu.item.create', response);
       return { response, event };
     });
@@ -218,9 +303,9 @@ register.put('/api/menu/items/:id', manager, async (req, res, next) => {
       if (!cats[0]) throw Object.assign(new Error('Choose an active category.'), { status: 400, code: 'category_not_found' });
       if (input.active) await requireUniformMenuCurrency(connection, input.currency, id);
       await connection.execute('UPDATE menu_items SET category_id=?,name=?,name_ar=?,description=?,price_minor=?,currency=?,variants_json=?,addons_json=?,image_key=?,active=?,updated_by=?,version=version+1 WHERE id=?', [input.categoryId, input.name, input.nameAr || null, input.description || null, input.priceMinor, input.currency, JSON.stringify(input.variants), JSON.stringify(input.addons), imageKey, input.active, actor.id, id]);
-      const response = { id, ...input, imageKey, version: version + 1 };
-      const event = await writeEvent(connection, actor.id, 'menu', id, 'item_updated', { id, name: input.name, priceMinor: input.priceMinor, currency: input.currency }, ['management', 'cafe_cashier']);
-      await writeAudit(connection, actor.id, 'menu.item_updated', 'menu_item', id, { name: before.name, priceMinor: Number(before.price_minor), currency: before.currency, active: Boolean(before.active) }, { name: input.name, priceMinor: input.priceMinor, currency: input.currency, active: input.active });
+      const response = { id, ...input, imageKey, imageUrl: imageKey ? publicImageUrl(imageKey) : null, version: version + 1 };
+      const event = await writeEvent(connection, actor.id, 'menu', id, 'item_updated', { id, name: input.name, priceMinor: input.priceMinor, currency: input.currency, imageKey }, ['management', 'cafe_cashier']);
+      await writeAudit(connection, actor.id, 'menu.item_updated', 'menu_item', id, { name: before.name, priceMinor: Number(before.price_minor), currency: before.currency, active: Boolean(before.active), imageKey: before.image_key || null }, { name: input.name, priceMinor: input.priceMinor, currency: input.currency, active: input.active, imageKey });
       await saveIdempotent(connection, key, actor.id, 'menu.item.update', response);
       return { response, event };
     });

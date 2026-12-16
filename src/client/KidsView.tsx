@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle, Baby, CalendarClock, CheckCircle2, Clock3, CreditCard,
-  Hourglass, MessageCircle, MoreHorizontal, Phone, Plus, Printer, RefreshCw,
-  Save, Search, Sparkles, StickyNote, Ticket, TrendingUp, Users, X,
+  Hourglass, Maximize2, MessageCircle, Minus, MoreHorizontal, Phone, Plus, Printer, RefreshCw,
+  Save, Search, StickyNote, Ticket, TrendingUp, Users, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
 import { brandAssets } from './assets.js';
@@ -11,15 +11,20 @@ import {
   Alert, Badge, Button, Card, EmptyState, Field, Input, Select, SectionTitle, TableWrap, formatDate,
 } from './components.js';
 import {
-  buildTimelineLayout, computeKidsTodayStats, getTicketStatusInfo, matchesTicketSearch,
+  DEFAULT_KIDS_CAPACITY, buildTimelineLayout, computeKidsTodayStats, computeTicketOvertimeSummary, findTicketForEnterSearch,
+  getTicketStatusInfo, matchesTicketSearch, splitActiveAndOvertimeTickets,
 } from './posHelpers.js';
+import {
+  clearOvertimeAlarmForTicket, isKidsAlarmMuted, markOvertimeAlarmFired,
+  playGentleOvertimeChime, setKidsAlarmMuted, triggerOvertimeAlarmOnce, unlockKidsAlarmAudio,
+} from './kidsAlarm.js';
 import { kidsReceiptMarkup, openReceiptPrint, receiptPaperOptions, type ReceiptPaper } from './receiptTemplates.js';
 import type { ViewProps } from './types.js';
 
 const methods = ['cash', 'instapay', 'card', 'other'] as const;
-const durationOptions = Array.from({ length: 48 }, (_, index) => (index + 1) * 30);
-const extensionUnits = [30, 60, 90, 120, 150, 180, 240];
-const KIDS_CAPACITY = 35;
+const MIN_DURATION_MINUTES = 30;
+const MAX_DURATION_MINUTES = 480;
+const KIDS_CAPACITY = DEFAULT_KIDS_CAPACITY;
 
 function durationLabel(minutes: number, lang: 'ar' | 'en') {
   const hours = Math.floor(minutes / 60);
@@ -81,7 +86,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
   const [quote, setQuote] = useState<any>(null);
   const [quoteError, setQuoteError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [extendBy, setExtendBy] = useState<Record<string, string>>({});
   const [now, setNow] = useState(Date.now());
   const [search, setSearch] = useState('');
   const [sessionSearch, setSessionSearch] = useState('');
@@ -97,8 +101,48 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
   const [printPrefsReady, setPrintPrefsReady] = useState(false);
   const [refundAmount, setRefundAmount] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [adjustPreview, setAdjustPreview] = useState<any>(null);
+  const [adjustBusy, setAdjustBusy] = useState(false);
+  const [adjustRefundMethod, setAdjustRefundMethod] = useState<'cash' | 'instapay' | 'card' | 'other'>('cash');
+  const [adjustReason, setAdjustReason] = useState('');
   const [customMessage, setCustomMessage] = useState<Record<string, string>>({});
+  const [expandedView, setExpandedView] = useState<'sessions' | 'timeline' | null>(null);
+  const [postIssueTicket, setPostIssueTicket] = useState<any | null>(null);
+  const [showIssuedPreview, setShowIssuedPreview] = useState(false);
+  const [alarmMuted, setAlarmMuted] = useState(false);
+  const initialExpiredSeededRef = useRef(false);
   const timelineViewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setAlarmMuted(isKidsAlarmMuted());
+    const unlock = () => { unlockKidsAlarmAudio(); };
+    window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!postIssueTicket || !showIssuedPreview) return;
+    const timer = window.setTimeout(() => setShowIssuedPreview(false), 5500);
+    return () => window.clearTimeout(timer);
+  }, [postIssueTicket, showIssuedPreview]);
+
+  useEffect(() => {
+    if (!expandedView && !receiptTarget && !postIssueTicket) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (receiptTarget) setReceiptTarget(null);
+      else if (postIssueTicket) {
+        setPostIssueTicket(null);
+        setShowIssuedPreview(false);
+      } else if (expandedView) setExpandedView(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expandedView, receiptTarget, postIssueTicket]);
 
   const customers = data.customers || [];
   const members = data.memberships?.memberships || [];
@@ -124,8 +168,56 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     return () => window.clearInterval(timer);
   }, []);
 
+  // Gentle once-per-ticket overtime audio alarm when a live ticket crosses expiration
   useEffect(() => {
-    if (drawerTicket) setModalNotes(String(drawerTicket.notes || ''));
+    if (!active.length) return;
+    if (!initialExpiredSeededRef.current) {
+      initialExpiredSeededRef.current = true;
+      for (const ticket of active) {
+        const info = getTicketStatusInfo(ticket, now, graceMinutes);
+        if (info.isExpired) markOvertimeAlarmFired(String(ticket.id));
+      }
+      return;
+    }
+    for (const ticket of active) {
+      const id = String(ticket.id);
+      const info = getTicketStatusInfo(ticket, now, graceMinutes);
+      if (info.isExpired) {
+        const res = triggerOvertimeAlarmOnce(id);
+        if (res.triggered) {
+          notify(
+            lang === 'ar'
+              ? `انتهى وقت تذكرة #${ticketNumber(ticket)} (${ticket.childName}) — بدأت مهلة السماح.`
+              : `Ticket #${ticketNumber(ticket)} (${ticket.childName}) time expired — grace period started.`,
+            'warning',
+          );
+        }
+      } else {
+        // Ticket has positive remaining time (e.g. extended) — allow future expiration chime once
+        clearOvertimeAlarmForTicket(id);
+      }
+    }
+  }, [active, graceMinutes, lang, notify, now]);
+
+  const toggleAlarmMute = () => {
+    unlockKidsAlarmAudio();
+    const next = !alarmMuted;
+    setAlarmMuted(next);
+    setKidsAlarmMuted(next);
+    if (!next) {
+      playGentleOvertimeChime();
+      notify(lang === 'ar' ? 'تم تفعيل تنبيه صوت انتهاء الوقت.' : 'Overtime audio alert enabled.', 'info');
+    } else {
+      notify(lang === 'ar' ? 'تم كتم تنبيه صوت انتهاء الوقت.' : 'Overtime audio alert muted.', 'info');
+    }
+  };
+
+  useEffect(() => {
+    if (drawerTicket) {
+      setModalNotes(String(drawerTicket.notes || ''));
+      setAdjustPreview(null);
+      setAdjustReason('');
+    }
   }, [drawerTicket?.id, drawerTicket?.notes]);
 
   useEffect(() => {
@@ -215,30 +307,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     }
   };
 
-  const preview = async () => {
-    setBusy(true);
-    setQuoteError('');
-    try {
-      const result = await api<any>('/api/public/kids/tickets/preview', {
-        method: 'POST',
-        body: JSON.stringify({
-          durationMinutes: Number(duration),
-          siblings: Number(siblings),
-          companionCount: Number(companions),
-          ...(customerId ? { customerId } : {}),
-          ...(membershipId ? { membershipId } : {}),
-        }),
-      });
-      setQuote(result.quote);
-    } catch (error: any) {
-      setQuote(null);
-      setQuoteError(error.message);
-      notify(error.message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const ticketNumber = (ticket: any) => ticket.dailyNumber ?? ticket.ticketNumber ?? ticket.code;
 
   const createTicket = async (event: FormEvent) => {
@@ -313,6 +381,9 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
         setNotes('');
         setAdvance('0');
         setQuote(null);
+        // Open enlarged Current Sessions view + temporary confirmation preview card beside it
+        setPostIssueTicket(reservedTicket);
+        setShowIssuedPreview(true);
         void refresh();
       }
     } catch (error: any) {
@@ -371,22 +442,63 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     }
   };
 
-  const extend = async (ticket: any) => {
+  const previewDurationAdjust = async (ticket: any, deltaMinutes: number) => {
     if (!guardFinancialOnline()) return;
-    const extraMinutes = Number(extendBy[ticket.id] || 30);
-    if (!Number.isInteger(extraMinutes) || extraMinutes < 30 || extraMinutes > 1440 || extraMinutes % 30 !== 0) {
-      return notify(lang === 'ar' ? 'اختر مدة تمديد بوحدات نصف ساعة.' : 'Choose a valid 30-minute extension increment.', 'error');
+    const nextDuration = Number(ticket.durationMinutes) + deltaMinutes;
+    if (nextDuration < 30 || nextDuration > 1440) {
+      return notify(
+        lang === 'ar' ? 'يجب أن تبقى مدة الجلسة بين 30 دقيقة و 24 ساعة.' : 'Session duration must stay between 30 minutes and 24 hours.',
+        'warning',
+      );
     }
-    const res = await apiAction(
-      () =>
-        api(`/api/public/kids/tickets/${ticket.id}/extend`, {
-          method: 'POST',
-          headers: { 'Idempotency-Key': idempotencyKey() },
-          body: JSON.stringify({ extraMinutes }),
+    setAdjustBusy(true);
+    try {
+      const res = await api<any>(`/api/public/kids/tickets/${ticket.id}/adjust-duration`, {
+        method: 'POST',
+        body: JSON.stringify({ deltaMinutes, preview: true }),
+      });
+      setAdjustPreview(res);
+    } catch (error: any) {
+      notify(error.message || (lang === 'ar' ? 'تعذر احتساب تعديل المدة.' : 'Could not calculate duration adjustment.'), 'error');
+    } finally {
+      setAdjustBusy(false);
+    }
+  };
+
+  const applyDurationAdjust = async (ticket: any, deltaMinutes: number, confirmRefund = false) => {
+    if (!guardFinancialOnline()) return;
+    setAdjustBusy(true);
+    try {
+      const res = await api<any>(`/api/public/kids/tickets/${ticket.id}/adjust-duration`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({
+          deltaMinutes,
+          preview: false,
+          confirmRefund,
+          refundMethod: adjustRefundMethod,
+          ...(adjustReason.trim() ? { reason: adjustReason.trim() } : {}),
         }),
-      lang === 'ar' ? 'تم تمديد وقت التذكرة.' : 'Ticket time extended.',
-    );
-    if (res?.ticket && selectedTicket?.id === ticket.id) setSelectedTicket(res.ticket);
+      });
+      if (res?.ticket) {
+        setSelectedTicket(res.ticket);
+        setAdjustPreview(null);
+        setAdjustReason('');
+        const msg = res.refundedMinor > 0
+          ? (lang === 'ar'
+            ? `تم تقليص المدة وتسجيل استرداد بقيمة ${fmt(res.refundedMinor)}.`
+            : `Duration reduced and refund of ${fmt(res.refundedMinor)} recorded.`)
+          : deltaMinutes > 0
+            ? (lang === 'ar' ? 'تم تمديد وقت التذكرة بنجاح.' : 'Ticket duration extended.')
+            : (lang === 'ar' ? 'تم تقليص وقت التذكرة بنجاح.' : 'Ticket duration reduced.');
+        notify(msg, 'success');
+        await refresh();
+      }
+    } catch (error: any) {
+      notify(error.message || (lang === 'ar' ? 'لم يؤكد الخادم تعديل المدة.' : 'Could not apply duration adjustment.'), 'error');
+    } finally {
+      setAdjustBusy(false);
+    }
   };
 
   const openRefund = (ticket: any) => {
@@ -432,23 +544,49 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     setChildAge(String(next));
   };
 
+  const stepDuration = (deltaMinutes: number) => {
+    const current = Number(duration) || 60;
+    const next = Math.max(MIN_DURATION_MINUTES, Math.min(MAX_DURATION_MINUTES, current + deltaMinutes));
+    if (next !== current) {
+      setDuration(String(next));
+      setQuote(null);
+    }
+  };
+
+  const handleSessionSearchEnter = () => {
+    const q = sessionSearch.trim();
+    if (!q) return;
+    const exactInActive = findTicketForEnterSearch(active, q);
+    if (exactInActive) {
+      setSelectedTicket(exactInActive);
+      return;
+    }
+    const exactInAll = findTicketForEnterSearch(data.tickets || [], q);
+    if (exactInAll && exactInAll.status === 'active') {
+      setSelectedTicket(exactInAll);
+    }
+  };
+
   const kidsStats = useMemo(
     () => computeKidsTodayStats(data.tickets || [], now, graceMinutes, KIDS_CAPACITY),
     [data.tickets, graceMinutes, now],
   );
 
-  // Sort active sessions NEWEST FIRST; support ticket #, child, parent, phone & urgent-alerts toggle
+  // Filter active sessions by search + urgent toggle, then split cleanly into Running Active vs Overtime/Expired
   const matchingActive = useMemo(() => {
-    return [...active]
-      .filter((ticket: any) => {
-        if (onlyUrgent) {
-          const info = getTicketStatusInfo(ticket, now, graceMinutes);
-          if (info.tone === 'safe') return false;
-        }
-        return matchesTicketSearch(ticket, sessionSearch);
-      })
-      .sort((a: any, b: any) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
+    return [...active].filter((ticket: any) => {
+      if (onlyUrgent) {
+        const info = getTicketStatusInfo(ticket, now, graceMinutes);
+        if (info.tone === 'safe') return false;
+      }
+      return matchesTicketSearch(ticket, sessionSearch);
+    });
   }, [active, graceMinutes, now, onlyUrgent, sessionSearch]);
+
+  const { running: runningSessions, overtime: overtimeSessions } = useMemo(
+    () => splitActiveAndOvertimeTickets(matchingActive, now, graceMinutes),
+    [matchingActive, now, graceMinutes],
+  );
 
   // Quick timeline strip: urgent / soonest-to-exit first
   const timelineSummaryTickets = useMemo(
@@ -549,7 +687,8 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [checkoutTarget, drawerTicket, receiptTarget, refundTarget]);
 
-  const drawerInfo = drawerTicket ? getTicketStatusInfo(drawerTicket, now, graceMinutes) : null;
+  const drawerOvertime = drawerTicket ? computeTicketOvertimeSummary(drawerTicket, now, pricing) : null;
+  const drawerInfo = drawerOvertime?.info ?? null;
   const drawerDueMinor = drawerTicket ? Math.max(0, Number(drawerTicket.totalMinor || 0) - Number(drawerTicket.paidMinor || 0)) : 0;
   const ringRadius = 31;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -598,7 +737,13 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
             <input
               value={sessionSearch}
               onChange={(event) => setSessionSearch(event.target.value)}
-              placeholder={lang === 'ar' ? 'ابحث عن طفل، تذكرة، أو هاتف…' : 'Search child, ticket #, or phone…'}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  handleSessionSearchEnter();
+                }
+              }}
+              placeholder={lang === 'ar' ? 'ابحث #رقم أو طفل أو هاتف ثم Enter…' : 'Search #ticket, child, or phone (Enter)…'}
               maxLength={191}
             />
             {sessionSearch && (
@@ -607,6 +752,16 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
               </button>
             )}
           </label>
+          <button
+            type="button"
+            className={`kids-alarm-toggle-btn${alarmMuted ? ' is-muted' : ' is-active'}`}
+            onClick={toggleAlarmMute}
+            aria-pressed={!alarmMuted}
+            title={alarmMuted ? (lang === 'ar' ? 'تنبيه الصوت مكتوم — اضغط للتفعيل' : 'Overtime chime muted — click to enable') : (lang === 'ar' ? 'تنبيه الصوت مفعل — اضغط للكتم' : 'Overtime chime active — click to mute')}
+          >
+            {alarmMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            <span>{alarmMuted ? (lang === 'ar' ? 'صامت' : 'Muted') : (lang === 'ar' ? 'جرس الانتهاء' : 'Alarm On')}</span>
+          </button>
           <span className="pos-cashier-tag">
             <span>{text('staff')}:</span>
             <b>{user.username || user.name}</b>
@@ -618,39 +773,94 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
         </div>
       </header>
 
+      {/* Compact Animated Occupancy Strip (Default Capacity = 75) */}
+      <section className="kids-occupancy-strip pp-fade-up" aria-label={lang === 'ar' ? 'مؤشر إشغال منطقة الأطفال' : 'Kids Area Occupancy Tracker'}>
+        <div className="kids-occ-metrics">
+          <div className="kids-occ-pill">
+            <small>{lang === 'ar' ? 'الأطفال بالداخل' : 'Active Children'}</small>
+            <strong>{kidsStats.insideChildren}</strong>
+          </div>
+          <div className="kids-occ-pill">
+            <small>{lang === 'ar' ? 'السعة المتاحة' : 'Available'}</small>
+            <strong style={{ color: '#10B981' }}>{Math.max(0, kidsStats.capacity - kidsStats.insideChildren)} / {kidsStats.capacity}</strong>
+          </div>
+          <div className="kids-occ-pill">
+            <small>{lang === 'ar' ? 'نسبة الإشغال' : 'Occupancy'}</small>
+            <strong style={{ color: kidsStats.occupancyPct >= 85 ? '#DC2626' : kidsStats.occupancyPct >= 60 ? '#D97706' : '#1456E8' }}>
+              {kidsStats.occupancyPct}%
+            </strong>
+          </div>
+          <div className="kids-occ-pill">
+            <small>{lang === 'ar' ? 'قريبة الانتهاء' : 'Near Expiry'}</small>
+            <strong style={{ color: '#D97706' }}>{kidsStats.approachingCount}</strong>
+          </div>
+          <div className="kids-occ-pill">
+            <small>{lang === 'ar' ? 'منتهية / إضافي' : 'Overtime'}</small>
+            <strong style={{ color: kidsStats.expiredCount > 0 ? '#DC2626' : 'var(--muted)' }}>{kidsStats.expiredCount}</strong>
+          </div>
+        </div>
+        <div className="kids-occ-bar-wrap" aria-hidden="true">
+          <div
+            className={`kids-occ-bar-fill${kidsStats.occupancyPct >= 85 ? ' is-high' : kidsStats.occupancyPct >= 60 ? ' is-mid' : ''}`}
+            style={{ width: `${Math.max(2, kidsStats.occupancyPct)}%` }}
+          />
+        </div>
+      </section>
+
       {!data.bootstrap?.pricing && (
         <Alert kind="warning">
           {lang === 'ar' ? 'يجب على المدير إعداد السعر الأول قبل استقبال التذاكر.' : 'A manager must configure pricing intervals before selling tickets.'}
         </Alert>
       )}
 
-      {/* Split Workspace: Registration Card | Current Sessions + Timeline */}
+      {/* Split Workspace: 3D Thermal Ticket Printer Machine | Current Sessions + Timeline */}
       <div className="kids-pos-split">
-        {/* Left/Start: Ticket Registration Card */}
-        <section className="kids-reg-card">
-          <SectionTitle extra={<Badge kind="info">#{active.length + 1}</Badge>}>
-            <Ticket size={17} />{text('newTicket')}
-          </SectionTitle>
-
-          {/* Live Booking Summary Banner */}
-          <div className="kids-reg-summary">
-            <div className="kids-reg-summary-head">
-              <Badge kind="info">{durationLabel(Number(duration || 60), lang)} · {text(method)}</Badge>
-              <strong style={{ fontSize: '.9rem' }}>
-                {childName.trim() || (lang === 'ar' ? 'زائر جديد' : 'New Guest')}
-                {childAge ? ` · ${childAge} ${lang === 'ar' ? 'سنة' : 'yrs'}` : ''}
-              </strong>
-            </div>
-            <div className="kids-reg-summary-rows">
-              <span>
-                {lang === 'ar' ? 'الدخول ← الخروج' : 'Entry → Exit'}: {clockTime(now)} → {clockTime(previewExitIso)}
-                {Number(siblings) > 0 ? ` · +${siblings} ${text('siblings')}` : ''}
-              </span>
-              <strong>{quote ? fmt(quote.totalMinor) : '—'}</strong>
-            </div>
+        {/* Realistic 3D Thermal Ticket Printer Machine (Reference IMG_0054) */}
+        <section className="kids-machine-shell">
+          <div className="kids-machine-top-bar">
+            <span className="kids-machine-ticket-badge">#{active.length + 1}</span>
+            <h2 className="kids-machine-title">
+              <Ticket size={16} />{text('newTicket')}
+            </h2>
           </div>
 
-          <form className="form-grid" onSubmit={createTicket}>
+          {/* 3D Dark Metallic Printer Housing */}
+          <div className="kids-machine-head" aria-hidden="true">
+            <div className="kids-machine-bezel">
+              <span className="kids-machine-feed-btn">
+                <i /><i /><i />
+              </span>
+              <div className="kids-machine-plate" dir="ltr">
+                <span>PLAYPAUSE</span>
+              </div>
+              <span className="kids-machine-led" />
+            </div>
+            <div className="kids-machine-slot" />
+          </div>
+
+          {/* Emerging Crisp Thermal Receipt Form */}
+          <div className="kids-machine-paper-wrap">
+            <div className="kids-machine-paper">
+              {/* Single Compact Live Price & Entry/Exit Preview Strip */}
+              <div className="kids-machine-receipt-summary">
+                <div className="kids-machine-summary-row">
+                  <strong className="kids-machine-guest-name">
+                    {childName.trim() || (lang === 'ar' ? 'زائر جديد' : 'New Guest')}
+                    {childAge ? ` · ${childAge}${lang === 'ar' ? 'س' : 'y'}` : ''}
+                  </strong>
+                  <span className="kids-machine-meta-pill">{durationLabel(Number(duration || 60), lang)} · {text(method)}</span>
+                </div>
+                <div className="kids-machine-summary-row">
+                  <span className="kids-machine-price-live">{quote ? fmt(quote.totalMinor) : '—'}</span>
+                  <small className="kids-machine-time-window">
+                    {lang === 'ar' ? 'الدخول ← الخروج' : 'In → Out'}: {clockTime(now)} — {clockTime(previewExitIso)}
+                    {Number(siblings) > 0 ? ` · +${siblings}` : ''}
+                  </small>
+                </div>
+                {quoteError && <Alert kind="error">{quoteError}</Alert>}
+              </div>
+
+              <form id="kids-ticket-machine-form" className="form-grid kids-machine-form-grid" onSubmit={createTicket}>
             <Field label={text('child')}>
               <Input value={childName} onChange={(event) => setChildName(event.target.value)} required maxLength={191} autoComplete="off" />
             </Field>
@@ -698,13 +908,34 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                 </Select>
               </Field>
             )}
-            <Field label={text('duration')}>
-              <Select value={duration} onChange={(event) => { setDuration(event.target.value); setQuote(null); }} required>
-                {durationOptions.map((minutes) => (
-                  <option key={minutes} value={minutes}>{durationLabel(minutes, lang)}</option>
-                ))}
-              </Select>
-            </Field>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <Field label={text('duration')}>
+                <div className="kids-duration-stepper" role="group" aria-label={text('duration')}>
+                  <button
+                    type="button"
+                    className="kids-duration-step-btn"
+                    aria-label={lang === 'ar' ? 'تقليل 30 دقيقة' : 'Decrease by 30 minutes'}
+                    disabled={Number(duration) <= MIN_DURATION_MINUTES}
+                    onClick={() => stepDuration(-30)}
+                  >
+                    <Minus size={18} />
+                  </button>
+                  <div className="kids-duration-display">
+                    <strong>{durationLabel(Number(duration || 60), lang)}</strong>
+                    <small>{lang === 'ar' ? 'تعديل سريع ±30 دقيقة' : 'Quick step ±30 min'}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="kids-duration-step-btn"
+                    aria-label={lang === 'ar' ? 'زيادة 30 دقيقة' : 'Increase by 30 minutes'}
+                    disabled={Number(duration) >= MAX_DURATION_MINUTES}
+                    onClick={() => stepDuration(30)}
+                  >
+                    <Plus size={18} />
+                  </button>
+                </div>
+              </Field>
+            </div>
             <Field label={text('siblings')}>
               <Input type="number" min="0" max="20" step="1" value={siblings} onChange={(event) => setSiblingCount(event.target.value)} />
             </Field>
@@ -751,17 +982,23 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                 ))}
               </Select>
             </div>
-
-            <div style={{ gridColumn: '1 / -1', display: 'grid', gap: 8 }}>
-              <Button kind="primary" type="submit" className="kids-submit-cta" loading={busy} disabled={!data.bootstrap?.pricing || network === 'offline'}>
-                {autoPrint ? <Printer size={16} /> : <Ticket size={16} />}
-                {autoPrint ? (lang === 'ar' ? 'تسجيل وطباعة التذكرة الآن' : 'Reserve & Print Ticket') : text('newTicket')}
-              </Button>
-              <Button kind="quiet" type="button" onClick={() => void preview()} loading={busy}>
-                <Sparkles size={14} />{text('previewPrice')}
-              </Button>
-            </div>
           </form>
+            </div>
+            <div className="kids-machine-paper-serrated" aria-hidden="true" />
+          </div>
+
+          {/* Full-Width Blue Primary Action Button Below Thermal Paper (matching IMG_0054) */}
+          <Button
+            kind="primary"
+            type="submit"
+            form="kids-ticket-machine-form"
+            className="kids-submit-cta kids-machine-submit"
+            loading={busy}
+            disabled={!data.bootstrap?.pricing || network === 'offline'}
+          >
+            {autoPrint ? <Printer size={16} /> : <Ticket size={16} />}
+            {autoPrint ? (lang === 'ar' ? 'تسجيل وطباعة التذكرة الآن' : 'Reserve & Print Ticket') : text('newTicket')}
+          </Button>
 
           {lastReservedTicket && (
             <div className="last-ticket-print-strip" role="status">
@@ -779,38 +1016,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
               </div>
             </div>
           )}
-
-          {quoteError && <Alert kind="error">{quoteError}</Alert>}
-          {quote && (
-            <div className="quote-panel">
-              <div><span>{text('quote')}</span><strong>{fmt(quote.totalMinor)}</strong></div>
-              <p>
-                {lang === 'ar'
-                  ? `الأساسي ${fmt(quote.baseMinor)} · الخصم ${fmt(quote.discountMinor)}${quote.vatEnabled ? ` · الضريبة (${quote.vatPercent}%) ${fmt(quote.vatMinor || 0)}` : ''} · الأطفال ${quote.headCount}`
-                  : `Base ${fmt(quote.baseMinor)} · Discount ${fmt(quote.discountMinor)}${quote.vatEnabled ? ` · VAT (${quote.vatPercent}%) ${fmt(quote.vatMinor || 0)}` : ''} · ${quote.headCount} child(ren)`}
-              </p>
-            </div>
-          )}
-
-          <details className="ticket-preview-stub">
-            <summary style={{ cursor: 'pointer', fontWeight: 750, fontSize: '.82rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>{lang === 'ar' ? 'معاينة التذكرة الرسمية' : 'Official ticket preview'}</span>
-              <span className="ticket-stub-num">#{active.length + 1}</span>
-            </summary>
-            <div className="ticket-stub-rows" style={{ marginTop: 10 }}>
-              <div><span>{lang === 'ar' ? 'اسم الطفل:' : 'Child:'}</span><strong>{childName || '—'}</strong></div>
-              <div><span>{lang === 'ar' ? 'عدد الأطفال:' : 'Count:'}</span><strong>{1 + (Number(siblings) || 0)}</strong></div>
-              <div><span>{lang === 'ar' ? 'ولي الأمر:' : 'Guardian:'}</span><strong>{parentName || '—'}</strong></div>
-              <div><span>{lang === 'ar' ? 'الهاتف:' : 'Phone:'}</span><strong>{phone || '—'}</strong></div>
-              <div><span>{lang === 'ar' ? 'الدخول:' : 'Entry:'}</span><strong>{clockTime(now)}</strong></div>
-              <div><span>{lang === 'ar' ? 'الخروج:' : 'Exit:'}</span><strong>{clockTime(previewExitIso)}</strong></div>
-            </div>
-            {notes.trim() && (
-              <div className="subtle-note" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
-                <StickyNote size={13} />{notes}
-              </div>
-            )}
-          </details>
         </section>
 
         {/* Right/End: Current Sessions Live List + Interactive Chronological Timeline */}
@@ -825,6 +1030,15 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                     </Button>
                   )}
                   <Badge kind="success">{matchingActive.length} · Live</Badge>
+                  <Button
+                    kind="quiet"
+                    type="button"
+                    aria-label={text('expandView')}
+                    title={text('expandView')}
+                    onClick={() => setExpandedView('sessions')}
+                  >
+                    <Maximize2 size={14} />
+                  </Button>
                 </div>
               }
             >
@@ -836,68 +1050,209 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                 title={active.length ? (lang === 'ar' ? 'لا توجد جلسات مطابقة' : 'No matching sessions') : (lang === 'ar' ? 'لا توجد جلسات حالية' : 'No current sessions')}
               />
             ) : (
-              <div className="kids-session-cards">
-                {matchingActive.map((ticket: any) => {
-                  const info = getTicketStatusInfo(ticket, now, graceMinutes);
-                  const phoneNumber = String(ticket.parentPhone || '');
-                  const number = ticketNumber(ticket);
-                  const collectionMessage = lang === 'ar'
-                    ? `مرحباً ${guardianName(ticket)}، نرجو الحضور لاستلام ${ticket.childName} من PLAYPAUSE.`
-                    : `Hello ${guardianName(ticket)}, please come to collect ${ticket.childName} from PLAYPAUSE.`;
-                  const statusToneBadge = info.tone === 'safe' ? 'success' : info.tone === 'warning' ? 'warning' : 'danger';
-                  const initial = String(ticket.childName || '?').trim().slice(0, 1).toUpperCase();
-
-                  return (
-                    <div key={ticket.id} className={`kids-session-row tone-${info.tone}`}>
-                      <button type="button" className="kids-child-cell" onClick={() => setSelectedTicket(ticket)}>
-                        <span className="kids-child-avatar">{initial}</span>
-                        <span className="kids-child-meta">
-                          <b>{ticket.childName}</b>
-                          <small>
-                            #{number}
-                            {Number(ticket.siblings || 0) > 0 ? ` · +${ticket.siblings}` : ''}
-                            {ticket.childAge != null ? ` · ${ticket.childAge}${lang === 'ar' ? 'س' : 'y'}` : ''}
-                          </small>
-                        </span>
-                      </button>
-
-                      <span className="kids-row-phone">{phoneNumber || '—'}</span>
-                      <span className="kids-row-guardian">{guardianName(ticket)}</span>
-                      <span className="kids-row-countdown">{statusTextFor(ticket)}</span>
-
-                      <Badge kind={statusToneBadge}>{statusBadgeText(info)}</Badge>
-
-                      <div className="kids-row-actions">
-                        {phoneNumber && (
-                          <a className="kids-icon-action" href={`tel:${phoneNumber}`} title={lang === 'ar' ? 'اتصال' : 'Call'} aria-label={`Call ${ticket.childName}`}>
-                            <Phone size={14} />
-                          </a>
-                        )}
-                        {phoneNumber && (
-                          <a
-                            className="kids-icon-action wa"
-                            href={messageLink(ticket, collectionMessage)}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="WhatsApp"
-                            aria-label={`WhatsApp ${ticket.childName}`}
-                          >
-                            <MessageCircle size={14} />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          className="kids-icon-action"
-                          title={text('ticketDetails')}
-                          aria-label={`Details ${ticket.childName}`}
-                          onClick={() => setSelectedTicket(ticket)}
-                        >
-                          <MoreHorizontal size={15} />
-                        </button>
-                      </div>
+              <div className="kids-sessions-split-stack">
+                {/* Section A — Running Active Sessions (sorted by remaining time ascending) */}
+                <div className="kids-active-section">
+                  <div className="kids-section-subhead">
+                    <span>
+                      <CheckCircle2 size={14} style={{ color: 'var(--success)' }} />
+                      {lang === 'ar' ? 'الجلسات النشطة الجارية' : 'Active Running Sessions'}
+                    </span>
+                    <Badge kind="success">{runningSessions.length}</Badge>
+                  </div>
+                  {runningSessions.length === 0 ? (
+                    <div className="subtle-note" style={{ padding: '6px 4px', fontSize: '0.8rem' }}>
+                      {lang === 'ar' ? 'لا توجد جلسات جارية ضمن الوقت المحجوز.' : 'No sessions currently within booked time.'}
                     </div>
-                  );
-                })}
+                  ) : (
+                    <div className="kids-session-cards">
+                      {runningSessions.map((ticket: any) => {
+                        const info = getTicketStatusInfo(ticket, now, graceMinutes);
+                        const phoneNumber = String(ticket.parentPhone || '');
+                        const number = ticketNumber(ticket);
+                        const collectionMessage = lang === 'ar'
+                          ? `مرحباً ${guardianName(ticket)}، نرجو الحضور لاستلام ${ticket.childName} من PLAYPAUSE.`
+                          : `Hello ${guardianName(ticket)}, please come to collect ${ticket.childName} from PLAYPAUSE.`;
+                        const statusToneBadge = info.tone === 'safe' ? 'success' : 'warning';
+                        const initial = String(ticket.childName || '?').trim().slice(0, 1).toUpperCase();
+
+                        return (
+                          <div
+                            key={ticket.id}
+                            role="button"
+                            tabIndex={0}
+                            className={`kids-session-row is-clickable tone-${info.tone}`}
+                            onClick={() => setSelectedTicket(ticket)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedTicket(ticket);
+                              }
+                            }}
+                          >
+                            <div className="kids-child-cell">
+                              <span className="kids-child-avatar">{initial}</span>
+                              <span className="kids-child-meta">
+                                <b>{ticket.childName}</b>
+                                <small>
+                                  #{number}
+                                  {Number(ticket.siblings || 0) > 0 ? ` · +${ticket.siblings}` : ''}
+                                  {ticket.childAge != null ? ` · ${ticket.childAge}${lang === 'ar' ? 'س' : 'y'}` : ''}
+                                </small>
+                              </span>
+                            </div>
+
+                            <span className="kids-row-phone">{phoneNumber || '—'}</span>
+                            <span className="kids-row-guardian">{guardianName(ticket)}</span>
+                            <span className="kids-row-countdown">{statusTextFor(ticket)}</span>
+
+                            <Badge kind={statusToneBadge}>{statusBadgeText(info)}</Badge>
+
+                            <div className="kids-row-actions">
+                              {phoneNumber && (
+                                <a
+                                  className="kids-icon-action"
+                                  href={`tel:${phoneNumber}`}
+                                  title={lang === 'ar' ? 'اتصال' : 'Call'}
+                                  aria-label={`Call ${ticket.childName}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <Phone size={14} />
+                                </a>
+                              )}
+                              {phoneNumber && (
+                                <a
+                                  className="kids-icon-action wa"
+                                  href={messageLink(ticket, collectionMessage)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="WhatsApp"
+                                  aria-label={`WhatsApp ${ticket.childName}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <MessageCircle size={14} />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                className="kids-icon-action"
+                                title={text('ticketDetails')}
+                                aria-label={`Details ${ticket.childName}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedTicket(ticket);
+                                }}
+                              >
+                                <MoreHorizontal size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section B — Overtime / Expired Sessions (Distinct Red Identity) */}
+                {overtimeSessions.length > 0 && (
+                  <div className="kids-overtime-section" role="region" aria-label={lang === 'ar' ? 'الجلسات المنتهية والوقت الإضافي' : 'Overtime & Expired Sessions'}>
+                    <div className="kids-overtime-header">
+                      <h3>
+                        <AlertTriangle size={16} />
+                        {lang === 'ar' ? 'الجلسات المنتهية / الوقت الإضافي' : 'Overtime / Expired Sessions'}
+                      </h3>
+                      <Badge kind="danger">{overtimeSessions.length}</Badge>
+                    </div>
+                    <div className="kids-session-cards">
+                      {overtimeSessions.map((ticket: any) => {
+                        const ot = computeTicketOvertimeSummary(ticket, now, pricing);
+                        const phoneNumber = String(ticket.parentPhone || '');
+                        const number = ticketNumber(ticket);
+                        const collectionMessage = lang === 'ar'
+                          ? `مرحباً ${guardianName(ticket)}، انتهى وقت ${ticket.childName} في PLAYPAUSE ونرجو الحضور للاستلام.`
+                          : `Hello ${guardianName(ticket)}, ${ticket.childName}'s session at PLAYPAUSE has ended. Please come for pickup.`;
+                        const initial = String(ticket.childName || '?').trim().slice(0, 1).toUpperCase();
+
+                        return (
+                          <div
+                            key={ticket.id}
+                            role="button"
+                            tabIndex={0}
+                            className="kids-session-row kids-overtime-row is-clickable tone-expired"
+                            onClick={() => setSelectedTicket(ticket)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedTicket(ticket);
+                              }
+                            }}
+                          >
+                            <div className="kids-child-cell">
+                              <span className="kids-child-avatar">{initial}</span>
+                              <span className="kids-child-meta">
+                                <b>{ticket.childName}</b>
+                                <small>
+                                  #{number} · +{ot.overdueMinutes}{lang === 'ar' ? ' د' : 'm'}
+                                  {ot.overtimeMinutes > 0 ? ` (${lang === 'ar' ? 'إضافي' : 'OT'} +${ot.overtimeMinutes}${lang === 'ar' ? ' د' : 'm'})` : ''}
+                                </small>
+                              </span>
+                            </div>
+
+                            <span className="kids-row-phone">{phoneNumber || '—'}</span>
+                            <span className="kids-row-guardian">{guardianName(ticket)}</span>
+                            <span className="kids-row-countdown">
+                              {statusTextFor(ticket)}
+                              {ot.totalOvertimeFeeMinor > 0 ? ` · +${fmt(ot.totalOvertimeFeeMinor)}` : ''}
+                            </span>
+
+                            <span className="kids-overtime-due-pill">
+                              {ot.remainingBalanceMinor > 0 ? fmt(ot.remainingBalanceMinor) : statusBadgeText(ot.info)}
+                            </span>
+
+                            <div className="kids-row-actions">
+                              {phoneNumber && (
+                                <a
+                                  className="kids-icon-action"
+                                  href={`tel:${phoneNumber}`}
+                                  title={lang === 'ar' ? 'اتصال' : 'Call'}
+                                  aria-label={`Call ${ticket.childName}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <Phone size={14} />
+                                </a>
+                              )}
+                              {phoneNumber && (
+                                <a
+                                  className="kids-icon-action wa"
+                                  href={messageLink(ticket, collectionMessage)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="WhatsApp"
+                                  aria-label={`WhatsApp ${ticket.childName}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <MessageCircle size={14} />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                className="kids-icon-action"
+                                title={text('ticketDetails')}
+                                aria-label={`Details ${ticket.childName}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedTicket(ticket);
+                                }}
+                              >
+                                <MoreHorizontal size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -912,6 +1267,15 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                   </span>
                   <Button kind="quiet" onClick={jumpTimelineToNow}>
                     <Clock3 size={14} />{text('jumpToNow')}
+                  </Button>
+                  <Button
+                    kind="quiet"
+                    type="button"
+                    aria-label={text('expandView')}
+                    title={text('expandView')}
+                    onClick={() => setExpandedView('timeline')}
+                  >
+                    <Maximize2 size={14} />
                   </Button>
                 </div>
               }
@@ -1069,202 +1433,457 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
         )}
       </Card>
 
-      {/* Ticket Details Slide-Over Drawer */}
-      {drawerTicket && drawerInfo && (
+      {/* Expandable Glassmorphism Modal for Current Sessions & Kids Timeline */}
+      {expandedView && (
         <div
-          className="ticket-drawer-backdrop"
+          className="pp-launcher-backdrop"
+          role="presentation"
+          onClick={(e) => { if (e.target === e.currentTarget) setExpandedView(null); }}
+        >
+          <section className="kids-expand-modal" role="dialog" aria-modal="true" aria-labelledby="kids-expand-title">
+            <div className="pp-launcher-head">
+              <div className="pp-launcher-title" id="kids-expand-title">
+                {expandedView === 'sessions' ? <Users size={19} style={{ color: 'var(--primary)' }} /> : <CalendarClock size={19} style={{ color: 'var(--primary)' }} />}
+                <span>{expandedView === 'sessions' ? text('currentSessions') : text('kidsTimeline')}</span>
+                <Badge kind="success">{matchingActive.length} · Live</Badge>
+              </div>
+              <div className="inline-actions">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 220 }}>
+                  <Search size={14} style={{ color: 'var(--muted)' }} />
+                  <Input
+                    value={sessionSearch}
+                    onChange={(e) => setSessionSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const found = findTicketForEnterSearch(active, sessionSearch);
+                        if (found) {
+                          setExpandedView(null);
+                          setSelectedTicket(found);
+                        }
+                      }
+                    }}
+                    placeholder={lang === 'ar' ? 'بحث بالرقم أو الاسم أو الهاتف…' : 'Search ticket #, name, phone…'}
+                  />
+                </div>
+                <button type="button" className="icon-button" aria-label={text('close')} onClick={() => setExpandedView(null)}>
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="kids-expand-body">
+              {expandedView === 'sessions' ? (
+                matchingActive.length === 0 ? (
+                  <EmptyState title={lang === 'ar' ? 'لا توجد جلسات مطابقة' : 'No matching sessions'} />
+                ) : (
+                  <div className="kids-session-cards">
+                    {matchingActive.map((ticket: any) => {
+                      const info = getTicketStatusInfo(ticket, now, graceMinutes);
+                      const phoneNumber = String(ticket.parentPhone || '');
+                      const number = ticketNumber(ticket);
+                      const statusToneBadge = info.tone === 'safe' ? 'success' : info.tone === 'warning' ? 'warning' : 'danger';
+                      const initial = String(ticket.childName || '?').trim().slice(0, 1).toUpperCase();
+                      return (
+                        <div
+                          key={ticket.id}
+                          role="button"
+                          tabIndex={0}
+                          className={`kids-session-row is-clickable tone-${info.tone}`}
+                          onClick={() => { setExpandedView(null); setSelectedTicket(ticket); }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedView(null);
+                              setSelectedTicket(ticket);
+                            }
+                          }}
+                        >
+                          <div className="kids-child-cell">
+                            <span className="kids-child-avatar">{initial}</span>
+                            <span className="kids-child-meta">
+                              <b>{ticket.childName}</b>
+                              <small>#{number} · {formatDate(ticket.startedAt, lang)} → {formatDate(ticket.expectedEndAt, lang)}</small>
+                            </span>
+                          </div>
+                          <span className="kids-row-phone">{phoneNumber || '—'}</span>
+                          <span className="kids-row-guardian">{guardianName(ticket)}</span>
+                          <span className="kids-row-countdown">{statusTextFor(ticket)}</span>
+                          <Badge kind={statusToneBadge}>{statusBadgeText(info)}</Badge>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                <div className="kids-timeline-viewport" dir="ltr" style={{ maxHeight: '68vh' }}>
+                  <div className="kids-timeline-canvas" style={{ minWidth: 960 }}>
+                    <div className="kids-timeline-axis">
+                      {timelineLayout.ticks.map((tick) => (
+                        <span
+                          key={tick.timeMs}
+                          className={`kids-timeline-tick${tick.major ? ' major' : ''}`}
+                          style={{ left: `${tick.percent}%` }}
+                        >
+                          {clockTime(tick.timeMs)}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="kids-timeline-now-line" style={{ left: `${timelineLayout.nowPercent}%` }}>
+                      <span className="kids-timeline-now-dot" />
+                    </div>
+                    <div className="kids-timeline-lanes">
+                      {Array.from({ length: timelineLayout.laneCount }, (_, laneIdx) => {
+                        const laneBlocks = timelineLayout.blocks.filter((b) => b.laneIndex === laneIdx);
+                        return (
+                          <div key={laneIdx} className="kids-timeline-lane">
+                            {laneBlocks.map((block) => (
+                              <button
+                                type="button"
+                                key={block.id}
+                                className={`kids-timeline-block tone-${block.tone}`}
+                                style={{ left: `${block.leftPercent}%`, width: `${block.widthPercent}%` }}
+                                onClick={() => { setExpandedView(null); setSelectedTicket(block.ticket); }}
+                              >
+                                <span className="block-name">#{ticketNumber(block.ticket)} {block.ticket.childName}</span>
+                                <span className="block-time">{clockTime(block.startMs)}→{clockTime(block.endMs)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Centered Wide Horizontal Ticket Details Modal */}
+      {drawerTicket && drawerInfo && drawerOvertime && (
+        <div
+          className="kids-ticket-modal-backdrop"
           role="presentation"
           onClick={(event) => { if (event.target === event.currentTarget) setSelectedTicket(null); }}
         >
-          <aside className="ticket-drawer" role="dialog" aria-modal="true" aria-labelledby="ticket-drawer-title">
+          <section className="kids-ticket-modal" role="dialog" aria-modal="true" aria-labelledby="ticket-drawer-title">
             <header className="ticket-drawer-header">
               <h2 id="ticket-drawer-title">
                 <Ticket size={18} />
                 {text('ticketDetails')} · #{ticketNumber(drawerTicket)}
+                <Badge kind={drawerInfo.tone === 'safe' ? 'success' : drawerInfo.tone === 'warning' ? 'warning' : 'danger'}>
+                  {statusBadgeText(drawerInfo)}
+                </Badge>
               </h2>
               <button type="button" className="icon-button" aria-label={text('close')} onClick={() => setSelectedTicket(null)}>
                 <X size={18} />
               </button>
             </header>
 
-            {/* Hero + Circular Progress Ring */}
-            <div className="ticket-drawer-hero">
-              <div className="ticket-drawer-child">
-                <span className="ticket-drawer-child-avatar">
-                  {String(drawerTicket.childName || '?').trim().slice(0, 1).toUpperCase()}
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <strong>{drawerTicket.childName}</strong>
-                  <small>{drawerTicket.parentPhone || guardianName(drawerTicket)}</small>
-                  {drawerTicket.siblingNames?.length > 0 && (
-                    <span className="subtle-note" style={{ display: 'block', fontSize: '.74rem' }}>
-                      {text('siblings')}: {drawerTicket.siblingNames.join('، ')}
+            <div className="kids-modal-grid">
+              {/* Column 1: Hero + Ring + Prominent Additional Time & Additional Amount Due KPIs + Timing Grid */}
+              <div className="kids-modal-col">
+                <div className="ticket-drawer-hero">
+                  <div className="ticket-drawer-child">
+                    <span className="ticket-drawer-child-avatar">
+                      {String(drawerTicket.childName || '?').trim().slice(0, 1).toUpperCase()}
                     </span>
-                  )}
+                    <div style={{ minWidth: 0 }}>
+                      <strong>{drawerTicket.childName}</strong>
+                      <small>{drawerTicket.parentPhone || guardianName(drawerTicket)}</small>
+                      {drawerTicket.siblingNames?.length > 0 && (
+                        <span className="subtle-note" style={{ display: 'block', fontSize: '.74rem' }}>
+                          {text('siblings')}: {drawerTicket.siblingNames.join('، ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="drawer-countdown-box">
+                    <div className="drawer-ring-wrap">
+                      <svg viewBox="0 0 76 76" aria-hidden="true">
+                        <circle cx="38" cy="38" r={ringRadius} fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="6" />
+                        <circle
+                          cx="38"
+                          cy="38"
+                          r={ringRadius}
+                          fill="none"
+                          stroke={ringColor}
+                          strokeWidth="6"
+                          strokeLinecap="round"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringOffset}
+                        />
+                      </svg>
+                      <span className="drawer-ring-label">
+                        <b>{ringClockText(drawerInfo.remainingMs)}</b>
+                        <small>{text('timeLeft')}</small>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Two Prominent Overtime & Balance KPIs */}
+                <div className="kids-overtime-kpi-pair">
+                  <div className={`kids-overtime-kpi-card${drawerOvertime.overdueMinutes > 0 ? ' is-alert' : ''}`}>
+                    <small><Clock3 size={13} />{lang === 'ar' ? 'الوقت الإضافي المستهلك' : 'Additional Time'}</small>
+                    <strong>
+                      {drawerOvertime.overtimeMinutes > 0
+                        ? `+${drawerOvertime.overtimeMinutes} ${lang === 'ar' ? 'دقيقة' : 'min'}`
+                        : drawerInfo.isGrace
+                          ? `${lang === 'ar' ? 'سماح' : 'Grace'} (${drawerOvertime.overdueMinutes} ${lang === 'ar' ? 'د' : 'm'})`
+                          : `0 ${lang === 'ar' ? 'دقيقة' : 'min'}`}
+                    </strong>
+                    <span className="subtle-note" style={{ fontSize: '0.72rem' }}>
+                      {drawerOvertime.dueIntervals > 0
+                        ? (lang === 'ar' ? `${drawerOvertime.dueIntervals} شريحة وقت إضافي (×30 د)` : `${drawerOvertime.dueIntervals} × 30m overtime blocks`)
+                        : (lang === 'ar' ? 'ضمن الوقت المحجوز / السماح' : 'Within booked / grace time')}
+                    </span>
+                  </div>
+                  <div className={`kids-overtime-kpi-card${drawerOvertime.remainingBalanceMinor > 0 ? ' is-alert' : ''}`}>
+                    <small><CreditCard size={13} />{lang === 'ar' ? 'المبلغ الإضافي المستحق' : 'Additional Amount Due'}</small>
+                    <strong>{fmt(drawerOvertime.remainingBalanceMinor)}</strong>
+                    <span className="subtle-note" style={{ fontSize: '0.72rem' }}>
+                      {drawerOvertime.totalOvertimeFeeMinor > 0
+                        ? (lang === 'ar' ? `شامل رسوم إضافية ${fmt(drawerOvertime.totalOvertimeFeeMinor)}` : `Incl. overtime fee ${fmt(drawerOvertime.totalOvertimeFeeMinor)}`)
+                        : (lang === 'ar' ? `المدفوع: ${fmt(drawerTicket.paidMinor)} من ${fmt(drawerTicket.totalMinor)}` : `Paid ${fmt(drawerTicket.paidMinor)} of ${fmt(drawerTicket.totalMinor)}`)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Clean Priority Timing Grid */}
+                <div className="ticket-timing-grid">
+                  <div className="ticket-timing-cell">
+                    <span><Clock3 size={13} style={{ verticalAlign: 'middle' }} /> {text('checkIn')}</span>
+                    <strong>{formatDate(drawerTicket.startedAt, lang)}</strong>
+                  </div>
+                  <div className="ticket-timing-cell">
+                    <span><CalendarClock size={13} style={{ verticalAlign: 'middle' }} /> {text('expectedCheckOut')}</span>
+                    <strong>{formatDate(drawerTicket.expectedEndAt, lang)}</strong>
+                  </div>
+                  <div className="ticket-timing-cell">
+                    <span><Hourglass size={13} style={{ verticalAlign: 'middle' }} /> {text('timeRemaining')}</span>
+                    <strong>{statusTextFor(drawerTicket)}</strong>
+                  </div>
+                  <div className="ticket-timing-cell">
+                    <span><CalendarClock size={13} style={{ verticalAlign: 'middle' }} /> {text('bookedFor')}</span>
+                    <strong>{durationLabel(Number(drawerTicket.durationMinutes), lang)}</strong>
+                  </div>
+                  <div className="ticket-timing-cell">
+                    <span><CreditCard size={13} style={{ verticalAlign: 'middle' }} /> {text('total')}</span>
+                    <strong>{fmt(drawerTicket.totalMinor)}</strong>
+                  </div>
+                  <div className="ticket-timing-cell">
+                    <span><CreditCard size={13} style={{ verticalAlign: 'middle' }} /> {text('balanceLabel')}</span>
+                    <strong>{fmt(drawerDueMinor)} ({text('paid')}: {fmt(drawerTicket.paidMinor)})</strong>
+                  </div>
                 </div>
               </div>
 
-              <div className="drawer-countdown-box">
-                <div className="drawer-ring-wrap">
-                  <svg viewBox="0 0 76 76" aria-hidden="true">
-                    <circle cx="38" cy="38" r={ringRadius} fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="6" />
-                    <circle
-                      cx="38"
-                      cy="38"
-                      r={ringRadius}
-                      fill="none"
-                      stroke={ringColor}
-                      strokeWidth="6"
-                      strokeLinecap="round"
-                      strokeDasharray={ringCircumference}
-                      strokeDashoffset={ringOffset}
+              {/* Column 2: ±30 min Duration Adjust + Refund Preview, Notes, Print & WhatsApp */}
+              <div className="kids-modal-col">
+                {/* Extend OR Reduce Session Duration (±30m) */}
+                <div className="kids-duration-adjust-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: '0.84rem' }}>
+                      {lang === 'ar' ? 'تعديل مدة الجلسة (±30 دقيقة)' : 'Adjust Session Duration (±30 min)'}
+                    </strong>
+                    <Badge kind="info">{durationLabel(Number(drawerTicket.durationMinutes), lang)}</Badge>
+                  </div>
+
+                  <div className="kids-duration-adjust-row">
+                    <Button
+                      kind="secondary"
+                      type="button"
+                      disabled={adjustBusy || busy || Number(drawerTicket.durationMinutes) <= 30}
+                      onClick={() => void previewDurationAdjust(drawerTicket, -30)}
+                    >
+                      <Minus size={14} />{lang === 'ar' ? 'تقليص −30 د' : 'Reduce −30m'}
+                    </Button>
+                    <strong style={{ fontSize: '0.84rem', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>
+                      {Number(drawerTicket.durationMinutes)}m
+                    </strong>
+                    <Button
+                      kind="primary"
+                      type="button"
+                      disabled={adjustBusy || busy || Number(drawerTicket.durationMinutes) >= 1440}
+                      onClick={() => void applyDurationAdjust(drawerTicket, 30, false)}
+                    >
+                      <Plus size={14} />{lang === 'ar' ? 'تمديد +30 د' : 'Extend +30m'}
+                    </Button>
+                  </div>
+
+                  {adjustPreview && (
+                    <div className="kids-refund-preview-box" role="region" aria-label={lang === 'ar' ? 'معاينة تعديل المدة والاسترداد' : 'Duration reduction & refund preview'}>
+                      <div className="kids-refund-preview-grid">
+                        <div>
+                          <span>{lang === 'ar' ? 'المدة:' : 'Duration:'}</span>
+                          <strong>{adjustPreview.originalDurationMinutes}m → {adjustPreview.revisedDurationMinutes}m</strong>
+                        </div>
+                        <div>
+                          <span>{lang === 'ar' ? 'المدفوع:' : 'Paid:'}</span>
+                          <strong>{fmt(adjustPreview.paidMinor)}</strong>
+                        </div>
+                        <div>
+                          <span>{lang === 'ar' ? 'القيمة الأصلية:' : 'Original:'}</span>
+                          <strong>{fmt(adjustPreview.originalTotalMinor)}</strong>
+                        </div>
+                        <div>
+                          <span>{lang === 'ar' ? 'القيمة المعدلة:' : 'Revised:'}</span>
+                          <strong>{fmt(adjustPreview.revisedTotalMinor)}</strong>
+                        </div>
+                        {adjustPreview.refundDueMinor > 0 && (
+                          <div style={{ color: 'var(--danger)', fontWeight: 850 }}>
+                            <span>{lang === 'ar' ? 'المستحق استرداده:' : 'Refund Due:'}</span>
+                            <strong>{fmt(adjustPreview.refundDueMinor)}</strong>
+                          </div>
+                        )}
+                        <div>
+                          <span>{lang === 'ar' ? 'الرصيد المتبقي:' : 'Remaining:'}</span>
+                          <strong>{fmt(adjustPreview.remainingDueMinor)}</strong>
+                        </div>
+                      </div>
+
+                      {adjustPreview.refundDueMinor > 0 && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: 8, marginTop: 4 }}>
+                          <Select
+                            aria-label={text('paymentMethod')}
+                            value={adjustRefundMethod}
+                            onChange={(e) => setAdjustRefundMethod(e.target.value as any)}
+                          >
+                            {methods.map((m) => <option key={m} value={m}>{text(m)}</option>)}
+                          </Select>
+                          <Input
+                            value={adjustReason}
+                            onChange={(e) => setAdjustReason(e.target.value)}
+                            maxLength={200}
+                            placeholder={lang === 'ar' ? 'سبب التقليص / الاسترداد…' : 'Reason for reduction / refund…'}
+                          />
+                        </div>
+                      )}
+
+                      {adjustPreview.refundDueMinor > 0 && user.role !== 'management' ? (
+                        <Alert kind="warning">
+                          {lang === 'ar'
+                            ? 'يتطلب استرداد فرق المبلغ المدفوع صلاحية المدير (Management) للتأكيد.'
+                            : 'Issuing a monetary refund for reduced paid duration requires Management authorization.'}
+                        </Alert>
+                      ) : null}
+
+                      <div className="inline-actions" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
+                        <Button kind="quiet" type="button" onClick={() => setAdjustPreview(null)}>
+                          {text('cancel')}
+                        </Button>
+                        <Button
+                          kind={adjustPreview.refundDueMinor > 0 ? 'danger' : 'primary'}
+                          type="button"
+                          loading={adjustBusy}
+                          disabled={adjustPreview.refundDueMinor > 0 && user.role !== 'management'}
+                          onClick={() => void applyDurationAdjust(drawerTicket, adjustPreview.deltaMinutes, adjustPreview.refundDueMinor > 0)}
+                        >
+                          {adjustPreview.refundDueMinor > 0
+                            ? (lang === 'ar' ? `تأكيد التقليص واسترداد ${fmt(adjustPreview.refundDueMinor)}` : `Confirm Reduce & Refund ${fmt(adjustPreview.refundDueMinor)}`)
+                            : (lang === 'ar' ? 'تأكيد تقليص المدة' : 'Confirm Duration Reduction')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Special Note */}
+                <div className="ticket-note-banner">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', fontWeight: 850, color: 'var(--primary)' }}>
+                    <StickyNote size={14} />
+                    <span>{text('specialNote')}</span>
+                  </div>
+                  {drawerTicket.notes ? (
+                    <p style={{ margin: 0, fontSize: '0.84rem', fontWeight: 650, color: 'var(--foreground)' }}>{drawerTicket.notes}</p>
+                  ) : null}
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <Input
+                      value={modalNotes}
+                      onChange={(e) => setModalNotes(e.target.value)}
+                      maxLength={1000}
+                      placeholder={lang === 'ar' ? 'أضف أو عدّل ملاحظة للطفل…' : 'Add or update note…'}
                     />
-                  </svg>
-                  <span className="drawer-ring-label">
-                    <b>{ringClockText(drawerInfo.remainingMs)}</b>
-                    <small>{text('timeLeft')}</small>
-                  </span>
+                    <Button kind="secondary" loading={busy} onClick={() => void saveTicketNotes(drawerTicket)}>
+                      <Save size={14} />{text('save')}
+                    </Button>
+                  </div>
                 </div>
-                <Badge kind={drawerInfo.tone === 'safe' ? 'success' : drawerInfo.tone === 'warning' ? 'warning' : 'danger'}>
-                  {statusBadgeText(drawerInfo)}
-                </Badge>
-              </div>
-            </div>
 
-            {/* Structured Detail Rows */}
-            <div className="ticket-drawer-specs">
-              <div className="ticket-drawer-spec-row">
-                <span><Clock3 size={15} />{text('checkIn')}</span>
-                <strong>{formatDate(drawerTicket.startedAt, lang)}</strong>
-              </div>
-              <div className="ticket-drawer-spec-row">
-                <span><CalendarClock size={15} />{text('bookedFor')}</span>
-                <strong>{durationLabel(Number(drawerTicket.durationMinutes), lang)}</strong>
-              </div>
-              <div className="ticket-drawer-spec-row">
-                <span><Hourglass size={15} />{text('timeRemaining')}</span>
-                <strong>{statusTextFor(drawerTicket)}</strong>
-              </div>
-              <div className="ticket-drawer-spec-row">
-                <span><AlertTriangle size={15} />{text('overtimeLabel')}</span>
-                <strong>
-                  {drawerInfo.overtimeMs > 0
-                    ? `+${countdownText(drawerInfo.overtimeMs)}`
-                    : drawerInfo.isGrace
-                      ? `${lang === 'ar' ? 'سماح' : 'Grace'} (${countdownText(drawerInfo.graceLeftMs)})`
-                      : '+0 min'}
-                </strong>
-              </div>
-              <div className="ticket-drawer-spec-row">
-                <span><CreditCard size={15} />{text('balanceLabel')}</span>
-                <strong>{fmt(drawerDueMinor)} ({text('paid')}: {fmt(drawerTicket.paidMinor)})</strong>
-              </div>
-            </div>
-
-            {/* Editable Notes */}
-            <div style={{ display: 'grid', gap: 6 }}>
-              <Field label={lang === 'ar' ? 'ملاحظات التذكرة (سوار / تنبيه خاص)' : 'Ticket notes (wristband / special care)'}>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input
-                    value={modalNotes}
-                    onChange={(e) => setModalNotes(e.target.value)}
-                    maxLength={1000}
-                    placeholder={lang === 'ar' ? 'أضف ملاحظة للطفل أو ولي الأمر…' : 'Add a note…'}
-                  />
-                  <Button kind="secondary" loading={busy} onClick={() => void saveTicketNotes(drawerTicket)}>
-                    <Save size={14} />{text('save')}
-                  </Button>
+                {/* Print / Preview + WhatsApp */}
+                <div className="ticket-status-actions-row">
+                  <div className="inline-actions">
+                    <Button kind="secondary" disabled={busy} onClick={() => setReceiptTarget(drawerTicket)}>
+                      <Ticket size={14} />{text('printTicket')}
+                    </Button>
+                    <Button kind="primary" disabled={busy} onClick={() => printTicket(drawerTicket)}>
+                      <Printer size={14} />{lang === 'ar' ? 'طباعة' : 'Print'}
+                    </Button>
+                  </div>
                 </div>
-              </Field>
+
+                {drawerTicket.parentPhone && (
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <Input
+                        value={customMessage[drawerTicket.id] || ''}
+                        onChange={(event) => setCustomMessage((previous) => ({ ...previous, [drawerTicket.id]: event.target.value }))}
+                        maxLength={500}
+                        placeholder={lang === 'ar' ? 'اكتب رسالة واتساب مخصصة لولي الأمر…' : 'Write custom WhatsApp message…'}
+                      />
+                      <a
+                        className="ticket-contact-action whatsapp-action"
+                        href={messageLink(drawerTicket, customMessage[drawerTicket.id] || '')}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-disabled={!(customMessage[drawerTicket.id] || '').trim()}
+                        onClick={(event) => { if (!(customMessage[drawerTicket.id] || '').trim()) event.preventDefault(); }}
+                      >
+                        <MessageCircle size={15} />{text('sendCustomWhatsapp')}
+                      </a>
+                    </div>
+                    <div className="ticket-drawer-action-grid">
+                      <a className="ticket-contact-action" href={`tel:${drawerTicket.parentPhone}`}>
+                        <Phone size={15} />{lang === 'ar' ? 'اتصال' : 'Call'}
+                      </a>
+                      <a
+                        className="ticket-contact-action whatsapp-action"
+                        href={messageLink(
+                          drawerTicket,
+                          lang === 'ar'
+                            ? `مرحباً ${guardianName(drawerTicket)}، نرجو الحضور لاستلام ${drawerTicket.childName} من PLAYPAUSE.`
+                            : `Hello ${guardianName(drawerTicket)}, please come to collect ${drawerTicket.childName} from PLAYPAUSE.`,
+                        )}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <MessageCircle size={15} />{lang === 'ar' ? 'طلب الاستلام' : 'Pickup WA'}
+                      </a>
+                      <a
+                        className="ticket-contact-action whatsapp-action"
+                        href={messageLink(
+                          drawerTicket,
+                          lang === 'ar'
+                            ? `مرحباً ${guardianName(drawerTicket)}، يتبقى لـ ${drawerTicket.childName} ${statusTextFor(drawerTicket)} في PLAYPAUSE.`
+                            : `Hello ${guardianName(drawerTicket)}, ${drawerTicket.childName} has ${statusTextFor(drawerTicket)} remaining at PLAYPAUSE.`,
+                        )}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Clock3 size={15} />{lang === 'ar' ? 'الوقت المتبقي' : 'Remaining WA'}
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {/* Extend Time Control */}
-            <div className="extend-control" style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
-              <Select
-                aria-label={text('extend')}
-                value={extendBy[drawerTicket.id] || '30'}
-                onChange={(event) => setExtendBy((previous) => ({ ...previous, [drawerTicket.id]: event.target.value }))}
-              >
-                {extensionUnits.map((mins) => (
-                  <option key={mins} value={String(mins)}>{durationLabel(mins, lang)}</option>
-                ))}
-              </Select>
-              <Button kind="secondary" disabled={busy} onClick={() => void extend(drawerTicket)}>
-                <Plus size={14} />{text('extend')}
-              </Button>
-            </div>
-
-            {/* Communication & Preview Actions */}
-            <div className="ticket-drawer-action-grid">
-              {drawerTicket.parentPhone && (
-                <a className="ticket-contact-action" href={`tel:${drawerTicket.parentPhone}`}>
-                  <Phone size={15} />{lang === 'ar' ? 'اتصال' : 'Call'}
-                </a>
-              )}
-              {drawerTicket.parentPhone && (
-                <a
-                  className="ticket-contact-action whatsapp-action"
-                  href={messageLink(
-                    drawerTicket,
-                    lang === 'ar'
-                      ? `مرحباً ${guardianName(drawerTicket)}، نرجو الحضور لاستلام ${drawerTicket.childName} من PLAYPAUSE.`
-                      : `Hello ${guardianName(drawerTicket)}, please come to collect ${drawerTicket.childName} from PLAYPAUSE.`,
-                  )}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <MessageCircle size={15} />{lang === 'ar' ? 'طلب الاستلام' : 'Pickup WA'}
-                </a>
-              )}
-              {drawerTicket.parentPhone && (
-                <a
-                  className="ticket-contact-action whatsapp-action"
-                  href={messageLink(
-                    drawerTicket,
-                    lang === 'ar'
-                      ? `مرحباً ${guardianName(drawerTicket)}، يتبقى لـ ${drawerTicket.childName} ${statusTextFor(drawerTicket)} في PLAYPAUSE.`
-                      : `Hello ${guardianName(drawerTicket)}, ${drawerTicket.childName} has ${statusTextFor(drawerTicket)} remaining at PLAYPAUSE.`,
-                  )}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Clock3 size={15} />{lang === 'ar' ? 'الوقت المتبقي' : 'Remaining WA'}
-                </a>
-              )}
-              <Button kind="quiet" disabled={busy} onClick={() => setReceiptTarget(drawerTicket)}>
-                <Ticket size={15} />{lang === 'ar' ? 'معاينة التذكرة' : 'Preview Ticket'}
-              </Button>
-            </div>
-
-            {drawerTicket.parentPhone && (
-              <details className="ticket-custom-message">
-                <summary>{lang === 'ar' ? 'رسالة مخصصة (واتساب)' : 'Custom WhatsApp Message'}</summary>
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <Input
-                    value={customMessage[drawerTicket.id] || ''}
-                    onChange={(event) => setCustomMessage((previous) => ({ ...previous, [drawerTicket.id]: event.target.value }))}
-                    maxLength={500}
-                    placeholder={lang === 'ar' ? 'اكتب رسالتك لولي الأمر…' : 'Type a custom message…'}
-                  />
-                  <a
-                    className="ticket-contact-action whatsapp-action"
-                    href={messageLink(drawerTicket, customMessage[drawerTicket.id] || '')}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-disabled={!(customMessage[drawerTicket.id] || '').trim()}
-                    onClick={(event) => { if (!(customMessage[drawerTicket.id] || '').trim()) event.preventDefault(); }}
-                  >
-                    {lang === 'ar' ? 'إرسال' : 'Send'}
-                  </a>
-                </div>
-              </details>
-            )}
-
-            {/* Primary Footer Actions: Instant Print | Refund | Check Out */}
+            {/* Primary Footer Actions: Refund | Check Out */}
             <footer className="ticket-drawer-footer-ctas">
-              <Button kind="primary" disabled={busy} onClick={() => printTicket(drawerTicket)}>
-                <Printer size={15} />{lang === 'ar' ? 'طباعة' : 'Print'}
-              </Button>
               {user.role === 'management' && drawerTicket.paidMinor > 0 ? (
                 <Button kind="danger" disabled={busy} onClick={() => openRefund(drawerTicket)}>
                   {text('refund')}
@@ -1272,11 +1891,16 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
               ) : (
                 <span />
               )}
-              <Button kind="success" disabled={busy} onClick={() => setCheckoutTarget(drawerTicket)}>
-                <CheckCircle2 size={15} />{text('checkout')}
-              </Button>
+              <div className="inline-actions">
+                <Button kind="secondary" type="button" onClick={() => setSelectedTicket(null)}>
+                  {text('close')}
+                </Button>
+                <Button kind="success" disabled={busy} onClick={() => setCheckoutTarget(drawerTicket)}>
+                  <CheckCircle2 size={15} />{text('checkout')}
+                </Button>
+              </div>
             </footer>
-          </aside>
+          </section>
         </div>
       )}
 
@@ -1325,9 +1949,13 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
         </div>
       )}
 
-      {/* Receipt Preview Modal */}
+      {/* Receipt Preview Modal (ESC + backdrop click closeable) */}
       {receiptTarget && (
-        <div className="modal-backdrop" role="presentation">
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(event) => { if (event.target === event.currentTarget) setReceiptTarget(null); }}
+        >
           <section className="modal-card receipt-modal" role="dialog" aria-modal="true" aria-labelledby="kids-receipt-title">
             <SectionTitle>{lang === 'ar' ? 'معاينة تذكرة منطقة الأطفال' : 'Kids Area Ticket Preview'}</SectionTitle>
             <h2 id="kids-receipt-title">#{ticketNumber(receiptTarget)} · {receiptTarget.childName}</h2>
@@ -1344,6 +1972,126 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
               <Button onClick={() => printTicket(receiptTarget)}><Printer size={15} />{lang === 'ar' ? 'طباعة / حفظ PDF' : 'Print / Save PDF'}</Button>
             </div>
           </section>
+        </div>
+      )}
+      {/* Post-Ticket Issuance Enlarged Current Sessions Overlay + Temporary Issued Ticket Preview Card */}
+      {postIssueTicket && (
+        <div
+          className="kids-post-issue-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lang === 'ar' ? 'الجلسات النشطة بعد إصدار التذكرة' : 'Current Sessions After Ticket Issuance'}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPostIssueTicket(null);
+              setShowIssuedPreview(false);
+            }
+          }}
+        >
+          <div className={`kids-post-issue-layout${showIssuedPreview ? ' has-preview' : ''}`}>
+            <section className="kids-post-issue-sessions">
+              <header className="kids-post-issue-head">
+                <div>
+                  <h2>
+                    <Users size={18} />
+                    {text('currentSessions')}
+                    <Badge kind="success">{active.length} · Live</Badge>
+                  </h2>
+                  <small className="subtle-note">
+                    {kidsStats.insideChildren}/{kidsStats.capacity} ({kidsStats.occupancyPct}%)
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={text('close')}
+                  onClick={() => {
+                    setPostIssueTicket(null);
+                    setShowIssuedPreview(false);
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </header>
+
+              <div className="kids-post-issue-list">
+                {(active.some((t: any) => t.id === postIssueTicket.id) ? active : [postIssueTicket, ...active]).map((ticket: any) => {
+                  const info = getTicketStatusInfo(ticket, now, graceMinutes);
+                  const isNewlyIssued = ticket.id === postIssueTicket.id;
+                  const statusToneBadge = info.tone === 'safe' ? 'success' : info.tone === 'warning' ? 'warning' : 'danger';
+                  const initial = String(ticket.childName || '?').trim().slice(0, 1).toUpperCase();
+                  return (
+                    <div
+                      key={ticket.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`kids-session-row is-clickable tone-${info.tone}${isNewlyIssued ? ' is-newly-issued' : ''}`}
+                      onClick={() => {
+                        setPostIssueTicket(null);
+                        setShowIssuedPreview(false);
+                        setSelectedTicket(ticket);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setPostIssueTicket(null);
+                          setShowIssuedPreview(false);
+                          setSelectedTicket(ticket);
+                        }
+                      }}
+                    >
+                      <div className="kids-child-cell">
+                        <span className="kids-child-avatar">{initial}</span>
+                        <span className="kids-child-meta">
+                          <b>
+                            {ticket.childName}
+                            {isNewlyIssued && (
+                              <span className="kids-new-pill">{lang === 'ar' ? 'جديد' : 'NEW'}</span>
+                            )}
+                          </b>
+                          <small>#{ticketNumber(ticket)} · {clockTime(ticket.startedAt)} → {clockTime(ticket.expectedEndAt)}</small>
+                        </span>
+                      </div>
+                      <span className="kids-row-phone">{ticket.parentPhone || '—'}</span>
+                      <span className="kids-row-guardian">{guardianName(ticket)}</span>
+                      <span className="kids-row-countdown">{statusTextFor(ticket)}</span>
+                      <Badge kind={statusToneBadge}>{statusBadgeText(info)}</Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {showIssuedPreview && (
+              <aside className="kids-issued-preview-card" role="status" aria-live="polite">
+                <div className="kids-issued-preview-head">
+                  <span className="kids-issued-check"><CheckCircle2 size={18} /></span>
+                  <div>
+                    <strong>{lang === 'ar' ? 'تم إصدار التذكرة بنجاح' : 'Ticket Issued'}</strong>
+                    <small>#{ticketNumber(postIssueTicket)}</small>
+                  </div>
+                  <button type="button" className="icon-button" aria-label={text('close')} onClick={() => setShowIssuedPreview(false)}>
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="kids-issued-preview-body">
+                  <div><span>{text('child')}</span><strong>{postIssueTicket.childName}</strong></div>
+                  <div><span>{text('duration')}</span><strong>{durationLabel(Number(postIssueTicket.durationMinutes || 60), lang)}</strong></div>
+                  <div><span>{lang === 'ar' ? 'الوقت' : 'Window'}</span><strong>{clockTime(postIssueTicket.startedAt)} → {clockTime(postIssueTicket.expectedEndAt)}</strong></div>
+                  <div><span>{text('total')}</span><strong>{fmt(Number(postIssueTicket.totalMinor || 0))}</strong></div>
+                </div>
+                <div className="kids-issued-preview-actions">
+                  <Button kind="secondary" type="button" onClick={() => printTicket(postIssueTicket)}>
+                    <Printer size={14} />{lang === 'ar' ? 'طباعة' : 'Print'}
+                  </Button>
+                  <Button kind="quiet" type="button" onClick={() => setShowIssuedPreview(false)}>
+                    {text('close')}
+                  </Button>
+                </div>
+                <div className="kids-issued-progress-bar" aria-hidden="true" />
+              </aside>
+            )}
+          </div>
         </div>
       )}
     </div>

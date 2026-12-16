@@ -172,7 +172,9 @@ export function buildTimelineLayout(
   };
 }
 
-export function computeKidsTodayStats(allTickets: any[], nowMs: number, graceMinutes = 15, capacity = 35) {
+export const DEFAULT_KIDS_CAPACITY = 75;
+
+export function computeKidsTodayStats(allTickets: any[], nowMs: number, graceMinutes = 15, capacity = DEFAULT_KIDS_CAPACITY) {
   const active = allTickets.filter((t) => t?.status === 'active');
   const todayStr = new Date(nowMs).toISOString().slice(0, 10);
   const completedToday = allTickets.filter((t) => {
@@ -515,31 +517,51 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
   const normalizedQuery = normalizeSearchDigits(rawQuery).trim().toLocaleLowerCase();
   if (!normalizedQuery) return true;
 
-  const strippedCodeQuery = normalizedQuery.replace(/^(?:#|t[-\s]?|ticket\s*#?\s*)/i, '').trim();
+  const hasTicketPrefix = /^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s])/i.test(normalizedQuery);
+  const strippedCodeQuery = normalizedQuery
+    .replace(/^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s]?)/i, '')
+    .trim();
   const isPureDigits = /^\d+$/.test(strippedCodeQuery);
   const numericCanonical = isPureDigits ? String(Number(strippedCodeQuery)) : '';
 
-  const numberFields = [
+  const exactNumberFields = [
     ticket?.dailyNumber,
     ticket?.ticketNumber,
     ticket?.code,
-    ticket?.invoiceNumber,
-    ticket?.id,
   ];
 
-  for (const field of numberFields) {
+  for (const field of exactNumberFields) {
     if (field == null || field === '') continue;
     const rawVal = normalizeSearchDigits(String(field)).trim().toLocaleLowerCase();
     if (!rawVal) continue;
-    if (rawVal.includes(normalizedQuery)) return true;
-    if (strippedCodeQuery && rawVal.includes(strippedCodeQuery)) return true;
-    if (`#${rawVal}`.includes(normalizedQuery)) return true;
+    const strippedField = rawVal.replace(/^(?:#|t[-\s]?)/i, '').trim();
     if (numericCanonical) {
-      const strippedField = rawVal.replace(/^(?:#|t[-\s]?)/i, '').trim();
       if (/^\d+$/.test(strippedField) && String(Number(strippedField)) === numericCanonical) {
         return true;
       }
+    } else if (rawVal === normalizedQuery || `#${strippedField}` === normalizedQuery || strippedField === strippedCodeQuery) {
+      return true;
     }
+  }
+
+  // Invoice number matching (e.g. KIDS-20260420-0121 or trailing sequence 121)
+  if (ticket?.invoiceNumber != null && ticket.invoiceNumber !== '') {
+    const inv = normalizeSearchDigits(String(ticket.invoiceNumber)).trim().toLocaleLowerCase();
+    if (inv) {
+      if (numericCanonical) {
+        const trailingMatch = inv.match(/(\d+)$/);
+        if (trailingMatch && String(Number(trailingMatch[1])) === numericCanonical) return true;
+        if (!hasTicketPrefix && strippedCodeQuery.length >= 4 && inv.includes(strippedCodeQuery)) return true;
+      } else if (inv.includes(normalizedQuery) || (strippedCodeQuery && inv.includes(strippedCodeQuery))) {
+        return true;
+      }
+    }
+  }
+
+  // If user explicitly prefixed a ticket number query (e.g. "#121" or "Ticket 121" or "تذكرة 121"),
+  // do NOT falsely match child notes or phone numbers containing "121".
+  if (hasTicketPrefix && isPureDigits) {
+    return false;
   }
 
   const textFields = [
@@ -553,11 +575,16 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
   for (const field of textFields) {
     if (field == null || field === '') continue;
     const normalizedText = normalizeSearchDigits(String(field)).toLocaleLowerCase();
-    if (normalizedText.includes(normalizedQuery)) return true;
+    if (isPureDigits) {
+      // For pure digits without "#", match phone numbers (at least 4 digits) or exact token in text
+      if (strippedCodeQuery.length >= 4 && normalizedText.includes(strippedCodeQuery)) return true;
+    } else if (normalizedText.includes(normalizedQuery)) {
+      return true;
+    }
   }
 
   const phoneQueryDigits = normalizedQuery.replace(/\D/g, '');
-  if (phoneQueryDigits.length >= 2) {
+  if (phoneQueryDigits.length >= 4) {
     const ticketPhoneDigits = normalizeSearchDigits(String(ticket?.parentPhone ?? '')).replace(/\D/g, '');
     if (ticketPhoneDigits.includes(phoneQueryDigits)) return true;
   }
@@ -604,6 +631,115 @@ export function getDefaultTableSlotPercent(index: number): { posX: number; posY:
   return {
     posX: Number(Math.max(4, Math.min(96, wingX)).toFixed(2)),
     posY: Number(Math.max(14, Math.min(88, rowY)).toFixed(2)),
+  };
+}
+
+/**
+ * Separates active Kids Area tickets into:
+ * - `running`: non-expired sessions sorted by remaining time ascending (soonest to end first)
+ * - `overtime`: expired/overtime sessions sorted by most overdue first
+ */
+export function splitActiveAndOvertimeTickets<T extends Record<string, any>>(
+  tickets: T[],
+  nowMs: number,
+  graceMinutes = 15,
+): { running: T[]; overtime: T[] } {
+  const running: Array<{ ticket: T; remainingMs: number }> = [];
+  const overtime: Array<{ ticket: T; remainingMs: number }> = [];
+
+  for (const ticket of tickets) {
+    if (ticket?.status === 'checked_out' || ticket?.status === 'cancelled') continue;
+    const info = getTicketStatusInfo(ticket, nowMs, graceMinutes);
+    if (info.isExpired) {
+      overtime.push({ ticket, remainingMs: info.remainingMs });
+    } else {
+      running.push({ ticket, remainingMs: info.remainingMs });
+    }
+  }
+
+  running.sort((a, b) => a.remainingMs - b.remainingMs);
+  overtime.sort((a, b) => a.remainingMs - b.remainingMs);
+
+  return {
+    running: running.map((x) => x.ticket),
+    overtime: overtime.map((x) => x.ticket),
+  };
+}
+
+/**
+ * Resolves ENTER-key search submission in Kids Area:
+ * - Exact ticket number match (`#1`, `1`, `#2`, `2`, Arabic digits) opens immediately.
+ * - Single unique phone/name match opens immediately.
+ * - Multiple phone/name matches return `null` so the filtered list stays visible.
+ */
+export function findTicketForEnterSearch<T extends Record<string, any>>(
+  tickets: T[],
+  rawQuery: string,
+): T | null {
+  const trimmed = normalizeSearchDigits(String(rawQuery || '')).trim().toLocaleLowerCase();
+  if (!trimmed) return null;
+
+  const strippedCode = trimmed
+    .replace(/^(?:ticket|tkt|no\.?|#|رقم|تذكرة|كود)\s*/i, '')
+    .replace(/^#+/, '')
+    .trim();
+
+  if (/^\d+$/.test(strippedCode)) {
+    const canonical = String(Number(strippedCode));
+    const exactMatch = tickets.find((ticket) => {
+      const candidates = [ticket?.dailyNumber, ticket?.ticketNumber, ticket?.code];
+      return candidates.some((c) => {
+        if (c == null || c === '') return false;
+        const norm = normalizeSearchDigits(String(c)).trim().replace(/^#+/, '');
+        return /^\d+$/.test(norm) && String(Number(norm)) === canonical;
+      });
+    });
+    if (exactMatch) return exactMatch;
+  }
+
+  const matched = tickets.filter((ticket) => matchesTicketSearch(ticket, rawQuery));
+  return matched.length === 1 ? matched[0]! : null;
+}
+
+/**
+ * Computes live overtime minutes and authoritative additional overtime fee (minor units)
+ * consistent with server `processOvertime` billing intervals.
+ */
+export function computeTicketOvertimeSummary(
+  ticket: any,
+  nowMs: number,
+  pricing: { overtimeGraceMinutes?: number; overtimeHalfHourMinor?: number | null; intervalRates?: Array<{ interval: number; priceMinor: number }> } = {},
+) {
+  const graceMinutes = Number(pricing.overtimeGraceMinutes ?? 15);
+  const info = getTicketStatusInfo(ticket, nowMs, graceMinutes);
+  const overdueMinutes = info.isExpired ? Math.ceil(Math.abs(info.remainingMs) / 60_000) : 0;
+  const overtimeMinutes = info.overtimeMs > 0 ? Math.ceil(info.overtimeMs / 60_000) : 0;
+
+  const snapshot = ticket?.pricingSnapshot || {};
+  const billedCharges = Array.isArray(snapshot.overtimeCharges) ? snapshot.overtimeCharges : [];
+  const billedOvertimeMinor = billedCharges.reduce((sum: number, c: any) => sum + Number(c?.amountMinor || 0), 0);
+  const billedIntervals = Number(ticket?.overtimeBilledIntervals || billedCharges.length || 0);
+
+  const halfHourRate =
+    pricing.overtimeHalfHourMinor != null
+      ? Number(pricing.overtimeHalfHourMinor)
+      : Number(pricing.intervalRates?.find((r) => Number(r.interval) === 1)?.priceMinor || 0);
+
+  const dueIntervals = info.overtimeMs > 0 ? Math.ceil(info.overtimeMs / (30 * 60_000)) : 0;
+  const pendingIntervals = Math.max(0, dueIntervals - billedIntervals);
+  const pendingOvertimeMinor = pendingIntervals * halfHourRate;
+  const totalOvertimeFeeMinor = billedOvertimeMinor + pendingOvertimeMinor;
+  const remainingBalanceMinor = Math.max(0, Number(ticket?.totalMinor || 0) - Number(ticket?.paidMinor || 0)) + pendingOvertimeMinor;
+
+  return {
+    info,
+    overdueMinutes,
+    overtimeMinutes,
+    dueIntervals,
+    billedOvertimeMinor,
+    pendingOvertimeMinor,
+    totalOvertimeFeeMinor,
+    remainingBalanceMinor,
   };
 }
 

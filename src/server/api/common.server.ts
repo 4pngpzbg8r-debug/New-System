@@ -1,5 +1,5 @@
 import { rows, fromJson } from '@/server/db.server';
-import { json, requireUser, type Role } from '@/server/http.server';
+import { json, requirePermission, requireUser, type Role } from '@/server/http.server';
 import { publicImageUrl } from '@/server/api/storage.server';
 import { buildBusinessInsights, buildExpandedInsights } from '@/server/domain/businessInsights';
 import type { ApiRoute } from '@/server/api/router.server';
@@ -152,7 +152,16 @@ async function bootstrap(request: Request): Promise<Response> {
   };
 
   const result: Record<string, any> = {
-    user: { id: user.id, email: user.email, username: user.username, name: user.display_name, role, isOwner: user.is_owner },
+    user: {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      name: user.display_name,
+      role,
+      isOwner: user.is_owner,
+      permissions: user.permissions,
+      customPermissions: user.custom_permissions,
+    },
     membershipEnabled: Boolean(state?.memberships_enabled),
     cafeCharges,
     pricing: pr ? {
@@ -536,7 +545,7 @@ async function bootstrap(request: Request): Promise<Response> {
 }
 
 async function audit(request: Request): Promise<Response> {
-  await requireUser(request, ['management']);
+  await requirePermission(request, ['view_employees', 'view_financial_reports']);
   const values = new URL(request.url).searchParams.getAll('limit');
   const limit = values.length === 1 ? Number(values[0]) : 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return json({ error: 'invalid_audit_limit' }, 400);
@@ -548,7 +557,7 @@ async function audit(request: Request): Promise<Response> {
 }
 
 async function dailyReport(request: Request): Promise<Response> {
-  await requireUser(request, ['management']);
+  await requirePermission(request, ['view_financial_reports']);
   const [config] = await rows('SELECT timezone, currency FROM pricing_config WHERE id=1');
   const timezone = String(config?.timezone || 'Africa/Cairo');
   const currency = String(config?.currency || 'EGP');

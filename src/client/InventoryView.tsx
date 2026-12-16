@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, BellOff, Boxes, CheckCircle2, ClipboardCheck, Download, PackagePlus, Plus, RefreshCw, Save, Trash2, TrendingUp } from 'lucide-react';
+import {
+  Activity, AlertOctagon, AlertTriangle, ArrowUpDown, Banknote, BarChart3, BellOff, Boxes, CheckCircle2,
+  ClipboardCheck, Clock3, Download, PackagePlus, Pencil, Plus, RefreshCw, Save,
+  Search, SlidersHorizontal, Sparkles, Trash2, TrendingUp, Zap,
+} from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMinor } from './api.js';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, Textarea, formatDate } from './components.js';
+import {
+  DEFAULT_AGING_THRESHOLDS,
+  computeInventoryAging,
+  type AgingClass,
+  type AgingThresholds,
+} from './inventoryAging.js';
+import { computeInventoryAnalytics } from './inventoryInsights.js';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, TableWrap, Textarea, formatDate } from './components.js';
 import type { ViewProps } from './types.js';
 
 type IngredientDraft = { inventoryItemId: string; amount: string; unit: string; wastePercent: string };
@@ -13,6 +24,15 @@ const emptyItem: ItemDraft = {
   name: '', unit: '', quantity: '0', reorderLevel: '', category: '', sku: '', supplier: '', description: '', cost: '', costCurrency: 'EGP', imageKey: null,
 };
 const txt = (lang: string, en: string, ar: string) => (lang === 'ar' ? ar : en);
+
+const AGING_COLORS: Record<AgingClass, string> = {
+  fast: '#1E9E56',
+  normal: '#1677D4',
+  slow: '#E8A61C',
+  critical: '#D93832',
+};
+
+type SortKey = 'name' | 'quantity' | 'value' | 'days' | 'turnover';
 
 export function InventoryView({ data, lang, text, refresh, notify, globalSearch = '' }: ViewProps) {
   const [items, setItems] = useState<any[]>(data.inventory || []);
@@ -31,19 +51,19 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
   const [adjustments, setAdjustments] = useState<Record<string, { delta: string; reason: string; type: string }>>({});
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [search, setSearch] = useState('');
+  const [agingFilter, setAgingFilter] = useState<'all' | AgingClass | 'low'>('all');
+  const [sortBy, setSortBy] = useState<SortKey>('days');
+  const [sortAsc, setSortAsc] = useState(false);
+  const [pageIdx, setPageIdx] = useState(0);
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [thresholds, setThresholds] = useState<AgingThresholds>(DEFAULT_AGING_THRESHOLDS);
+  const [showCriteriaEdit, setShowCriteriaEdit] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
 
   const menuItems = (data.menu?.items || []).filter((item: any) => item.active);
   const effectiveSearch = (search || globalSearch).trim().toLocaleLowerCase();
-  const filtered = useMemo(
-    () => items.filter((item) => `${item.name} ${item.sku || ''} ${item.category || ''} ${item.supplier || ''}`.toLocaleLowerCase().includes(effectiveSearch)),
-    [items, effectiveSearch],
-  );
-  const activeItems = items.filter((item) => item.active);
-  const lowStock = activeItems.filter((item) => item.belowReorder).length;
-  const unacknowledgedLow = activeItems.filter((item) => item.alertUnacknowledged).length;
-  const outOfStock = activeItems.filter((item) => Number(item.quantity) === 0).length;
 
   const load = async () => {
     try {
@@ -51,7 +71,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         api<any>('/api/public/inventory'),
         api<any>('/api/public/inventory/recipes'),
         api<any>('/api/public/inventory/stocktakes'),
-        api<any>('/api/public/inventory/movements?limit=100'),
+        api<any>('/api/public/inventory/movements?limit=250'),
         api<any>('/api/public/inventory/waste-report'),
       ]);
       setItems(stock.items || []);
@@ -73,6 +93,96 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
     if (data.inventory?.length) setItems((current) => (current.length ? current : data.inventory));
   }, [data.inventory]);
 
+  const activeItems = useMemo(() => items.filter((item) => item.active), [items]);
+  const lowStock = activeItems.filter((item) => item.belowReorder).length;
+  const unacknowledgedLow = activeItems.filter((item) => item.alertUnacknowledged).length;
+  const outOfStock = activeItems.filter((item) => Number(item.quantity) === 0).length;
+
+  // Dynamic Reference-5 Inventory Aging & Stock Movement Analysis from REAL records
+  const agingAnalysis = useMemo(
+    () => computeInventoryAging(items, movements, thresholds),
+    [items, movements, thresholds],
+  );
+
+  // Real-data Consumption Trends, Stock vs Reorder & AI Insights Engine
+  const analytics = useMemo(
+    () => computeInventoryAnalytics(items, movements),
+    [items, movements],
+  );
+
+  const filteredRows = useMemo(() => {
+    const base = agingAnalysis.rows.filter((row) => {
+      const item = row.item;
+      if (effectiveSearch) {
+        const hay = `${item.name} ${row.itemCode} ${item.sku || ''} ${item.category || ''} ${item.supplier || ''}`.toLocaleLowerCase();
+        if (!hay.includes(effectiveSearch)) return false;
+      }
+      if (agingFilter === 'low') return Boolean(item.belowReorder || Number(item.quantity) <= 0);
+      if (agingFilter !== 'all') return item.active !== false && row.agingClass === agingFilter;
+      return true;
+    });
+    const dir = sortAsc ? 1 : -1;
+    return [...base].sort((a, b) => {
+      switch (sortBy) {
+        case 'name': return a.item.name.localeCompare(b.item.name) * dir;
+        case 'quantity': return (a.quantityNum - b.quantityNum) * dir;
+        case 'value': return (a.stockValueMinor - b.stockValueMinor) * dir;
+        case 'turnover': return (a.turnoverRatio - b.turnoverRatio) * dir;
+        case 'days':
+        default: return (a.daysInStock - b.daysInStock) * dir;
+      }
+    });
+  }, [agingAnalysis.rows, effectiveSearch, agingFilter, sortBy, sortAsc]);
+
+  const PAGE_SIZE = 15;
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePageIdx = Math.min(pageIdx, totalPages - 1);
+  const pagedRows = useMemo(
+    () => filteredRows.slice(safePageIdx * PAGE_SIZE, (safePageIdx + 1) * PAGE_SIZE),
+    [filteredRows, safePageIdx],
+  );
+
+  useEffect(() => { setPageIdx(0); }, [effectiveSearch, agingFilter, sortBy, sortAsc]);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortBy === key) setSortAsc((prev) => !prev);
+    else { setSortBy(key); setSortAsc(key === 'name'); }
+  };
+
+  // Donut chart geometry for Stock Distribution by Aging
+  const agingDonut = useMemo(() => {
+    const s = agingAnalysis.summary;
+    const total = s.totalSkus;
+    const circumference = 2 * Math.PI * 56;
+    const entries: Array<{ key: AgingClass; label: string; count: number; color: string }> = [
+      { key: 'fast', label: txt(lang, `Fast Moving (0–${thresholds.fastMaxDays}d)`, `سريع الحركة (0–${thresholds.fastMaxDays} يوم)`), count: s.fastCount, color: AGING_COLORS.fast },
+      { key: 'normal', label: txt(lang, `Normal (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays}d)`, `متوسط (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays} يوم)`), count: s.normalCount, color: AGING_COLORS.normal },
+      { key: 'slow', label: txt(lang, `Slow (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays}d)`, `بطيء (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays} يوم)`), count: s.slowCount, color: AGING_COLORS.slow },
+      { key: 'critical', label: txt(lang, `Critical (>${thresholds.slowMaxDays}d)`, `حرج / راكد (>${thresholds.slowMaxDays} يوم)`), count: s.criticalCount, color: AGING_COLORS.critical },
+    ];
+    let acc = 0;
+    return entries.map((entry) => {
+      const ratio = total > 0 ? entry.count / total : 0;
+      const dash = ratio * circumference;
+      const offset = -acc * circumference;
+      acc += ratio;
+      return { ...entry, pct: Math.round(ratio * 100), dash, offset, circumference };
+    });
+  }, [agingAnalysis.summary, thresholds, lang]);
+
+  // Bar chart geometry for Stock Value by Aging
+  const agingBars = useMemo(() => {
+    const s = agingAnalysis.summary;
+    const entries: Array<{ key: AgingClass; label: string; sub: string; valueMinor: number; color: string }> = [
+      { key: 'fast', label: txt(lang, 'Fast', 'سريع'), sub: `0–${thresholds.fastMaxDays}`, valueMinor: s.valueByClass.fast, color: AGING_COLORS.fast },
+      { key: 'normal', label: txt(lang, 'Normal', 'متوسط'), sub: `${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays}`, valueMinor: s.valueByClass.normal, color: AGING_COLORS.normal },
+      { key: 'slow', label: txt(lang, 'Slow', 'بطيء'), sub: `${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays}`, valueMinor: s.valueByClass.slow, color: AGING_COLORS.slow },
+      { key: 'critical', label: txt(lang, 'Critical', 'حرج'), sub: `>${thresholds.slowMaxDays}`, valueMinor: s.valueByClass.critical, color: AGING_COLORS.critical },
+    ];
+    const maxVal = Math.max(100, ...entries.map((e) => e.valueMinor));
+    return { entries, maxVal, currency: s.currency };
+  }, [agingAnalysis.summary, thresholds, lang]);
+
   const run = async (fn: () => Promise<any>, success: string) => {
     setBusy(true);
     try {
@@ -93,6 +203,9 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
 
   const uploadPhoto = async (file: File | null) => {
     if (!file) return null;
+    if (file.size > 8 * 1024 * 1024) {
+      throw new Error(txt(lang, 'Photo size must be 8 MiB or less.', 'حجم الصورة يجب ألا يتجاوز 8 ميغابايت.'));
+    }
     const body = new FormData();
     body.append('kind', 'inventory');
     body.append('file', file);
@@ -102,7 +215,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
 
   const createItem = async (event: FormEvent) => {
     event.preventDefault();
-    await run(async () => {
+    const res = await run(async () => {
       const imageKey = photoFile ? await uploadPhoto(photoFile) : null;
       const costMinor = draft.cost.trim() ? moneyMinor(draft.cost, draft.costCurrency) : null;
       const result = await api('/api/public/inventory', {
@@ -126,9 +239,11 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
       setPhotoFile(null);
       return result;
     }, txt(lang, 'Inventory item and opening stock recorded.', 'تم تسجيل مادة المخزون والرصيد الافتتاحي.'));
+    if (res) setShowAddForm(false);
   };
 
-  const editDraft = (item: any) =>
+  const editDraft = (item: any) => {
+    setExpandedItemId(item.id);
     setEditing((current) => ({
       ...current,
       [item.id]: current[item.id] || {
@@ -145,6 +260,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         imageKey: item.imageKey || null,
       },
     }));
+  };
 
   const saveItem = async (item: any) => {
     const values = editing[item.id];
@@ -301,152 +417,695 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
     [wasteReport, cutoffMs],
   );
 
+  const agingLabel = (cls: AgingClass) => {
+    if (cls === 'fast') return txt(lang, 'Fast', 'سريع');
+    if (cls === 'normal') return txt(lang, 'Normal', 'متوسط');
+    if (cls === 'slow') return txt(lang, 'Slow', 'بطيء');
+    return txt(lang, 'Critical', 'حرج');
+  };
+
+  const { summary } = agingAnalysis;
+
   return (
     <div className="view-stack inventory-workspace">
       <PageHeader
-        title={text('inventory')}
-        subtitle={txt(lang, 'On-hand, open-order reserved, net available balances, recipes, stocktakes & waste analytics.', 'الأرصدة الفعلية والمحجوزة والمتاحة، الوصفات، الجرد الفعلي وتحليلات الهالك.')}
+        title={txt(lang, 'Inventory Aging & Stock Movement Analysis', 'تحليل أعمار المخزون وحركة الأصناف')}
+        subtitle={txt(lang, 'Live SKU stock levels, aging movement classification, Café BOM recipes, stocktakes & waste control.', 'متابعة الأرصدة الحية وتصنيف حركة المخزون ووصفات المقهى والجرد الفعلي ومراقبة الهالك.')}
         action={
           <div className="inline-actions">
             <Badge kind={unacknowledgedLow ? 'warning' : lowStock ? 'info' : 'success'}>
               {lowStock} {txt(lang, 'low stock', 'منخفض')}
             </Badge>
             <Badge kind={outOfStock ? 'danger' : 'neutral'}>{outOfStock} {txt(lang, 'out of stock', 'نفد')}</Badge>
-            <a className="button button-quiet" href="/api/public/inventory/export.csv"><Download size={15} />{txt(lang, 'Export CSV', 'تصدير CSV')}</a>
+            <Button kind="primary" onClick={() => setShowAddForm((open) => !open)}>
+              <PackagePlus size={15} />{txt(lang, 'Add Stock Item', 'إضافة مادة')}
+            </Button>
+            <a className="btn btn-quiet" href="/api/public/inventory/export.csv"><Download size={15} />{txt(lang, 'Export CSV', 'تصدير CSV')}</a>
             <Button kind="quiet" onClick={() => void load()}><RefreshCw size={15} />{text('refresh')}</Button>
           </div>
         }
       />
-      {loadError && <Alert kind="warning">{loadError}</Alert>}
 
-      <div className="inventory-kpis">
-        <Card><small>{txt(lang, 'Active stock items', 'مواد نشطة')}</small><strong>{activeItems.length}</strong></Card>
-        <Card><small>{txt(lang, 'Low stock alerts', 'تنبيهات انخفاض المخزون')}</small><strong>{lowStock} {unacknowledgedLow > 0 ? `(${unacknowledgedLow} ${txt(lang, 'new', 'جديد')})` : ''}</strong></Card>
-        <Card><small>{txt(lang, 'Out of stock', 'نفد من المخزون')}</small><strong>{outOfStock}</strong></Card>
-        <Card><small>{txt(lang, 'Active menu recipes', 'وصفات فعالة')}</small><strong>{recipes.length}</strong></Card>
-      </div>
-
-      <Card className="form-card">
-        <SectionTitle><PackagePlus size={17} />{txt(lang, 'Add stock item', 'إضافة مادة للمخزون')}</SectionTitle>
-        <form className="inventory-create extended-inventory-form" onSubmit={(event) => void createItem(event)}>
-          <Field label={text('itemName')}><Input value={draft.name} onChange={(event) => setItemField('name', event.target.value)} maxLength={191} required /></Field>
-          <Field label={txt(lang, 'SKU', 'رمز المخزون')}><Input value={draft.sku} onChange={(event) => setItemField('sku', event.target.value)} maxLength={100} /></Field>
-          <Field label={txt(lang, 'Category', 'الفئة')}><Input value={draft.category} onChange={(event) => setItemField('category', event.target.value)} maxLength={191} /></Field>
-          <Field label={text('unit')}><Input value={draft.unit} onChange={(event) => setItemField('unit', event.target.value)} maxLength={32} placeholder={txt(lang, 'piece, g, kg, ml, L, pack', 'قطعة، جم، كجم، مل، لتر، عبوة')} required /></Field>
-          <Field label={txt(lang, 'Opening quantity', 'الرصيد الافتتاحي')}><Input type="number" min="0" step="0.001" value={draft.quantity} onChange={(event) => setItemField('quantity', event.target.value)} required /></Field>
-          <Field label={text('reorderLevel')}><Input type="number" min="0" step="0.001" value={draft.reorderLevel} onChange={(event) => setItemField('reorderLevel', event.target.value)} /></Field>
-          <Field label={txt(lang, 'Supplier', 'المورد')}><Input value={draft.supplier} onChange={(event) => setItemField('supplier', event.target.value)} maxLength={191} /></Field>
-          <Field label={txt(lang, 'Unit purchase cost', 'تكلفة الوحدة')}><Input type="number" min="0" step="0.01" inputMode="decimal" value={draft.cost} onChange={(event) => setItemField('cost', event.target.value)} /></Field>
-          <Field label={txt(lang, 'Cost currency', 'عملة التكلفة')}><Input value={draft.costCurrency} onChange={(event) => setItemField('costCurrency', event.target.value.toUpperCase())} minLength={3} maxLength={3} /></Field>
-          <Field label={txt(lang, 'Product photo', 'صورة المنتج')}><Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => setPhotoFile(event.target.files?.[0] || null)} /></Field>
-          <Field label={txt(lang, 'Description', 'الوصف')}><Textarea value={draft.description} onChange={(event) => setItemField('description', event.target.value)} maxLength={1000} /></Field>
-          <Button type="submit" loading={busy}><Plus size={15} />{txt(lang, 'Save stock item', 'حفظ مادة المخزون')}</Button>
-        </form>
-      </Card>
-
-      <Card className="inventory-card">
-        <SectionTitle><Boxes size={17} />{txt(lang, 'Stock, reserved balances & movements', 'المخزون والمحجوز والمتاح والحركات')}</SectionTitle>
-        <Field label={txt(lang, 'Search name, SKU, category or supplier', 'البحث بالاسم أو الرمز أو الفئة أو المورد')}>
-          <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={txt(lang, 'Search inventory', 'بحث المخزون')} />
-        </Field>
-        {filtered.length === 0 ? <EmptyState title={text('noData')} /> : (
-          <div className="inventory-list">
-            {filtered.map((item: any) => {
-              const edit = editing[item.id];
-              return (
-                <article key={item.id} className={`inventory-item ${!item.active ? 'inventory-inactive' : ''}`}>
-                  <div className="inventory-info">
-                    {item.imageUrl && <img className="inventory-product-image" src={item.imageUrl} alt="" loading="lazy" />}
-                    <strong>{item.name}</strong>
-                    <small>{item.sku || '—'} · {item.category || '—'} · {item.supplier || '—'}</small>
-                    <b>{item.quantity} {item.unit}</b>
-                    <div className="inline-actions" style={{ gap: '6px' }}>
-                      <Badge kind="neutral">{txt(lang, 'Reserved', 'محجوز')}: {item.reserved ?? '0.000'} {item.unit}</Badge>
-                      <Badge kind={Number(item.available ?? item.quantity) <= 0 ? 'danger' : 'success'}>{txt(lang, 'Available', 'متاح')}: {item.available ?? item.quantity} {item.unit}</Badge>
-                    </div>
-                    {item.costMinor != null && <small>{txt(lang, 'Cost', 'التكلفة')}: {formatMoney(item.costMinor, item.costCurrency, lang)} / {item.unit}</small>}
-                    {item.reorderLevel !== null && <small>{text('reorderLevel')}: {item.reorderLevel} {item.unit}</small>}
-                    {item.belowReorder && (
-                      <div className="inline-actions" style={{ marginTop: '4px' }}>
-                        <Badge kind={Number(item.quantity) === 0 ? 'danger' : 'warning'}>
-                          <AlertTriangle size={12} /> {Number(item.quantity) === 0 ? txt(lang, 'Out of stock', 'نفد') : txt(lang, 'Low stock', 'مخزون منخفض')}
-                        </Badge>
-                        {item.alertUnacknowledged ? (
-                          <Button kind="quiet" disabled={busy} onClick={() => acknowledgeAlert(item)}>
-                            <BellOff size={13} /> {text('acknowledge')}
-                          </Button>
-                        ) : (
-                          <Badge kind="neutral"><CheckCircle2 size={12} /> {txt(lang, 'Alert acknowledged', 'تم التأكيد')}</Badge>
-                        )}
-                      </div>
-                    )}
-                    <small>{item.active ? text('active') : text('inactive')} · v{item.version}</small>
+      {/* Real-Data AI Inventory Insights & Replenishment Advisor */}
+      <Card className="inv-ai-insights-card pp-fade-up">
+        <SectionTitle
+          extra={
+            <div className="inv-movement-pills">
+              <span className="inv-mv-pill is-consume">
+                {txt(lang, 'Consumed', 'استهلاك')}: <b>{analytics.movementBreakdown.consumption}</b>
+              </span>
+              <span className="inv-mv-pill is-purchase">
+                {txt(lang, 'Restocked', 'توريد')}: <b>{analytics.movementBreakdown.purchase}</b>
+              </span>
+              <span className="inv-mv-pill is-waste">
+                {txt(lang, 'Waste', 'هالك')}: <b>{analytics.movementBreakdown.waste}</b>
+              </span>
+            </div>
+          }
+        >
+          <Sparkles size={17} /> {txt(lang, 'AI Inventory Insights & Replenishment Advisor', 'توصيات المخزون الذكية واقتراحات إعادة الطلب')}
+        </SectionTitle>
+        {analytics.insights.length === 0 ? (
+          <EmptyState
+            title={txt(lang, 'No inventory insights yet', 'لا توجد توصيات مخزون بعد')}
+            detail={txt(lang, 'Add stock items and reorder thresholds to receive live data-driven recommendations.', 'أضف أصناف المخزون وحدود إعادة الطلب لتفعيل التوصيات المبنية على البيانات الفعلية.')}
+          />
+        ) : (
+          <div className="inv-ai-grid">
+            {analytics.insights.map((insight) => (
+              <div key={insight.id} className={`inv-ai-item is-${insight.severity}`}>
+                <div className="inv-ai-item-head">
+                  <strong>{lang === 'ar' ? insight.titleAr : insight.titleEn}</strong>
+                  <div className="inline-actions" style={{ gap: 6 }}>
+                    {insight.suggestedQty != null && insight.unit ? (
+                      <span className="inv-ai-suggest-chip">+{insight.suggestedQty} {insight.unit}</span>
+                    ) : null}
+                    <Badge
+                      kind={
+                        insight.severity === 'critical'
+                          ? 'danger'
+                          : insight.severity === 'warning'
+                            ? 'warning'
+                            : insight.severity === 'positive'
+                              ? 'success'
+                              : 'info'
+                      }
+                    >
+                      {insight.severity === 'critical'
+                        ? txt(lang, 'Urgent', 'عاجل')
+                        : insight.severity === 'warning'
+                          ? txt(lang, 'Watch', 'انتباه')
+                          : insight.severity === 'positive'
+                            ? txt(lang, 'Healthy', 'متوازن')
+                            : txt(lang, 'Trend', 'مؤشر')}
+                    </Badge>
                   </div>
-
-                  <div className="inventory-adjust">
-                    {edit ? (
-                      <>
-                        <div className="inventory-edit-grid">
-                          <Field label={text('itemName')}><Input value={edit.name} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, name: event.target.value } }))} /></Field>
-                          <Field label={text('unit')}><Input value={edit.unit} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, unit: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'Category', 'الفئة')}><Input value={edit.category} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, category: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'SKU', 'رمز المخزون')}><Input value={edit.sku} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, sku: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'Supplier', 'المورد')}><Input value={edit.supplier} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, supplier: event.target.value } }))} /></Field>
-                          <Field label={text('reorderLevel')}><Input type="number" min="0" step="0.001" value={edit.reorderLevel} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, reorderLevel: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'Unit cost', 'تكلفة الوحدة')}><Input type="number" min="0" step="0.01" value={edit.cost} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, cost: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'Cost currency', 'عملة التكلفة')}><Input value={edit.costCurrency} maxLength={3} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, costCurrency: event.target.value.toUpperCase() } }))} /></Field>
-                          <Field label={txt(lang, 'Description', 'الوصف')}><Input value={edit.description} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, description: event.target.value } }))} /></Field>
-                          <Field label={txt(lang, 'Replace photo', 'استبدال الصورة')}>
-                            <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (event) => {
-                              const file = event.target.files?.[0];
-                              if (!file) return;
-                              try {
-                                const key = await uploadPhoto(file);
-                                setEditing((current) => ({ ...current, [item.id]: { ...edit, imageKey: key } }));
-                              } catch (error: any) {
-                                notify(error.message, 'error');
-                              }
-                            }} />
-                          </Field>
-                        </div>
-                        <div className="inline-actions">
-                          <Button disabled={busy} onClick={() => void saveItem(item)}><Save size={15} />{text('save')}</Button>
-                          <Button kind="quiet" onClick={() => setEditing((current) => { const next = { ...current }; delete next[item.id]; return next; })}>{text('cancel')}</Button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <Field label={txt(lang, 'Movement quantity (+/-)', 'كمية الحركة (+/-)')}>
-                          <Input type="number" step="0.001" value={adjustments[item.id]?.delta || ''} placeholder="2.000 or -1.000" onChange={(event) => updateAdjustment(item.id, { delta: event.target.value })} disabled={!item.active} />
-                        </Field>
-                        <Field label={txt(lang, 'Movement type', 'نوع الحركة')}>
-                          <Select value={adjustments[item.id]?.type || 'adjustment'} onChange={(event) => updateAdjustment(item.id, { type: event.target.value })}>
-                            <option value="purchase">{txt(lang, 'Purchase/received (+)', 'شراء/استلام (+)')}</option>
-                            <option value="adjustment">{txt(lang, 'Adjustment (+/-)', 'تسوية (+/-)')}</option>
-                            <option value="damage">{txt(lang, 'Damage (-)', 'تالف (-)')}</option>
-                            <option value="waste">{txt(lang, 'Waste/spoilage (-)', 'هالك (-)')}</option>
-                            <option value="return">{txt(lang, 'Return', 'مرتجع')}</option>
-                          </Select>
-                        </Field>
-                        <Field label={text('reason')}>
-                          <Input maxLength={500} value={adjustments[item.id]?.reason || ''} onChange={(event) => updateAdjustment(item.id, { reason: event.target.value })} disabled={!item.active} />
-                        </Field>
-                        <div className="inline-actions">
-                          <Button kind="secondary" disabled={busy || !item.active} onClick={() => void adjustItem(item)}>{txt(lang, 'Save movement', 'حفظ الحركة')}</Button>
-                          <Button kind="quiet" disabled={busy} onClick={() => editDraft(item)}>{txt(lang, 'Edit details', 'تعديل البيانات')}</Button>
-                          <Button kind="quiet" disabled={busy} onClick={() => toggleItem(item)}>{text(item.active ? 'deactivate' : 'activate')}</Button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
+                </div>
+                <p>{lang === 'ar' ? insight.detailAr : insight.detailEn}</p>
+              </div>
+            ))}
           </div>
         )}
       </Card>
 
-      {/* Waste, Stocktake Variance & Consumption Spike Analytics */}
+      {/* Visual Analytics: Top Consumed Ingredients + Stock Levels vs. Reorder Thresholds */}
+      <div className="inv-charts-row pp-fade-up">
+        <Card>
+          <SectionTitle extra={<Badge kind="info">{txt(lang, '14-Day Window', 'آخر 14 يوماً')}</Badge>}>
+            <Activity size={17} /> {txt(lang, 'Top Consumed Ingredients', 'الأصناف الأكثر استهلاكاً')}
+          </SectionTitle>
+          {analytics.topConsumed.length === 0 ? (
+            <EmptyState
+              title={txt(lang, 'No consumption movements recorded yet', 'لم تُسجل حركات استهلاك بعد')}
+              detail={txt(lang, 'Recipe deductions and consumption logs will appear here automatically.', 'ستظهر خصومات الوصفات وسجلات الاستهلاك هنا تلقائياً.')}
+            />
+          ) : (
+            <div className="inv-consumption-bars">
+              {(() => {
+                const maxConsumed = Math.max(1, ...analytics.topConsumed.map((x) => x.consumedQty));
+                return analytics.topConsumed.map((entry, idx) => {
+                  const widthPct = Math.max(8, Math.round((entry.consumedQty / maxConsumed) * 100));
+                  return (
+                    <div key={entry.itemId} className="inv-bar-row" style={{ animationDelay: `${idx * 40}ms` }}>
+                      <div className="inv-bar-row-meta">
+                        <span className="inv-bar-row-name">{entry.name}</span>
+                        <span className="inv-bar-row-nums">
+                          <b>{entry.consumedQty} {entry.unit}</b>
+                          <small>
+                            {entry.dailyAverage}/{txt(lang, 'd', 'ي')}
+                            {entry.daysOfCover !== null ? ` · ${entry.daysOfCover}${txt(lang, 'd cover', 'ي كفاية')}` : ''}
+                          </small>
+                        </span>
+                      </div>
+                      <div className="inv-bar-track">
+                        <div className="inv-bar-fill is-consume" style={{ width: `${widthPct}%` }} />
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <SectionTitle extra={<Badge kind="warning">{analytics.stockVsReorder.length} {txt(lang, 'Tracked', 'مراقب')}</Badge>}>
+            <BarChart3 size={17} /> {txt(lang, 'Stock Levels vs. Reorder Threshold', 'مستويات المخزون مقارنة بحد إعادة الطلب')}
+          </SectionTitle>
+          {analytics.stockVsReorder.length === 0 ? (
+            <EmptyState
+              title={txt(lang, 'No reorder levels configured', 'لم يتم تعيين حدود إعادة طلب بعد')}
+              detail={txt(lang, 'Set reorder thresholds on stock items to monitor coverage visually.', 'حدد حد إعادة الطلب للأصناف لمراقبة التغطية بصرياً.')}
+            />
+          ) : (
+            <div className="inv-reorder-bars">
+              {analytics.stockVsReorder.map((bar, idx) => {
+                const fillPct = Math.max(bar.currentQty > 0 ? 5 : 0, Math.min(100, Math.round(bar.ratioPct / 2)));
+                return (
+                  <div key={bar.itemId} className="inv-bar-row" style={{ animationDelay: `${idx * 40}ms` }}>
+                    <div className="inv-bar-row-meta">
+                      <span className="inv-bar-row-name">{bar.name}</span>
+                      <span className="inv-bar-row-nums">
+                        <b>{bar.currentQty}</b> / {bar.reorderLevel} {bar.unit}
+                        <small className={`inv-ratio-chip is-${bar.status}`}>{bar.ratioPct}%</small>
+                      </span>
+                    </div>
+                    <div className="inv-bar-track has-threshold">
+                      <span
+                        className="inv-reorder-threshold-mark"
+                        title={txt(lang, 'Reorder Threshold (100%)', 'حد إعادة الطلب (100%)')}
+                      />
+                      <div className={`inv-bar-fill is-${bar.status}`} style={{ width: `${fillPct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
+      {loadError && <Alert kind="warning">{loadError}</Alert>}
+
+      {/* Reference 5 — Top Row of 6 Prominent Colored 3D Inventory KPI Cards */}
+      <section className="inv-aging-kpi-strip" aria-label={txt(lang, 'Inventory aging KPIs', 'مؤشرات المخزون')}>
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-navy${agingFilter === 'all' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter('all')}
+        >
+          <span className="inv-kpi-3d-icon"><Boxes size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, 'Total SKUs', 'إجمالي الأصناف')}</small>
+            <strong>{summary.totalSkus}</strong>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-fast${agingFilter === 'fast' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter((cur) => (cur === 'fast' ? 'all' : 'fast'))}
+        >
+          <span className="inv-kpi-3d-icon"><Zap size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, `Fast Moving (0–${thresholds.fastMaxDays}d)`, `سريع (0–${thresholds.fastMaxDays} ي)`)}</small>
+            <strong>{summary.fastCount}</strong>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-normal${agingFilter === 'normal' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter((cur) => (cur === 'normal' ? 'all' : 'normal'))}
+        >
+          <span className="inv-kpi-3d-icon"><Clock3 size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, `Normal (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays}d)`, `متوسط (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays} ي)`)}</small>
+            <strong>{summary.normalCount}</strong>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-slow${agingFilter === 'slow' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter((cur) => (cur === 'slow' ? 'all' : 'slow'))}
+        >
+          <span className="inv-kpi-3d-icon"><AlertTriangle size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, `Slow (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays}d)`, `بطيء (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays} ي)`)}</small>
+            <strong>{summary.slowCount}</strong>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-critical${agingFilter === 'critical' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter((cur) => (cur === 'critical' ? 'all' : 'critical'))}
+        >
+          <span className="inv-kpi-3d-icon"><AlertOctagon size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, `Critical (>${thresholds.slowMaxDays}d)`, `حرج (>${thresholds.slowMaxDays} ي)`)}</small>
+            <strong>{summary.criticalCount}</strong>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`inv-kpi-3d kpi-value${agingFilter === 'low' ? ' is-selected' : ''}`}
+          onClick={() => setAgingFilter((cur) => (cur === 'low' ? 'all' : 'low'))}
+          title={txt(lang, 'Click to filter low/out-of-stock SKUs', 'انقر لعرض الأصناف المنخفضة')}
+        >
+          <span className="inv-kpi-3d-icon"><Banknote size={20} /></span>
+          <div className="inv-kpi-3d-body">
+            <small>{txt(lang, 'Total Stock Value', 'قيمة المخزون')}</small>
+            <strong>{formatMoney(summary.totalValueMinor, summary.currency, lang)}</strong>
+          </div>
+        </button>
+      </section>
+
+      {showAddForm && (
+        <Card className="form-card">
+          <SectionTitle extra={<Button kind="quiet" onClick={() => setShowAddForm(false)}>{text('cancel')}</Button>}>
+            <PackagePlus size={17} />{txt(lang, 'Add stock item', 'إضافة مادة للمخزون')}
+          </SectionTitle>
+          <form className="inventory-create extended-inventory-form" onSubmit={(event) => void createItem(event)}>
+            <Field label={text('itemName')}><Input value={draft.name} onChange={(event) => setItemField('name', event.target.value)} maxLength={191} required /></Field>
+            <Field label={txt(lang, 'SKU / Item Code', 'رمز المخزون')}><Input value={draft.sku} onChange={(event) => setItemField('sku', event.target.value)} maxLength={100} /></Field>
+            <Field label={txt(lang, 'Category', 'الفئة')}><Input value={draft.category} onChange={(event) => setItemField('category', event.target.value)} maxLength={191} /></Field>
+            <Field label={text('unit')}><Input value={draft.unit} onChange={(event) => setItemField('unit', event.target.value)} maxLength={32} placeholder={txt(lang, 'piece, g, kg, ml, L, pack', 'قطعة، جم، كجم، مل، لتر، عبوة')} required /></Field>
+            <Field label={txt(lang, 'Opening quantity', 'الرصيد الافتتاحي')}><Input type="number" min="0" step="0.001" value={draft.quantity} onChange={(event) => setItemField('quantity', event.target.value)} required /></Field>
+            <Field label={text('reorderLevel')}><Input type="number" min="0" step="0.001" value={draft.reorderLevel} onChange={(event) => setItemField('reorderLevel', event.target.value)} /></Field>
+            <Field label={txt(lang, 'Supplier', 'المورد')}><Input value={draft.supplier} onChange={(event) => setItemField('supplier', event.target.value)} maxLength={191} /></Field>
+            <Field label={txt(lang, 'Unit purchase cost', 'تكلفة الوحدة')}><Input type="number" min="0" step="0.01" inputMode="decimal" value={draft.cost} onChange={(event) => setItemField('cost', event.target.value)} /></Field>
+            <Field label={txt(lang, 'Cost currency', 'عملة التكلفة')}><Input value={draft.costCurrency} onChange={(event) => setItemField('costCurrency', event.target.value.toUpperCase())} minLength={3} maxLength={3} /></Field>
+            <Field label={txt(lang, 'Product photo', 'صورة المنتج')}><Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => setPhotoFile(event.target.files?.[0] || null)} /></Field>
+            <Field label={txt(lang, 'Description', 'الوصف')}><Textarea value={draft.description} onChange={(event) => setItemField('description', event.target.value)} maxLength={1000} /></Field>
+            <Button type="submit" loading={busy}><Plus size={15} />{txt(lang, 'Save stock item', 'حفظ مادة المخزون')}</Button>
+          </form>
+        </Card>
+      )}
+
+      {/* Reference 5 — Main Data Table (Left) + Configurable Aging Criteria Panel (Right) */}
+      <div className="inv-aging-main-grid">
+        <Card className="inv-aging-table-card">
+          <div className="inv-aging-table-head">
+            <label className="search-control" style={{ margin: 0, flex: '1 1 240px', maxWidth: 360 }}>
+              <Search size={16} />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={txt(lang, 'Search SKU, item name, category or supplier…', 'ابحث بالرمز أو الاسم أو الفئة أو المورد…')}
+              />
+            </label>
+            <div className="inline-actions" style={{ gap: 6 }}>
+              <Button kind={agingFilter === 'all' ? 'primary' : 'quiet'} onClick={() => setAgingFilter('all')}>
+                {txt(lang, 'All', 'الكل')} ({agingAnalysis.rows.length})
+              </Button>
+              <Button kind={agingFilter === 'low' ? 'danger' : 'quiet'} onClick={() => setAgingFilter('low')}>
+                {txt(lang, 'Low / Out', 'منخفض / نفد')} ({lowStock})
+              </Button>
+              <Button kind="quiet" onClick={() => toggleSort('value')}>
+                <ArrowUpDown size={14} />{txt(lang, 'Value', 'القيمة')}
+              </Button>
+              <Button kind="quiet" onClick={() => toggleSort('days')}>
+                <ArrowUpDown size={14} />{txt(lang, 'Days', 'الأيام')}
+              </Button>
+            </div>
+          </div>
+
+          {pagedRows.length === 0 ? (
+            <div style={{ padding: 24 }}>
+              <EmptyState title={text('noData')} detail={txt(lang, 'Try clearing the search or aging filter.', 'جرب إزالة البحث أو تغيير فلتر العمر.')} />
+            </div>
+          ) : (
+            <div className="inv-aging-table">
+              <TableWrap>
+                <thead>
+                  <tr>
+                    <th>{txt(lang, 'Item Code', 'الرمز')}</th>
+                    <th>{txt(lang, 'Item Name', 'اسم الصنف')}</th>
+                    <th>{txt(lang, 'Category', 'الفئة')}</th>
+                    <th>{txt(lang, 'Qty', 'الكمية')}</th>
+                    <th>{txt(lang, 'Unit Cost', 'التكلفة')}</th>
+                    <th>{txt(lang, 'Stock Value', 'القيمة')}</th>
+                    <th>{txt(lang, 'Last Movement', 'آخر حركة')}</th>
+                    <th>{txt(lang, 'Days', 'أيام')}</th>
+                    <th>{txt(lang, 'Aging', 'التصنيف')}</th>
+                    <th>{txt(lang, 'Turnover', 'الدوران')}</th>
+                    <th>{txt(lang, 'Recommended Action', 'الإجراء المقترح')}</th>
+                    <th>{text('action')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagedRows.map((row) => {
+                    const { item } = row;
+                    const isExpanded = expandedItemId === item.id;
+                    const edit = editing[item.id];
+                    return [
+                      <tr key={item.id} style={!item.active ? { opacity: 0.58 } : undefined}>
+                        <td style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>{row.itemCode}</td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            {item.imageUrl ? (
+                              <img
+                                src={item.imageUrl}
+                                alt=""
+                                loading="lazy"
+                                style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'cover', flexShrink: 0 }}
+                              />
+                            ) : null}
+                            <div>
+                              <strong style={{ display: 'block' }}>{item.name}</strong>
+                              {item.belowReorder ? (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.7rem', color: Number(item.quantity) <= 0 ? 'var(--danger)' : 'var(--warning)', fontWeight: 800 }}>
+                                  <AlertTriangle size={11} />
+                                  {Number(item.quantity) <= 0 ? txt(lang, 'Out of stock', 'نفد') : txt(lang, 'Low stock', 'مخزون منخفض')}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </td>
+                        <td>{item.category || '—'}</td>
+                        <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                          <strong>{item.quantity}</strong> <small>{item.unit}</small>
+                          {Number(item.reserved || 0) > 0 && (
+                            <small style={{ display: 'block', color: 'var(--muted)' }}>
+                              {txt(lang, 'Avail', 'متاح')}: {item.available ?? item.quantity}
+                            </small>
+                          )}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                          {item.costMinor != null ? formatMoney(item.costMinor, row.currency, lang) : '—'}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap', fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+                          {item.costMinor != null ? formatMoney(row.stockValueMinor, row.currency, lang) : '—'}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap', fontSize: '0.74rem', color: 'var(--muted)' }}>
+                          {row.lastMovementAt ? formatDate(row.lastMovementAt, lang) : '—'}
+                        </td>
+                        <td style={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{row.daysInStock}</td>
+                        <td>
+                          <span className={`inv-aging-pill aging-${row.agingClass}`}>
+                            {agingLabel(row.agingClass)}
+                          </span>
+                        </td>
+                        <td style={{ fontWeight: 750, fontVariantNumeric: 'tabular-nums' }}>{row.turnoverRatio.toFixed(1)}x</td>
+                        <td style={{ fontSize: '0.75rem', fontWeight: 700 }}>
+                          {lang === 'ar' ? row.recommendedActionAr : row.recommendedActionEn}
+                        </td>
+                        <td>
+                          <div className="inline-actions" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                            <Button
+                              kind={isExpanded ? 'primary' : 'quiet'}
+                              onClick={() => setExpandedItemId((cur) => (cur === item.id ? null : item.id))}
+                              title={txt(lang, 'Record stock movement or edit item', 'تسجيل حركة أو تعديل الصنف')}
+                            >
+                              <Pencil size={13} />{txt(lang, 'Manage', 'إدارة')}
+                            </Button>
+                            {item.belowReorder && item.alertUnacknowledged && (
+                              <Button kind="quiet" disabled={busy} onClick={() => acknowledgeAlert(item)} title={text('acknowledge')}>
+                                <BellOff size={13} />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>,
+                      isExpanded ? (
+                        <tr key={`${item.id}-drawer`}>
+                          <td colSpan={12} style={{ background: 'var(--surface-2)', padding: 14 }}>
+                            {edit ? (
+                              <div className="stack" style={{ gap: 10 }}>
+                                <div className="inventory-edit-grid">
+                                  <Field label={text('itemName')}><Input value={edit.name} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, name: event.target.value } }))} /></Field>
+                                  <Field label={text('unit')}><Input value={edit.unit} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, unit: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'Category', 'الفئة')}><Input value={edit.category} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, category: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'SKU', 'رمز المخزون')}><Input value={edit.sku} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, sku: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'Supplier', 'المورد')}><Input value={edit.supplier} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, supplier: event.target.value } }))} /></Field>
+                                  <Field label={text('reorderLevel')}><Input type="number" min="0" step="0.001" value={edit.reorderLevel} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, reorderLevel: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'Unit cost', 'تكلفة الوحدة')}><Input type="number" min="0" step="0.01" value={edit.cost} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, cost: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'Cost currency', 'عملة التكلفة')}><Input value={edit.costCurrency} maxLength={3} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, costCurrency: event.target.value.toUpperCase() } }))} /></Field>
+                                  <Field label={txt(lang, 'Description', 'الوصف')}><Input value={edit.description} onChange={(event) => setEditing((current) => ({ ...current, [item.id]: { ...edit, description: event.target.value } }))} /></Field>
+                                  <Field label={txt(lang, 'Replace photo', 'استبدال الصورة')}>
+                                    <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (event) => {
+                                      const file = event.target.files?.[0];
+                                      if (!file) return;
+                                      try {
+                                        const key = await uploadPhoto(file);
+                                        setEditing((current) => ({ ...current, [item.id]: { ...edit, imageKey: key } }));
+                                        notify(txt(lang, 'Photo uploaded; click Save to apply.', 'تم رفع الصورة؛ اضغط حفظ للتأكيد.'), 'success');
+                                      } catch (error: any) {
+                                        notify(error.message, 'error');
+                                      }
+                                    }} />
+                                  </Field>
+                                </div>
+                                <div className="inline-actions">
+                                  <Button disabled={busy} onClick={() => void saveItem(item)}><Save size={15} />{text('save')}</Button>
+                                  <Button kind="quiet" onClick={() => setEditing((current) => { const next = { ...current }; delete next[item.id]; return next; })}>{text('cancel')}</Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="stack" style={{ gap: 10 }}>
+                                <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}>
+                                  <Field label={txt(lang, 'Movement quantity (+/-)', 'كمية الحركة (+/-)')}>
+                                    <Input type="number" step="0.001" value={adjustments[item.id]?.delta || ''} placeholder="5.000 or -1.000" onChange={(event) => updateAdjustment(item.id, { delta: event.target.value })} disabled={!item.active} />
+                                  </Field>
+                                  <Field label={txt(lang, 'Movement type', 'نوع الحركة')}>
+                                    <Select value={adjustments[item.id]?.type || 'adjustment'} onChange={(event) => updateAdjustment(item.id, { type: event.target.value })}>
+                                      <option value="purchase">{txt(lang, 'Purchase / Received (+)', 'شراء / استلام (+)')}</option>
+                                      <option value="adjustment">{txt(lang, 'Adjustment (+/-)', 'تسوية (+/-)')}</option>
+                                      <option value="damage">{txt(lang, 'Damage (-)', 'تالف (-)')}</option>
+                                      <option value="waste">{txt(lang, 'Waste / Spoilage (-)', 'هالك (-)')}</option>
+                                      <option value="return">{txt(lang, 'Return', 'مرتجع')}</option>
+                                    </Select>
+                                  </Field>
+                                  <Field label={text('reason')}>
+                                    <Input maxLength={500} value={adjustments[item.id]?.reason || ''} onChange={(event) => updateAdjustment(item.id, { reason: event.target.value })} disabled={!item.active} />
+                                  </Field>
+                                </div>
+                                <div className="inline-actions">
+                                  <Button kind="primary" disabled={busy || !item.active} onClick={() => void adjustItem(item)}>{txt(lang, 'Save Stock Movement', 'حفظ حركة المخزون')}</Button>
+                                  <Button kind="secondary" disabled={busy} onClick={() => editDraft(item)}><Pencil size={14} />{txt(lang, 'Edit Item & Photo', 'تعديل البيانات والصورة')}</Button>
+                                  <Button kind="quiet" disabled={busy} onClick={() => toggleItem(item)}>{text(item.active ? 'deactivate' : 'activate')}</Button>
+                                  {item.belowReorder && item.alertUnacknowledged && (
+                                    <Button kind="quiet" disabled={busy} onClick={() => acknowledgeAlert(item)}>
+                                      <CheckCircle2 size={14} />{text('acknowledgeAlert')}
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ) : null,
+                    ];
+                  })}
+                </tbody>
+              </TableWrap>
+            </div>
+          )}
+
+          {totalPages > 1 && (
+            <div className="inv-aging-table-head" style={{ borderTop: '1px solid var(--border)', borderBottom: 0 }}>
+              <small className="subtle-note">
+                {txt(lang, `Showing ${safePageIdx * PAGE_SIZE + 1}–${Math.min(filteredRows.length, (safePageIdx + 1) * PAGE_SIZE)} of ${filteredRows.length} SKUs`, `عرض ${safePageIdx * PAGE_SIZE + 1}–${Math.min(filteredRows.length, (safePageIdx + 1) * PAGE_SIZE)} من ${filteredRows.length} صنف`)}
+              </small>
+              <div className="inline-actions">
+                <Button kind="quiet" disabled={safePageIdx === 0} onClick={() => setPageIdx((p) => Math.max(0, p - 1))}>{txt(lang, 'Previous', 'السابق')}</Button>
+                <Badge kind="info">{safePageIdx + 1} / {totalPages}</Badge>
+                <Button kind="quiet" disabled={safePageIdx >= totalPages - 1} onClick={() => setPageIdx((p) => Math.min(totalPages - 1, p + 1))}>{txt(lang, 'Next', 'التالي')}</Button>
+              </div>
+            </div>
+          )}
+        </Card>
+
+        {/* Reference 5 — Right-Side Configurable Aging Criteria & Value-at-Risk Panel */}
+        <aside className="stack" style={{ gap: 14 }}>
+          <div className="inv-criteria-panel">
+            <div className="inv-criteria-header">
+              <span>{txt(lang, 'AGING CRITERIA', 'معايير تصنيف الحركة')}</span>
+              <button
+                type="button"
+                className="btn btn-quiet"
+                style={{ minHeight: 28, padding: '3px 8px', fontSize: '0.7rem', color: '#FFFFFF', borderColor: 'rgba(255,255,255,0.3)', background: 'rgba(255,255,255,0.14)' }}
+                onClick={() => setShowCriteriaEdit((v) => !v)}
+              >
+                <SlidersHorizontal size={12} />{txt(lang, 'Configure', 'تخصيص')}
+              </button>
+            </div>
+
+            {showCriteriaEdit ? (
+              <div style={{ padding: 12, display: 'grid', gap: 10 }}>
+                <Field label={txt(lang, 'Fast max days', 'أقصى أيام للسريع')}>
+                  <Input
+                    type="number"
+                    min="1"
+                    max="365"
+                    value={thresholds.fastMaxDays}
+                    onChange={(e) => setThresholds((t) => ({ ...t, fastMaxDays: Math.max(1, Number(e.target.value) || 30) }))}
+                  />
+                </Field>
+                <Field label={txt(lang, 'Normal max days', 'أقصى أيام للمتوسط')}>
+                  <Input
+                    type="number"
+                    min={thresholds.fastMaxDays + 1}
+                    max="365"
+                    value={thresholds.normalMaxDays}
+                    onChange={(e) => setThresholds((t) => ({ ...t, normalMaxDays: Math.max(t.fastMaxDays + 1, Number(e.target.value) || 60) }))}
+                  />
+                </Field>
+                <Field label={txt(lang, 'Slow max days', 'أقصى أيام للبطيء')}>
+                  <Input
+                    type="number"
+                    min={thresholds.normalMaxDays + 1}
+                    max="730"
+                    value={thresholds.slowMaxDays}
+                    onChange={(e) => setThresholds((t) => ({ ...t, slowMaxDays: Math.max(t.normalMaxDays + 1, Number(e.target.value) || 90) }))}
+                  />
+                </Field>
+                <div className="inline-actions">
+                  <Button kind="secondary" onClick={() => setThresholds(DEFAULT_AGING_THRESHOLDS)}>{txt(lang, 'Reset Default', 'استعادة الافتراضي')}</Button>
+                  <Button kind="primary" onClick={() => setShowCriteriaEdit(false)}>{txt(lang, 'Done', 'تم')}</Button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="inv-criteria-row">
+                  <span className="inv-criteria-dot" style={{ background: AGING_COLORS.fast }} />
+                  <div>
+                    <strong>{txt(lang, `Fast Moving (0–${thresholds.fastMaxDays} days)`, `سريع الحركة (0–${thresholds.fastMaxDays} يوم)`)}</strong>
+                    <div className="subtle-note">{txt(lang, 'Regularly consumed; reorder based on demand.', 'استهلاك منتظم؛ أعد الطلب حسب الطلب.')}</div>
+                  </div>
+                </div>
+                <div className="inv-criteria-row">
+                  <span className="inv-criteria-dot" style={{ background: AGING_COLORS.normal }} />
+                  <div>
+                    <strong>{txt(lang, `Normal Moving (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays} days)`, `حركة طبيعية (${thresholds.fastMaxDays + 1}–${thresholds.normalMaxDays} يوم)`)}</strong>
+                    <div className="subtle-note">{txt(lang, 'Moderate turnover; monitor stock levels.', 'دوران معتدل؛ راقب الرصيد المتاح.')}</div>
+                  </div>
+                </div>
+                <div className="inv-criteria-row">
+                  <span className="inv-criteria-dot" style={{ background: AGING_COLORS.slow }} />
+                  <div>
+                    <strong>{txt(lang, `Slow Moving (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays} days)`, `بطيء الحركة (${thresholds.normalMaxDays + 1}–${thresholds.slowMaxDays} يوم)`)}</strong>
+                    <div className="subtle-note">{txt(lang, 'Low movement; review demand & reduce replenishment.', 'حركة بطيئة؛ راجع الطلب وقلل الشراء.')}</div>
+                  </div>
+                </div>
+                <div className="inv-criteria-row">
+                  <span className="inv-criteria-dot" style={{ background: AGING_COLORS.critical }} />
+                  <div>
+                    <strong>{txt(lang, `Critical / Non-Moving (>${thresholds.slowMaxDays} days)`, `حرج / راكد (>${thresholds.slowMaxDays} يوم)`)}</strong>
+                    <div className="subtle-note">{txt(lang, 'Very low/no movement; investigate, promote, or liquidate.', 'ركود طويل؛ افحص الصلاحية أو أضف عرضاً ترويجياً.')}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="inv-criteria-panel">
+            <div className="inv-criteria-header" style={{ background: 'linear-gradient(180deg, #6B47B8 0%, #482987 100%)' }}>
+              <span>{txt(lang, 'VALUE AT RISK & BOM', 'قيمة المخزون المعرّض للركود')}</span>
+            </div>
+            <div style={{ padding: 14, display: 'grid', gap: 10 }}>
+              <div>
+                <small className="subtle-note">{txt(lang, 'Slow + Critical Stock Value', 'قيمة الأصناف البطيئة والحرجة')}</small>
+                <strong style={{ display: 'block', fontSize: '1.28rem', fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: 'var(--foreground)' }}>
+                  {formatMoney(summary.valueAtRiskMinor, summary.currency, lang)}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                <span className="subtle-note">{txt(lang, 'Linked Café Recipes (BOM)', 'وصفات المقهى المرتبطة')}</span>
+                <strong>{recipes.length}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                <span className="subtle-note">{txt(lang, 'Recent Ledger Movements', 'حركات السجل المسجلة')}</span>
+                <strong>{movements.length}</strong>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      {/* Reference 5 — Bottom Analytics Charts Row: Stock Distribution Donut + Stock Value by Aging Bar Chart */}
+      <div className="inv-charts-row">
+        <Card>
+          <SectionTitle extra={<Badge kind="info">{summary.totalSkus} SKUs</Badge>}>
+            {txt(lang, 'Stock Distribution by Aging', 'توزيع المخزون حسب العمر')}
+          </SectionTitle>
+          {summary.totalSkus === 0 ? (
+            <EmptyState title={text('noData')} />
+          ) : (
+            <div className="inv-donut-layout">
+              <svg width="176" height="176" viewBox="0 0 156 156" role="img" aria-label={txt(lang, 'Stock Distribution by Aging', 'توزيع المخزون')}>
+                <circle cx="78" cy="78" r="56" fill="none" stroke="var(--pp-bg-well)" strokeWidth="22" />
+                {agingDonut.map((seg) =>
+                  seg.count > 0 ? (
+                    <circle
+                      key={seg.key}
+                      cx="78"
+                      cy="78"
+                      r="56"
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="22"
+                      strokeDasharray={`${seg.dash} ${seg.circumference - seg.dash}`}
+                      strokeDashoffset={seg.offset}
+                      transform="rotate(-90 78 78)"
+                    />
+                  ) : null,
+                )}
+                <text x="78" y="73" textAnchor="middle" fill="var(--muted)" fontSize="10" fontWeight="700">
+                  {txt(lang, 'Total SKUs', 'الإجمالي')}
+                </text>
+                <text x="78" y="93" textAnchor="middle" fill="var(--foreground)" fontSize="20" fontWeight="900">
+                  {summary.totalSkus}
+                </text>
+              </svg>
+              <div className="stack" style={{ gap: 10 }}>
+                {agingDonut.map((seg) => (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    onClick={() => setAgingFilter((cur) => (cur === seg.key ? 'all' : seg.key))}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+                      padding: '8px 10px', borderRadius: 12, border: '1px solid var(--border)',
+                      background: agingFilter === seg.key ? 'var(--surface-2)' : 'transparent',
+                      cursor: 'pointer', color: 'var(--foreground)', fontSize: '0.8rem', fontWeight: 750,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ width: 11, height: 11, borderRadius: 3, background: seg.color, flexShrink: 0 }} />
+                      {seg.label}
+                    </span>
+                    <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{seg.count} ({seg.pct}%)</strong>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <SectionTitle extra={<Badge kind="info">{agingBars.currency}</Badge>}>
+            {txt(lang, 'Stock Value by Aging', 'قيمة المخزون حسب التصنيف')}
+          </SectionTitle>
+          <div className="inv-bar-chart-wrap">
+            <svg width="100%" height="204" viewBox="0 0 420 204" role="img" aria-label={txt(lang, 'Stock Value by Aging', 'قيمة المخزون حسب التصنيف')}>
+              {[0.25, 0.5, 0.75, 1].map((frac) => {
+                const y = 26 + (1 - frac) * 130;
+                return <line key={frac} x1="20" x2="400" y1={y} y2={y} stroke="var(--border)" strokeDasharray="4 4" strokeWidth="1" />;
+              })}
+              <line x1="20" x2="400" y1="156" y2="156" stroke="var(--border)" strokeWidth="1.5" />
+              {agingBars.entries.map((bar, idx) => {
+                const barW = 58;
+                const x = 44 + idx * 92;
+                const h = Math.max(bar.valueMinor > 0 ? 8 : 2, (bar.valueMinor / agingBars.maxVal) * 126);
+                const y = 156 - h;
+                return (
+                  <g
+                    key={bar.key}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setAgingFilter((cur) => (cur === bar.key ? 'all' : bar.key))}
+                  >
+                    <rect x={x} y={y} width={barW} height={h} rx="8" fill={bar.color} />
+                    <text x={x + barW / 2} y={y - 6} textAnchor="middle" fill="var(--foreground)" fontSize="10.5" fontWeight="800">
+                      {formatMoney(bar.valueMinor, agingBars.currency, lang)}
+                    </text>
+                    <text x={x + barW / 2} y="174" textAnchor="middle" fill="var(--foreground)" fontSize="11" fontWeight="800">
+                      {bar.label}
+                    </text>
+                    <text x={x + barW / 2} y="190" textAnchor="middle" fill="var(--muted)" fontSize="10" fontWeight="700">
+                      ({bar.sub})
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        </Card>
+      </div>
+
+      {/* Preserved Waste, Stocktake Variance & Consumption Spike Analytics */}
       <Card>
         <SectionTitle
           extra={
@@ -515,6 +1174,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         </div>
       </Card>
 
+      {/* Preserved Café Recipes / BOM (Keeps Café sales → Inventory deduction intact) */}
       <Card className="inventory-recipe-panel">
         <SectionTitle>{txt(lang, 'Café recipes / BOM', 'وصفات المقهى')}</SectionTitle>
         <Alert kind="info">{txt(lang, 'Recipe changes are versioned. Each order snapshots the active recipe when its lines are created; stock is deducted once, transactionally, upon settlement.', 'تُحفظ الوصفات بإصدارات. يسجل كل طلب نسخة من الوصفة عند إضافة البند؛ ويُخصم المخزون مرة واحدة عند تسوية الفاتورة.')}</Alert>
@@ -571,6 +1231,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         )}
       </Card>
 
+      {/* Preserved Stocktake Workflow */}
       <Card className="inventory-stocktake-panel">
         <SectionTitle extra={<Button kind="secondary" disabled={busy || !activeItems.length} onClick={() => void createStocktake()}><ClipboardCheck size={15} />{txt(lang, 'Start stocktake', 'بدء جرد')}</Button>}>
           {txt(lang, 'Stocktake', 'الجرد الفعلي')}
@@ -615,6 +1276,7 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         </div>
       </Card>
 
+      {/* Preserved Recent Stock Movements Ledger */}
       <Card className="compact-table">
         <SectionTitle>{txt(lang, 'Recent stock movements', 'حركات المخزون الأخيرة')}</SectionTitle>
         {movements.length ? (

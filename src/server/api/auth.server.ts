@@ -11,8 +11,24 @@ const credentials = z.object({
 
 const usernameRule = z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/);
 const loginSchema = z.object({ login: z.string().trim().min(1).max(191), password: z.string().min(1).max(128) }).strict();
+const unlockSchema = z.object({ password: z.string().min(1).max(128) }).strict();
 const ownerSchema = z.object({ username: usernameRule, displayName: z.string().trim().min(1).max(191), password: z.string().min(8).max(128) }).strict();
 export const syntheticEmail = (username: string) => `${username.toLowerCase()}@users.playpause.app`;
+
+const unlockAttempts = new Map<string, { count: number; expires: number }>();
+const UNLOCK_WINDOW_MS = 5 * 60_000;
+const UNLOCK_MAX_ATTEMPTS = 10;
+
+function checkUnlockRateLimit(actorId: string): boolean {
+  const now = Date.now();
+  for (const [k, v] of unlockAttempts) {
+    if (v.expires <= now) unlockAttempts.delete(k);
+  }
+  const win = unlockAttempts.get(actorId) || { count: 0, expires: now + UNLOCK_WINDOW_MS };
+  unlockAttempts.set(actorId, win);
+  win.count += 1;
+  return win.count <= UNLOCK_MAX_ATTEMPTS;
+}
 
 function publicAuthClient() {
   const key = process.env['SUPABASE_PUBLISHABLE_KEY']!;
@@ -41,6 +57,27 @@ export const routes: ApiRoute[] = [
     if (error || !data.session) return denied();
     return Response.json({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
   } },
+  { method: 'POST', pattern: '/api/auth/unlock', handler: async ({ request }) => {
+    const actor = await requireUser(request);
+    if (!checkUnlockRateLimit(actor.id)) {
+      return Response.json({ error: 'unlock_rate_limited', message: 'Too many failed unlock attempts. Wait a few minutes and try again.' }, { status: 429 });
+    }
+    const parsed = unlockSchema.safeParse(await readJson(request));
+    const denied = () => Response.json({ error: 'invalid_unlock_password', message: 'Incorrect password for the locked account.' }, { status: 401 });
+    if (!parsed.success || !actor.email) return denied();
+    const verification = await publicAuthClient();
+    try {
+      const verified = await verification.auth.signInWithPassword({ email: actor.email, password: parsed.data.password });
+      if (verified.error || verified.data.user?.id !== actor.id) return denied();
+      unlockAttempts.delete(actor.id);
+      await withTransaction(async (tx) => {
+        await writeAudit(tx, actor.id, 'auth.session_unlocked', 'user', actor.id, { locked: true }, { locked: false });
+      }).catch(() => {});
+      return Response.json({ unlocked: true, userId: actor.id });
+    } finally {
+      await verification.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+  } },
   { method: 'POST', pattern: '/api/auth/setup-owner', handler: async ({ request }) => {
     const parsed = ownerSchema.safeParse(await readJson(request));
     if (!parsed.success) return Response.json({ error: 'invalid_owner', message: 'Username: 3–32 letters, numbers, dot, dash or underscore. Password: at least 8 characters.' }, { status: 400 });
@@ -66,9 +103,33 @@ export const routes: ApiRoute[] = [
         const uid = data?.user?.id;
         if (uid) {
           const { first } = await import('../db.server');
-          const found = await first<Record<string, unknown>>('SELECT id, email, username, display_name, role, active, is_owner, created_at FROM app_users WHERE id = ? LIMIT 1', [uid]);
-          if (found && found.active) {
-            return Response.json({ authenticated: true, user: { id: found.id, email: found.email, username: found.username, name: found.display_name, role: found.role, isOwner: Boolean(found.is_owner), hasLocalPassword: false, authMethod: 'email', createdAt: found.created_at } });
+          const { parseCustomPermissions, resolveUserPermissions } = await import('@/shared/permissions');
+          const found = await first<Record<string, unknown>>(
+            'SELECT u.id, u.email, u.username, u.display_name, u.role, u.active, u.is_owner, u.permissions_json, u.created_at, r.role::text AS user_role'
+            + ' FROM app_users u LEFT JOIN user_roles r ON r.user_id = u.id WHERE u.id = ? LIMIT 1',
+            [uid],
+          );
+          const authoritativeRole = (found?.user_role || found?.role) as 'management' | 'kids_cashier' | 'cafe_cashier' | undefined;
+          if (found && found.active && authoritativeRole) {
+            const isOwner = Boolean(found.is_owner);
+            const customPermissions = parseCustomPermissions(found.permissions_json);
+            const permissions = resolveUserPermissions(authoritativeRole, isOwner, found.permissions_json);
+            return Response.json({
+              authenticated: true,
+              user: {
+                id: found.id,
+                email: found.email,
+                username: found.username,
+                name: found.display_name,
+                role: authoritativeRole,
+                isOwner,
+                permissions,
+                customPermissions,
+                hasLocalPassword: false,
+                authMethod: 'email',
+                createdAt: found.created_at,
+              },
+            });
           }
           const { rows } = await import('../db.server');
           const [state] = await rows<{ setup_complete: boolean }>('SELECT setup_complete FROM app_state WHERE id = 1');

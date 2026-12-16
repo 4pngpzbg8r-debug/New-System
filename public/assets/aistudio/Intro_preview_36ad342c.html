@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PLAYPAUSE OS — Enhanced Intro Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" />
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Plus Jakarta Sans", "Cairo", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-size-adjust: 100%;
+    }
+    body {
+      background: linear-gradient(160deg, #fbf8f5, #f3eee9);
+      color: #1b2236;
+      display: grid;
+      place-items: center;
+      padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    }
+    html.dark body { background: linear-gradient(160deg, #1b1c21, #141518); color: #eceff6; }
+    html[data-theme="deep"] body { background: radial-gradient(900px 500px at 70% -10%, #16213a, transparent 70%), #05060a; color: #edf0f7; }
+    html[data-theme="sunset"] body { background: radial-gradient(800px 500px at 15% -5%, #5a2b3b88, transparent 70%), radial-gradient(700px 500px at 100% 100%, #3a2a6a55, transparent 70%), #1a111b; color: #fbeee6; }
+
+    .preview-stage {
+      text-align: center;
+      max-width: 560px;
+      padding: 32px;
+      border-radius: 28px;
+      background: rgba(255, 255, 255, 0.65);
+      border: 1px solid rgba(140, 118, 92, 0.16);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 20px 44px rgba(15, 23, 42, 0.08);
+    }
+    html.dark .preview-stage,
+    html[data-theme="deep"] .preview-stage,
+    html[data-theme="sunset"] .preview-stage {
+      background: rgba(28, 30, 38, 0.72);
+      border-color: rgba(255, 255, 255, 0.1);
+      box-shadow: 0 24px 52px rgba(0, 0, 0, 0.45);
+    }
+    .preview-stage h1 { margin: 0 0 8px; font-size: clamp(1.25rem, 2.4vw, 1.6rem); font-weight: 800; }
+    .preview-stage p { margin: 0; font-size: 0.92rem; opacity: 0.78; line-height: 1.6; }
+
+    .controls-bar {
+      position: fixed;
+      bottom: max(18px, env(safe-area-inset-bottom));
+      inset-inline: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+      z-index: 100000;
+    }
+    .controls-bar button {
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 999px;
+      padding: 10px 18px;
+      font: 700 13px/1 inherit;
+      background: #1456e8;
+      color: #fff;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(20, 86, 232, 0.28);
+      transition: transform 0.16s ease, filter 0.16s ease;
+    }
+    .controls-bar button:hover { transform: translateY(-1px); filter: brightness(1.06); }
+    .controls-bar button:active { transform: scale(0.96); }
+    .controls-bar button.secondary {
+      background: rgba(15, 23, 42, 0.82);
+      box-shadow: 0 8px 18px rgba(15, 23, 42, 0.22);
+    }
+
+    /* =====================================================================
+       PLAYPAUSE OS — ENHANCED CINEMATIC INTRO ANIMATION (GPU-Composited)
+       ===================================================================== */
+    #pp-splash {
+      --pp-pg: linear-gradient(155deg, #fcf9f5 0%, #f5efe7 55%, #eee6dc 100%);
+      --pp-card: linear-gradient(145deg, #fffdf9, #f2ece4);
+      --pp-sh: 18px 24px 48px rgba(132, 108, 78, 0.22), -12px -12px 32px rgba(255, 255, 255, 0.96), inset 1px 1px 0 rgba(255, 255, 255, 0.92);
+      --pp-border: rgba(255, 255, 255, 0.88);
+      --pp-mu: #5e6678;
+      --pp-os: #2c3548;
+      --pp-track: rgba(20, 86, 232, 0.14);
+      --pp-ring: rgba(20, 86, 232, 0.16);
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      background: var(--pp-pg);
+      transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1), transform 0.48s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.48s;
+      will-change: opacity, transform;
+    }
+    html.dark #pp-splash, html[data-theme="dark"] #pp-splash {
+      --pp-pg: radial-gradient(920px 540px at 50% 42%, #1d2332 0%, #13151b 55%, #0c0d11 100%);
+      --pp-card: linear-gradient(145deg, #252831, #191b22);
+      --pp-sh: 18px 24px 52px rgba(0, 0, 0, 0.72), -8px -8px 24px rgba(255, 255, 255, 0.04), inset 1px 1px 0 rgba(255, 255, 255, 0.09);
+      --pp-border: rgba(255, 255, 255, 0.1);
+      --pp-mu: #9da6ba;
+      --pp-os: #e5eaf5;
+      --pp-track: rgba(96, 165, 250, 0.18);
+      --pp-ring: rgba(96, 165, 250, 0.24);
+    }
+    html[data-theme="deep"] #pp-splash {
+      --pp-pg: radial-gradient(900px 520px at 70% -10%, #172542, transparent 70%), #05060a;
+      --pp-card: linear-gradient(145deg, #161a24, #0c0e14);
+      --pp-sh: 18px 26px 54px rgba(0, 0, 0, 0.85), -6px -6px 20px rgba(255, 255, 255, 0.04), inset 1px 1px 0 rgba(255, 255, 255, 0.1);
+      --pp-border: rgba(96, 165, 250, 0.18);
+      --pp-mu: #8f9bb4;
+      --pp-os: #edf2ff;
+      --pp-track: rgba(91, 149, 255, 0.2);
+      --pp-ring: rgba(91, 149, 255, 0.28);
+    }
+    html[data-theme="sunset"] #pp-splash {
+      --pp-pg: radial-gradient(820px 520px at 18% 8%, rgba(122, 52, 74, 0.62), transparent 68%), radial-gradient(760px 520px at 88% 92%, rgba(62, 46, 120, 0.52), transparent 68%), #18101a;
+      --pp-card: linear-gradient(145deg, #33212f, #221520);
+      --pp-sh: 18px 24px 50px rgba(0, 0, 0, 0.68), -6px -6px 20px rgba(255, 255, 255, 0.05), inset 1px 1px 0 rgba(255, 255, 255, 0.12);
+      --pp-border: rgba(255, 186, 128, 0.2);
+      --pp-mu: #cfb3b4;
+      --pp-os: #fbeee6;
+      --pp-track: rgba(255, 154, 77, 0.24);
+      --pp-ring: rgba(255, 154, 77, 0.26);
+    }
+    #pp-splash.is-out {
+      opacity: 0;
+      transform: scale(1.03);
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .pp-intro-ambient {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .pp-intro-orb {
+      position: absolute;
+      width: clamp(260px, 42vw, 520px);
+      height: clamp(260px, 42vw, 520px);
+      border-radius: 50%;
+      opacity: 0;
+      will-change: transform, opacity;
+    }
+    .pp-intro-orb.orb-play {
+      top: 50%;
+      left: 50%;
+      background: radial-gradient(circle, rgba(255, 138, 42, 0.28) 0%, rgba(255, 138, 42, 0.06) 46%, transparent 72%);
+      animation: ppOrbPlay 1.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-orb.orb-pause {
+      top: 50%;
+      left: 50%;
+      background: radial-gradient(circle, rgba(20, 86, 232, 0.28) 0%, rgba(59, 130, 246, 0.08) 46%, transparent 72%);
+      animation: ppOrbPause 1.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    .pp-intro-inner {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 24px;
+    }
+    .pp-intro-glow {
+      position: absolute;
+      inset: -78px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 138, 42, 0.34), rgba(20, 86, 232, 0.22) 48%, transparent 72%);
+      pointer-events: none;
+      animation: ppSplashGlow 1.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-ring {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 240px;
+      height: 240px;
+      border-radius: 50%;
+      border: 1.5px solid var(--pp-ring);
+      transform: translate(-50%, -62%) scale(0.65);
+      opacity: 0;
+      pointer-events: none;
+      animation: ppSplashRing 1.15s 0.08s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    .pp-intro-logo-wrap {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      padding: 26px 36px 24px;
+      border-radius: 36px;
+      background: var(--pp-card);
+      border: 1px solid var(--pp-border);
+      box-shadow: var(--pp-sh);
+      animation: ppSplashCard 0.88s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-emblem-shell {
+      position: relative;
+      width: clamp(92px, 14vw, 120px);
+      height: clamp(92px, 14vw, 120px);
+      border-radius: 28px;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      animation: ppEmblemPop 0.9s 0.06s cubic-bezier(0.2, 0.85, 0.25, 1) both;
+    }
+    .pp-intro-logo {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .pp-intro-sheen {
+      position: absolute;
+      inset: -20%;
+      background: linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.62) 50%, transparent 64%);
+      transform: translateX(-140%) skewX(-18deg);
+      animation: ppSheenSweep 0.9s 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+      pointer-events: none;
+    }
+
+    .pp-intro-wordmark {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 3px;
+      font-size: clamp(1.45rem, 2.8vw, 1.85rem);
+      font-weight: 800;
+      letter-spacing: 0.09em;
+      line-height: 1;
+    }
+    .pp-intro-wordmark .word-play {
+      background: linear-gradient(180deg, #ff9d2e 0%, #e56a08 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: ppWordSlide 0.58s 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-wordmark .word-pause {
+      background: linear-gradient(180deg, #3b82f6 0%, #1456e8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: ppWordSlide 0.58s 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html.dark .pp-intro-wordmark .word-pause,
+    html[data-theme="deep"] .pp-intro-wordmark .word-pause {
+      background: linear-gradient(180deg, #7cb4ff 0%, #3b7cff 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .pp-intro-wordmark .word-os {
+      margin-inline-start: 6px;
+      font-size: 0.62em;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: var(--pp-os);
+      opacity: 0.78;
+      animation: ppWordSlide 0.55s 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    .pp-intro-divider {
+      width: 64px;
+      height: 2px;
+      margin-top: 20px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #ff8a2a, #1456e8);
+      transform-origin: center;
+      animation: ppDividerDraw 0.65s 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-slogan {
+      position: relative;
+      z-index: 2;
+      margin: 12px 0 0;
+      letter-spacing: 0.24em;
+      font-size: clamp(10.5px, 1.5vw, 12.5px);
+      font-weight: 800;
+      color: var(--pp-mu);
+      text-transform: uppercase;
+      animation: ppSplashIn 0.58s 0.46s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .pp-intro-progress {
+      width: 116px;
+      height: 3px;
+      margin-top: 16px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--pp-track);
+      animation: ppSplashIn 0.45s 0.52s ease both;
+    }
+    .pp-intro-progress-fill {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 999px;
+      transform-origin: left center;
+      background: linear-gradient(90deg, #ff8a2a 0%, #1456e8 60%, #38bdf8 100%);
+      animation: ppProgressRun 1.05s 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @keyframes ppOrbPlay {
+      from { opacity: 0; transform: translate(-65%, -60%) scale(0.55); }
+      to { opacity: 0.9; transform: translate(-62%, -56%) scale(1); }
+    }
+    @keyframes ppOrbPause {
+      from { opacity: 0; transform: translate(-35%, -40%) scale(0.55); }
+      to { opacity: 0.9; transform: translate(-38%, -44%) scale(1); }
+    }
+    @keyframes ppSplashCard {
+      from { opacity: 0; transform: translateY(18px) scale(0.88); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes ppEmblemPop {
+      0% { opacity: 0; transform: scale(0.76) rotate(-4deg); }
+      65% { opacity: 1; transform: scale(1.04) rotate(0.5deg); }
+      100% { opacity: 1; transform: scale(1) rotate(0deg); }
+    }
+    @keyframes ppSheenSweep {
+      from { transform: translateX(-140%) skewX(-18deg); }
+      to { transform: translateX(180%) skewX(-18deg); }
+    }
+    @keyframes ppSplashGlow {
+      from { opacity: 0; transform: scale(0.5); }
+      55% { opacity: 0.95; }
+      to { opacity: 0.6; transform: scale(1.06); }
+    }
+    @keyframes ppSplashRing {
+      0% { opacity: 0; transform: translate(-50%, -62%) scale(0.62); }
+      45% { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(-50%, -62%) scale(1.38); }
+    }
+    @keyframes ppWordSlide {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes ppDividerDraw {
+      from { opacity: 0; transform: scaleX(0); }
+      to { opacity: 1; transform: scaleX(1); }
+    }
+    @keyframes ppSplashIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes ppProgressRun {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #pp-splash, #pp-splash * { animation: none !important; transition-duration: 0.14s !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="preview-stage">
+    <h1>PLAYPAUSE OS Workspace</h1>
+    <p>Enhanced GPU-composited startup intro completed smoothly. Switch themes or press Replay below to inspect the light, dark, deep, and sunset reveals.</p>
+  </main>
+
+  <div class="controls-bar" role="toolbar" aria-label="Intro Preview Controls">
+    <button type="button" class="secondary" onclick="setTheme('light')">Light</button>
+    <button type="button" class="secondary" onclick="setTheme('dark')">Dark</button>
+    <button type="button" class="secondary" onclick="setTheme('deep')">Deep</button>
+    <button type="button" class="secondary" onclick="setTheme('sunset')">Sunset</button>
+    <button type="button" onclick="playIntro()">Replay Intro</button>
+  </div>
+
+  <script>
+    let outTimer = null;
+    let removeTimer = null;
+    function playIntro() {
+      clearTimeout(outTimer);
+      clearTimeout(removeTimer);
+      const existing = document.getElementById('pp-splash');
+      if (existing) existing.remove();
+
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<div id="pp-splash" aria-hidden="true">' +
+          '<div class="pp-intro-ambient"><span class="pp-intro-orb orb-play"></span><span class="pp-intro-orb orb-pause"></span></div>' +
+          '<div class="pp-intro-inner">' +
+            '<div class="pp-intro-glow"></div>' +
+            '<div class="pp-intro-ring"></div>' +
+            '<div class="pp-intro-logo-wrap">' +
+              '<div class="pp-intro-emblem-shell">' +
+                '<img class="pp-intro-logo" src="/assets/playpause-logo-symbol.png" alt="PLAYPAUSE" />' +
+                '<span class="pp-intro-sheen"></span>' +
+              '</div>' +
+              '<div class="pp-intro-wordmark" dir="ltr"><span class="word-play">PLAY</span><span class="word-pause">PAUSE</span><span class="word-os">OS</span></div>' +
+            '</div>' +
+            '<div class="pp-intro-divider"></div>' +
+            '<p class="pp-intro-slogan" dir="ltr">WHERE KIDS PLAY AND PARENTS PAUSE.</p>' +
+            '<div class="pp-intro-progress"><span class="pp-intro-progress-fill"></span></div>' +
+          '</div>' +
+        '</div>'
+      );
+
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const holdMs = reduce ? 160 : 1420;
+      const fadeMs = reduce ? 160 : 480;
+      outTimer = setTimeout(() => {
+        const el = document.getElementById('pp-splash');
+        if (!el) return;
+        el.classList.add('is-out');
+        removeTimer = setTimeout(() => el.remove(), fadeMs + 40);
+      }, holdMs);
+    }
+
+    function setTheme(theme) {
+      const h = document.documentElement;
+      h.classList.toggle('dark', theme === 'dark');
+      if (theme === 'light' || theme === 'dark') h.removeAttribute('data-theme');
+      else h.dataset.theme = theme;
+      playIntro();
+    }
+
+    playIntro();
+  </script>
+</body>
+</html>

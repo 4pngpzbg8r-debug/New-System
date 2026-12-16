@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { lovable } from '@/integrations/lovable';
 import {
-  AlertTriangle, Bell, Boxes, Clock, Coffee, LayoutDashboard, LogOut, MessageSquare, Moon, Settings, ShieldCheck, Sun, Users,
-  WalletCards, Baby, BadgePercent, RefreshCw, ClipboardList, ScrollText,
+  AlertTriangle, Bell, Boxes, Clock, Coffee, Eye, EyeOff, FileBarChart2, Grid, LayoutDashboard, Lock, LogOut, MessageSquare, Moon, PenLine, Settings, ShieldCheck, Sun, Unlock, Users,
+  WalletCards, Baby, BadgePercent, RefreshCw, ClipboardList, X,
 } from 'lucide-react';
 import { signInWithUsername, setupOwnerAccount, signOutEverywhere, usesLovableOAuthBroker } from './authBridge.js';
 import { api, formatMoney, idempotencyKey } from './api.js';
-import { brandAssets } from './assets.js';
+import { brandAssets, shortcutAssets } from './assets.js';
 import { flushOfflineQueue, readOfflineQueue } from './offlineQueue.js';
 import { t as translate, type Language } from './i18n.js';
+import { canAccessPage, hasAnyPermission, hasPermission } from '../shared/permissions.js';
 import type { AppData, Notice, NoticeType, NetworkState, OnlineMember, Role, User } from './types.js';
 import { LoginView } from './LoginView.js';
 import {
@@ -17,6 +18,43 @@ import {
   MembershipsView, ShiftsView, InventoryView, ReportsView, TeamView,
   MessagesView, SettingsView, MessengerWidget,
 } from './views.js';
+
+class WorkspaceErrorBoundary extends Component<
+  { lang: Language; children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { lang: Language; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected view error' };
+  }
+  override componentDidCatch(_error: Error, _info: ErrorInfo) {
+    /* Handled gracefully in fallback UI */
+  }
+  override render() {
+    if (this.state.hasError) {
+      const ar = this.props.lang === 'ar';
+      return (
+        <div className="pp-error-boundary-card" role="alert">
+          <AlertTriangle size={28} style={{ color: 'var(--danger)' }} />
+          <h3>{ar ? 'تعذر عرض هذه الصفحة مؤقتاً' : 'This workspace section encountered an error'}</h3>
+          <p>{this.state.message}</p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+          >
+            <RefreshCw size={15} />
+            {ar ? 'إعادة المحاولة' : 'Retry Section'}
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const emptyData: AppData = {
   tickets: [],
@@ -64,8 +102,7 @@ const pages: Array<{ key: Page; label: string; roles: Role[]; icon: any }> = [
   { key: 'memberships', label: 'memberships', roles: ['management', 'kids_cashier'], icon: Users },
   { key: 'shifts', label: 'shifts', roles: ['management', 'kids_cashier', 'cafe_cashier'], icon: WalletCards },
   { key: 'inventory', label: 'inventory', roles: ['management'], icon: Boxes },
-  { key: 'reports', label: 'reports', roles: ['management'], icon: LayoutDashboard },
-  { key: 'audit', label: 'auditLog', roles: ['management'], icon: ScrollText },
+  { key: 'audit', label: 'auditLog', roles: ['management'], icon: PenLine },
   { key: 'team', label: 'team', roles: ['management'], icon: ShieldCheck },
   { key: 'settings', label: 'settings', roles: ['management'], icon: Settings },
 ];
@@ -118,7 +155,14 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [launcherOpen, setLauncherOpen] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [showUnlockPassword, setShowUnlockPassword] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
   const [liveDateTime, setLiveDateTime] = useState<{ date: string; time: string } | null>(null);
+  const [splashPhase, setSplashPhase] = useState<'show' | 'out' | 'gone'>('show');
   const notifRef = useRef<HTMLDivElement | null>(null);
   const channelRef = useRef<any>(null);
   const presenceRef = useRef<any>(null);
@@ -126,6 +170,22 @@ export function App() {
   const reconnectTimer = useRef<number | null>(null);
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
+
+  // Play enhanced startup splash once on every genuine app open/reload; never blocks auth/API
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const holdMs = prefersReduced ? 160 : 1420;
+    const fadeMs = prefersReduced ? 160 : 480;
+    const outTimer = window.setTimeout(() => setSplashPhase('out'), holdMs);
+    const goneTimer = window.setTimeout(() => setSplashPhase('gone'), holdMs + fadeMs);
+    return () => {
+      window.clearTimeout(outTimer);
+      window.clearTimeout(goneTimer);
+    };
+  }, []);
 
   // Hydration-safe date/time display updated every 15s on client mount
   useEffect(() => {
@@ -166,11 +226,15 @@ export function App() {
     try {
       const result = await api<any>('/api/public/me');
       if (result?.user) {
-        setMe(result.user as User);
+        const nextUser = result.user as User;
+        setMe(nextUser);
         setAuth('ready');
         setPage((prev) => {
-          const allowed = pages.filter((p) => p.roles.includes(result.user.role as Role)).map((p) => p.key);
-          return allowed.includes(prev) ? prev : roleHome[result.user.role as Role];
+          const allowed = pages.filter((p) => canAccessPage(nextUser, p.key)).map((p) => p.key);
+          if (!canAccessPage(nextUser, 'dashboard') && hasPermission(nextUser, 'view_financial_reports')) {
+            allowed.push('reports');
+          }
+          return allowed.includes(prev) ? prev : roleHome[nextUser.role as Role];
         });
       } else if (result?.setupRequired) {
         setMe(null);
@@ -194,31 +258,40 @@ export function App() {
       setNetwork('offline');
       return { complete: false, failed: ['bootstrap'] as Array<keyof AppData> };
     }
-    const role = me.role;
     const jobs: Array<[keyof AppData, string]> = [
       ['bootstrap', '/api/public/bootstrap'],
       ['messages', '/api/public/messages'],
     ];
-    if (role === 'management' || role === 'kids_cashier') {
+    if (hasAnyPermission(me, ['view_kids', 'issue_kids_tickets', 'extend_kids_sessions'])) {
       jobs.push(['tickets', '/api/public/kids/tickets?status=all'], ['memberships', '/api/public/memberships'], ['customers', '/api/public/customers']);
     }
-    if (role === 'management' || role === 'cafe_cashier') {
+    if (hasAnyPermission(me, ['view_cafe', 'operate_cafe_pos', 'view_cafe_invoices', 'manage_cafe_tables'])) {
       jobs.push(
-        ['menu', `/api/public/menu${role === 'management' ? '?includeInactive=true' : ''}`],
+        ['menu', `/api/public/menu${hasAnyPermission(me, ['manage_prices', 'manage_offers']) ? '?includeInactive=true' : ''}`],
         ['orders', '/api/public/cafe/orders'],
         ['tables', '/api/public/cafe/tables'],
       );
     }
-    jobs.push(['shifts', '/api/public/shifts']);
-    if (role === 'management') {
+    if (hasPermission(me, 'view_shift_reports')) {
+      jobs.push(['shifts', '/api/public/shifts']);
+    }
+    if (hasAnyPermission(me, ['view_inventory', 'manage_inventory'])) {
       jobs.push(
         ['inventory', '/api/public/inventory'],
         ['wasteReport', '/api/public/inventory/waste-report?days=7'],
-        ['users', '/api/public/team/users'],
-        ['report', '/api/public/reports/daily'],
-        ['imports', '/api/public/menu/imports'],
-        ['audit', '/api/public/audit?limit=100'],
       );
+    }
+    if (hasAnyPermission(me, ['view_employees', 'manage_employees'])) {
+      jobs.push(['users', '/api/public/team/users']);
+    }
+    if (hasPermission(me, 'view_financial_reports')) {
+      jobs.push(['report', '/api/public/reports/daily']);
+    }
+    if (hasAnyPermission(me, ['manage_prices', 'manage_offers'])) {
+      jobs.push(['imports', '/api/public/menu/imports']);
+    }
+    if (hasAnyPermission(me, ['view_employees', 'view_financial_reports'])) {
+      jobs.push(['audit', '/api/public/audit?limit=100']);
     }
 
     const results = await Promise.allSettled(jobs.map(([, path]) => api<any>(path)));
@@ -259,9 +332,19 @@ export function App() {
     const storedPpTheme = safeStored('pp_theme');
     if (storedLang === 'en') setLang('en');
     if (storedDark === 'true' || (storedDark === null && storedPpTheme === 'dark')) setDark(true);
+    try {
+      if (window.sessionStorage.getItem('PLAYPAUSE_LOCKED') === '1') setLocked(true);
+    } catch { /* storage unavailable */ }
     if (typeof navigator !== 'undefined' && !navigator.onLine) setNetwork('offline');
     setPrefsReady(true);
   }, []);
+
+  useEffect(() => {
+    if (!launcherOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setLauncherOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [launcherOpen]);
 
   // Document language / RTL / unified theme / light-dark sync
   useEffect(() => {
@@ -421,6 +504,7 @@ export function App() {
           .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_orders' }, (p: any) => handleBusinessEvent('order', p))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_order_items' }, (p: any) => handleBusinessEvent('order', p))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'cafe_tables' }, (p: any) => handleBusinessEvent('table', p))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, (p: any) => handleBusinessEvent('payment', p))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'shifts' }, (p: any) => handleBusinessEvent('shift', p))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_movements' }, (p: any) => handleBusinessEvent('cash', p))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'team_messages' }, (p: any) => handleBusinessEvent('message', p))
@@ -624,8 +708,42 @@ export function App() {
     }
   };
 
+  const lockAccount = useCallback(() => {
+    setLauncherOpen(false);
+    setNotifOpen(false);
+    setUnlockPassword('');
+    setUnlockError(null);
+    setLocked(true);
+    try { window.sessionStorage.setItem('PLAYPAUSE_LOCKED', '1'); } catch { /* storage unavailable */ }
+  }, []);
+
+  const handleUnlock = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!unlockPassword) return;
+    setUnlockBusy(true);
+    setUnlockError(null);
+    try {
+      await api('/api/public/auth/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ password: unlockPassword }),
+      });
+      setUnlockPassword('');
+      setLocked(false);
+      try { window.sessionStorage.removeItem('PLAYPAUSE_LOCKED'); } catch { /* storage unavailable */ }
+      notify(lang === 'ar' ? 'تم فتح القفل بنجاح.' : 'Workspace unlocked.', 'success');
+    } catch (error: any) {
+      setUnlockError(error?.message || text('wrongPassword'));
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
   const logout = async () => {
     try { await signOutEverywhere(); } catch { /* local state cleared */ }
+    setLocked(false);
+    setLauncherOpen(false);
+    setUnlockPassword('');
+    setUnlockError(null);
     setMe(null);
     setData(emptyData);
     setOnlineStaff([]);
@@ -634,19 +752,33 @@ export function App() {
     try { sessionStorage.clear(); } catch { /* storage unavailable */ }
   };
 
-  const pagesForRole = useMemo(() => (me ? pages.filter((item) => item.roles.includes(me.role)) : []), [me]);
+  const pagesForRole = useMemo(() => {
+    if (!me) return [];
+    const list = pages.filter((item) => canAccessPage(me, item.key));
+    if (!canAccessPage(me, 'dashboard') && hasPermission(me, 'view_financial_reports')) {
+      list.push({ key: 'reports', label: 'reports', roles: ['management'], icon: FileBarChart2 });
+    }
+    return list;
+  }, [me]);
   const navTo = useCallback((target: string) => {
+    if (target === 'reports' && me && canAccessPage(me, 'dashboard')) {
+      setPage('dashboard');
+      window.setTimeout(() => {
+        document.getElementById('dashboard-reports')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+      return;
+    }
     const allowed = pagesForRole.map((item) => item.key);
     if (allowed.includes(target as Page) || target === 'messages') {
       setPage(target as Page);
     }
-  }, [pagesForRole]);
+  }, [pagesForRole, me]);
 
   const alertItems = useMemo(() => {
     if (!me) return [];
     const items: Array<{ id: string; tone: 'danger' | 'warning' | 'info'; title: string; sub: string; target: Page }> = [];
     const nowMs = Date.now();
-    const canSeeKids = me.role === 'management' || me.role === 'kids_cashier';
+    const canSeeKids = hasAnyPermission(me, ['view_kids', 'issue_kids_tickets', 'extend_kids_sessions']);
     if (canSeeKids) {
       for (const ticket of data.tickets) {
         if (ticket.status === 'checked_out' || ticket.status === 'cancelled') continue;
@@ -671,7 +803,7 @@ export function App() {
         }
       }
     }
-    if (me.role === 'management') {
+    if (hasAnyPermission(me, ['view_inventory', 'manage_inventory'])) {
       for (const stock of data.inventory) {
         if (stock.active && stock.quantityOnHand <= stock.reorderLevel) {
           items.push({
@@ -718,42 +850,158 @@ export function App() {
     }
   };
 
+  const splashOverlay = splashPhase !== 'gone' ? (
+    <div
+      id="pp-splash"
+      className={`pp-intro-splash${splashPhase === 'out' ? ' is-out' : ''}`}
+      role="status"
+      aria-label="PLAYPAUSE — Where kids play and parents pause."
+    >
+      <div className="pp-intro-ambient" aria-hidden="true">
+        <span className="pp-intro-orb orb-play" />
+        <span className="pp-intro-orb orb-pause" />
+      </div>
+      <div className="pp-intro-inner">
+        <div className="pp-intro-glow" aria-hidden="true" />
+        <div className="pp-intro-ring" aria-hidden="true" />
+        <div className="pp-intro-logo-wrap">
+          <div className="pp-intro-emblem-shell">
+            <img
+              className="pp-intro-logo"
+              src={brandAssets.logoSymbol}
+              alt="PLAYPAUSE"
+              decoding="async"
+              fetchPriority="high"
+            />
+            <span className="pp-intro-sheen" aria-hidden="true" />
+          </div>
+          <div className="pp-intro-wordmark" dir="ltr">
+            <span className="word-play">PLAY</span>
+            <span className="word-pause">PAUSE</span>
+            <span className="word-os">OS</span>
+          </div>
+        </div>
+        <div className="pp-intro-divider" aria-hidden="true" />
+        <p className="pp-intro-slogan" dir="ltr">WHERE KIDS PLAY AND PARENTS PAUSE.</p>
+        <div className="pp-intro-progress" aria-hidden="true">
+          <span className="pp-intro-progress-fill" />
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (auth === 'loading') {
     return (
-      <div className="splash">
-        <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
-        <div className="loading-orbit" />
-        <span>{text('loading')}…</span>
-      </div>
+      <>
+        {splashOverlay}
+        <div className="splash">
+          <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
+          <div className="loading-orbit" />
+          <span>{text('loading')}…</span>
+        </div>
+      </>
     );
   }
 
   if (auth !== 'ready' || !me) {
     return (
-      <LoginView
-        auth={auth === 'ready' ? 'signedout' : auth}
-        dark={dark}
-        setDark={setDark}
-        lang={lang}
-        text={text}
-        busy={busy}
-        authError={authError}
-        setAuthError={setAuthError}
-        ownerName={ownerName}
-        setOwnerName={setOwnerName}
-        loginEmail={loginEmail}
-        setLoginEmail={setLoginEmail}
-        localPassword={localPassword}
-        setLocalPassword={setLocalPassword}
-        signupSent={signupSent}
-        onSignIn={signIn}
-        onSignUp={signUp}
-        onSignInWithGoogle={signInWithGoogle}
-        onSignInWithLovable={signInWithLovable}
-        onLogout={logout}
-        onIdentityLoaded={loadIdentity}
-        notify={notify}
-      />
+      <>
+        {splashOverlay}
+        <LoginView
+          auth={auth === 'ready' ? 'signedout' : auth}
+          dark={dark}
+          setDark={setDark}
+          lang={lang}
+          text={text}
+          busy={busy}
+          authError={authError}
+          setAuthError={setAuthError}
+          ownerName={ownerName}
+          setOwnerName={setOwnerName}
+          loginEmail={loginEmail}
+          setLoginEmail={setLoginEmail}
+          localPassword={localPassword}
+          setLocalPassword={setLocalPassword}
+          signupSent={signupSent}
+          onSignIn={signIn}
+          onSignUp={signUp}
+          onSignInWithGoogle={signInWithGoogle}
+          onSignInWithLovable={signInWithLovable}
+          onLogout={logout}
+          onIdentityLoaded={loadIdentity}
+          notify={notify}
+        />
+      </>
+    );
+  }
+
+  if (locked) {
+    return (
+      <>
+        {splashOverlay}
+        <div className="pp-lock-screen" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+        <section className="pp-lock-card" role="dialog" aria-modal="true" aria-labelledby="pp-lock-heading">
+          <div className="login-card-brand" style={{ marginBottom: 4 }}>
+            <img className="login-card-emblem" src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
+            <div className="login-card-wordmark">
+              <span className="word-play">PLAY</span>
+              <span className="word-pause">PAUSE</span>
+            </div>
+          </div>
+          <span className="pp-lock-badge">
+            <Lock size={13} />
+            {text('systemLocked')}
+          </span>
+          <div className="pp-lock-avatar" aria-hidden="true">
+            <span style={{ fontSize: '1.35rem', fontWeight: 900 }}>{userInitials}</span>
+          </div>
+          <div>
+            <h1 id="pp-lock-heading" style={{ margin: 0, fontSize: '1.32rem', fontWeight: 900 }}>{me.name}</h1>
+            <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: 'var(--muted)' }}>
+              @{me.username || me.email} · {text(me.role)}
+            </p>
+          </div>
+          <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--muted)' }}>{text('unlockPrompt')}</p>
+
+          <form className="pp-lock-form" onSubmit={(e) => void handleUnlock(e)}>
+            <div className="auth-pill-field">
+              <span className="auth-pill-badge" aria-hidden="true"><Lock size={15} /></span>
+              <input
+                type={showUnlockPassword ? 'text' : 'password'}
+                className="auth-pill-input"
+                value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)}
+                placeholder={text('password')}
+                autoComplete="current-password"
+                autoFocus
+                required
+              />
+              <button
+                type="button"
+                className="auth-eye-btn"
+                aria-label={showUnlockPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowUnlockPassword((s) => !s)}
+              >
+                {showUnlockPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {unlockError ? (
+              <div style={{ color: 'var(--danger)', fontSize: '0.82rem', fontWeight: 750 }} role="alert">
+                {unlockError}
+              </div>
+            ) : null}
+            <button type="submit" className="auth-login-btn" disabled={unlockBusy || !unlockPassword}>
+              <Unlock size={16} />
+              <span>{unlockBusy ? `${text('loading')}…` : text('unlockWorkspace')}</span>
+            </button>
+            <button type="button" className="auth-back-link" onClick={() => void logout()}>
+              <LogOut size={14} />
+              <span>{text('logout')}</span>
+            </button>
+          </form>
+        </section>
+      </div>
+      </>
     );
   }
 
@@ -780,7 +1028,7 @@ export function App() {
     case 'memberships': content = <MembershipsView {...props} />; break;
     case 'shifts': content = <ShiftsView {...props} />; break;
     case 'inventory': content = <InventoryView {...props} />; break;
-    case 'reports': content = <ReportsView {...props} />; break;
+    case 'reports': content = canAccessPage(me, 'dashboard') ? <DashboardView {...props} onNavigate={navTo} /> : <ReportsView {...props} />; break;
     case 'audit': content = <AuditView {...props} />; break;
     case 'team': content = <TeamView {...props} />; break;
     case 'messages': content = <MessagesView {...props} />; break;
@@ -796,130 +1044,211 @@ export function App() {
   })();
   const networkKind = network === 'online' ? 'success' : network === 'offline' ? 'danger' : network === 'error' ? 'warning' : 'neutral';
 
+  const launcherItems: Array<{ key: Page; label: string; img?: string; icon?: any; badge?: number }> = [
+    ...(canAccessPage(me, 'dashboard')
+      ? [{ key: 'dashboard' as Page, label: text('mainDashboard'), img: shortcutAssets.dashboard[lang] }]
+      : []),
+    ...pagesForRole
+      .filter((p) => p.key !== 'dashboard')
+      .map((p) => {
+        const asset = (shortcutAssets as Record<string, { ar: string; en: string } | undefined>)[p.key];
+        const badge =
+          p.key === 'kids'
+            ? data.tickets.filter((tk: any) => tk.status === 'active').length
+            : p.key === 'cafe'
+              ? data.orders.filter((o: any) => ['open', 'sent', 'preparing', 'ready', 'served'].includes(o.status)).length
+              : p.key === 'shifts'
+                ? data.shifts.filter((s: any) => s.status === 'open').length
+                : 0;
+        return {
+          key: p.key,
+          label: text(p.label),
+          img: asset?.[lang],
+          icon: p.icon,
+          badge: badge > 0 ? badge : undefined,
+        };
+      }),
+    {
+      key: 'messages' as Page,
+      label: text('messages'),
+      img: shortcutAssets.messages[lang],
+      badge: data.messages.filter((m: any) => m.unread && m.senderId !== me.id).length || undefined,
+    },
+  ];
+
   return (
-    <div className="app-shell" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-      <header className="pp-topbar">
-        <div className="topbar-main">
-          <button
-            type="button"
-            className="brand-lockup"
-            onClick={() => setPage(roleHome[me.role])}
-          >
-            <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
-            <div>
-              <strong>PLAYPAUSE OS</strong>
-              <small>{onlineStaff.length || 1} {lang === 'ar' ? 'متصل الآن' : 'online'}</small>
-            </div>
-          </button>
-
-          <div className="topbar-controls">
-            <div className="pp-notif-anchor" ref={notifRef}>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={text('notifications')}
-                title={text('notifications')}
-                aria-expanded={notifOpen}
-                onClick={() => setNotifOpen((open) => !open)}
-              >
-                <Bell size={17} />
-                {alertItems.length > 0 ? <span className="pp-notif-badge">{alertItems.length}</span> : null}
-              </button>
-              {notifOpen ? (
-                <div className="pp-notif-popover" role="region" aria-label={text('notifications')}>
-                  <div className="pp-notif-head">
-                    <span>{text('notifications')}</span>
-                    <span className="badge badge-neutral">{alertItems.length}</span>
-                  </div>
-                  {alertItems.length === 0 ? (
-                    <div className="subtle-note" style={{ padding: '10px 4px' }}>{text('noNotifications')}</div>
-                  ) : alertItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`pp-notif-item ${item.tone}`}
-                      onClick={() => {
-                        setNotifOpen(false);
-                        navTo(item.target);
-                      }}
-                    >
-                      {item.tone === 'danger' ? <AlertTriangle size={16} style={{ color: 'var(--danger)' }} />
-                        : item.tone === 'warning' ? <Boxes size={16} style={{ color: 'var(--warning)' }} />
-                          : <MessageSquare size={16} style={{ color: 'var(--primary)' }} />}
-                      <div>
-                        <strong>{item.title}</strong>
-                        <small>{item.sub}</small>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            {liveDateTime ? (
-              <span className="topbar-datetime" aria-label={text('expected')}>
-                <Clock size={14} style={{ color: 'var(--primary)' }} />
-                <span>{liveDateTime.time}</span>
-                <small>{liveDateTime.date}</small>
-              </span>
-            ) : null}
-
-            <span className={`network-pill ${networkKind}`} title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB') : ''}>
-              <span className={`sync-dot sync-dot-${network}`} />
-              {text(statusText[network])}
-              <span className="sync-time">· {syncAgo}</span>
-            </span>
-
-            <button type="button" className="icon-button" aria-label={text('language')} title={text('language')} onClick={() => setLang((x) => (x === 'ar' ? 'en' : 'ar'))}>
-              {lang === 'ar' ? 'EN' : 'AR'}
-            </button>
-            <button type="button" className="icon-button" aria-label={dark ? text('lightMode') : text('darkMode')} title={dark ? text('lightMode') : text('darkMode')} onClick={() => setDark((x) => !x)}>
-              {dark ? <Sun size={17} /> : <Moon size={17} />}
-            </button>
-            <button type="button" className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}>
-              <RefreshCw size={16} />
-            </button>
-
-            <div className="pp-employee-chip">
-              <span className="topbar-avatar" aria-hidden="true">{userInitials}</span>
-              <div className="pp-employee-chip-copy">
-                <b>{me.name}</b>
-                <small>{text(me.role)}</small>
-              </div>
-            </div>
-
-            <button type="button" className="btn btn-danger exit-button" onClick={() => void logout()}>
-              <LogOut size={15} />{lang === 'ar' ? 'خروج' : 'Exit'}
-            </button>
-          </div>
-        </div>
-        <nav className="main-nav" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
-          {pagesForRole.map(({ key, label, icon: Icon }) => (
+    <>
+      {splashOverlay}
+      <div className="app-shell" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+        <header className="pp-topbar">
+          <div className="topbar-main">
             <button
               type="button"
-              key={key}
-              className={`nav-item ${page === key ? 'active' : ''}`}
-              onClick={() => setPage(key)}
-              aria-current={page === key ? 'page' : undefined}
+              className="brand-lockup"
+              onClick={() => setPage(roleHome[me.role])}
             >
-              <Icon size={16} />
-              <span>{text(label)}</span>
+              <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
+              <div>
+                <strong>PLAYPAUSE OS</strong>
+                <small>{onlineStaff.length || 1} {lang === 'ar' ? 'متصل الآن' : 'online'}</small>
+              </div>
             </button>
-          ))}
-        </nav>
-      </header>
+
+            <div className="topbar-controls">
+              <div
+                className="topbar-status-cluster"
+                title={lastSynced ? new Date(lastSynced).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB') : ''}
+              >
+                {liveDateTime ? (
+                  <>
+                    <Clock size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                    <span>{liveDateTime.date}</span>
+                    <span className="topbar-status-sep" aria-hidden="true">·</span>
+                    <span className="topbar-status-time">{liveDateTime.time}</span>
+                    <span className="topbar-status-sep" aria-hidden="true">·</span>
+                  </>
+                ) : null}
+                <span className={`topbar-status-net ${networkKind}`}>
+                  <span className={`sync-dot sync-dot-${network}`} />
+                  <span>{text(statusText[network])}</span>
+                  <span className="sync-time">({syncAgo})</span>
+                </span>
+              </div>
+
+              <div className="topbar-tools-group">
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={text('language')}
+                  title={text('language')}
+                  onClick={() => setLang((x) => (x === 'ar' ? 'en' : 'ar'))}
+                >
+                  {lang === 'ar' ? 'EN' : 'AR'}
+                </button>
+
+                <div className="pp-notif-anchor" ref={notifRef}>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={text('notifications')}
+                    title={text('notifications')}
+                    aria-expanded={notifOpen}
+                    onClick={() => setNotifOpen((open) => !open)}
+                  >
+                    <Bell size={16} />
+                    {alertItems.length > 0 ? <span className="pp-notif-badge">{alertItems.length}</span> : null}
+                  </button>
+                  {notifOpen ? (
+                    <div className="pp-notif-popover" role="region" aria-label={text('notifications')}>
+                      <div className="pp-notif-head">
+                        <span>{text('notifications')}</span>
+                        <span className="badge badge-neutral">{alertItems.length}</span>
+                      </div>
+                      {alertItems.length === 0 ? (
+                        <div className="subtle-note" style={{ padding: '10px 4px' }}>{text('noNotifications')}</div>
+                      ) : alertItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`pp-notif-item ${item.tone}`}
+                          onClick={() => {
+                            setNotifOpen(false);
+                            navTo(item.target);
+                          }}
+                        >
+                          {item.tone === 'danger' ? <AlertTriangle size={16} style={{ color: 'var(--danger)' }} />
+                            : item.tone === 'warning' ? <Boxes size={16} style={{ color: 'var(--warning)' }} />
+                              : <MessageSquare size={16} style={{ color: 'var(--primary)' }} />}
+                          <div>
+                            <strong>{item.title}</strong>
+                            <small>{item.sub}</small>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <button
+                  type="button"
+                  className={`pp-theme-switch-3d${dark ? ' is-dark' : ''}`}
+                  role="switch"
+                  aria-checked={dark}
+                  aria-label={dark ? text('lightMode') : text('darkMode')}
+                  title={dark ? text('lightMode') : text('darkMode')}
+                  onClick={() => setDark((x) => !x)}
+                >
+                  <span className="pp-theme-switch-track">
+                    <span className="pp-theme-switch-sun" aria-hidden="true"><Sun size={13} /></span>
+                    <span className="pp-theme-switch-moon" aria-hidden="true"><Moon size={13} /></span>
+                    <span className="pp-theme-switch-knob" aria-hidden="true">
+                      {dark ? <Moon size={13} /> : <Sun size={13} />}
+                    </span>
+                  </span>
+                </button>
+
+                <button type="button" className="icon-button" aria-label={text('refresh')} title={text('refresh')} onClick={() => void runRefresh()}>
+                  <RefreshCw size={15} />
+                </button>
+              </div>
+
+              <div className="topbar-account-group">
+                <button
+                  type="button"
+                  className="pp-lock-trigger"
+                  onClick={lockAccount}
+                  aria-label={text('lockSystem')}
+                  title={text('lockSystem')}
+                >
+                  <Lock size={13} />
+                  <span>{text('lockSystem')}</span>
+                </button>
+
+                <div className="pp-topbar-user-plain" title={`${me.name} — ${text(me.role)}`}>
+                  <b>{me.name}</b>
+                  <span className="pp-user-dash" aria-hidden="true">—</span>
+                  <small>{text(me.role)}</small>
+                </div>
+
+                <button type="button" className="btn btn-danger exit-button" onClick={() => void logout()}>
+                  <LogOut size={14} />{lang === 'ar' ? 'خروج' : 'Exit'}
+                </button>
+              </div>
+            </div>
+          </div>
+          <nav className="main-nav" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
+            {pagesForRole.map(({ key, label, icon: Icon }) => (
+              <button
+                type="button"
+                key={key}
+                className={`nav-item ${page === key ? 'active' : ''}`}
+                onClick={() => setPage(key)}
+                aria-current={page === key ? 'page' : undefined}
+              >
+                <Icon size={14} />
+                <span>{text(label)}</span>
+              </button>
+            ))}
+          </nav>
+        </header>
 
       <main className="main-panel">
-        <div className="workspace-content">{content}</div>
+        <div className="workspace-content">
+          <WorkspaceErrorBoundary key={page} lang={lang}>
+            {content}
+          </WorkspaceErrorBoundary>
+        </div>
       </main>
 
       <div className="pp-floating-dock" aria-label={lang === 'ar' ? 'أزرار الوصول السريع' : 'Quick floating actions'}>
         <button
           type="button"
-          className={`floating-home-glass-btn floating-icon-only${page === roleHome[me.role] ? ' is-current' : ''}`}
-          onClick={() => navTo(roleHome[me.role])}
-          aria-label={lang === 'ar' ? 'العودة للرئيسية' : 'Back to Homepage'}
-          title={lang === 'ar' ? 'العودة للرئيسية' : 'Back to Homepage'}
+          className={`floating-home-glass-btn floating-icon-only${launcherOpen ? ' is-current' : ''}`}
+          onClick={() => setLauncherOpen((open) => !open)}
+          aria-label={text('shortcutLauncher')}
+          title={text('shortcutLauncher')}
+          aria-expanded={launcherOpen}
+          aria-haspopup="dialog"
         >
           <svg
             className="floating-home-svg"
@@ -952,6 +1281,64 @@ export function App() {
         <MessengerWidget {...props} />
       </div>
 
+      {launcherOpen ? (
+        <div
+          className="pp-launcher-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLauncherOpen(false);
+          }}
+        >
+          <section
+            className="pp-launcher-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pp-launcher-title"
+          >
+            <div className="pp-launcher-head">
+              <div className="pp-launcher-title" id="pp-launcher-title">
+                <Grid size={19} style={{ color: 'var(--primary)' }} />
+                <span>{text('shortcutLauncher')}</span>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setLauncherOpen(false)}
+                aria-label={text('close')}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="pp-launcher-grid">
+              {launcherItems.map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`pp-launcher-tile${page === item.key ? ' is-active' : ''}`}
+                    onClick={() => {
+                      navTo(item.key);
+                      setLauncherOpen(false);
+                    }}
+                  >
+                    {item.badge ? (
+                      <span className="pp-launcher-badge">{item.badge > 99 ? '99+' : item.badge}</span>
+                    ) : null}
+                    {item.img ? (
+                      <img src={item.img} alt={item.label} width={52} height={52} />
+                    ) : IconComp ? (
+                      <span className="pp-launcher-tile-icon"><IconComp size={24} /></span>
+                    ) : null}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       <div className="notice-stack" aria-live="polite">
         {notices.map((notice) => (
           <div key={notice.id} className={`notice notice-${notice.type}`}>
@@ -962,5 +1349,6 @@ export function App() {
         ))}
       </div>
     </div>
+    </>
   );
 }

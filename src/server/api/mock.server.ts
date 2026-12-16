@@ -1,7 +1,15 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { calculateCafeCharges, type CafeChargeConfig } from '@/server/domain/cafeCharges';
 import { buildBusinessInsights } from '@/server/domain/businessInsights';
 import { json, readJson } from '@/server/http.server';
+import {
+  OWNER_ONLY_PERMISSIONS,
+  parseCustomPermissions,
+  resolveUserPermissions,
+  sanitizeCustomPermissions,
+  type CustomPermissionsMap,
+  type PermissionKey,
+} from '@/shared/permissions';
 
 type Role = 'management' | 'kids_cashier' | 'cafe_cashier';
 
@@ -15,6 +23,7 @@ interface MockUser {
   active: boolean;
   isOwner: boolean;
   password: string;
+  permissions_json?: CustomPermissionsMap | null;
   sessionVersion: number;
   createdAt: string;
 }
@@ -23,6 +32,8 @@ interface MockStore {
   setupComplete: boolean;
   users: MockUser[];
   tokens: Map<string, string>;
+  media: Map<string, { bytes: Uint8Array; contentType: string }>;
+  unlockAttempts: Map<string, { count: number; expires: number }>;
   pricing: {
     currency: string;
     timezone: string;
@@ -79,6 +90,8 @@ function createInitialStore(): MockStore {
     setupComplete: false,
     users: [],
     tokens: new Map(),
+    media: new Map(),
+    unlockAttempts: new Map(),
     pricing: {
       currency: 'EGP',
       timezone: 'Africa/Cairo',
@@ -157,14 +170,14 @@ function createInitialStore(): MockStore {
     membershipPlans: [],
     memberships: [],
     categories: [
-      { id: catEspresso, name: 'Espresso & Coffee', nameAr: 'إسبريسو وقهوة', sortOrder: 1, active: true },
-      { id: catHot, name: 'Hot Drinks', nameAr: 'مشروبات ساخنة', sortOrder: 2, active: true },
-      { id: catIced, name: 'Iced Coffee', nameAr: 'قهوة مثلجة', sortOrder: 3, active: true },
-      { id: catFrappe, name: 'Frappé', nameAr: 'فرابيه', sortOrder: 4, active: true },
-      { id: catShakes, name: 'Milkshakes', nameAr: 'ميلك شيك', sortOrder: 5, active: true },
-      { id: catCold, name: 'Mojito & Fresh Juice', nameAr: 'موهيتو وعصائر طازجة', sortOrder: 6, active: true },
-      { id: catDessert, name: 'Waffles & Desserts', nameAr: 'وافل وحلويات', sortOrder: 7, active: true },
-      { id: catSnacks, name: 'Snacks', nameAr: 'سناكس', sortOrder: 8, active: true },
+      { id: catEspresso, name: 'Espresso & Coffee', nameAr: 'إسبريسو وقهوة', sortOrder: 1, imageKey: null, imageUrl: null, active: true },
+      { id: catHot, name: 'Hot Drinks', nameAr: 'مشروبات ساخنة', sortOrder: 2, imageKey: null, imageUrl: null, active: true },
+      { id: catIced, name: 'Iced Coffee', nameAr: 'قهوة مثلجة', sortOrder: 3, imageKey: null, imageUrl: null, active: true },
+      { id: catFrappe, name: 'Frappé', nameAr: 'فرابيه', sortOrder: 4, imageKey: null, imageUrl: null, active: true },
+      { id: catShakes, name: 'Milkshakes', nameAr: 'ميلك شيك', sortOrder: 5, imageKey: null, imageUrl: null, active: true },
+      { id: catCold, name: 'Mojito & Fresh Juice', nameAr: 'موهيتو وعصائر طازجة', sortOrder: 6, imageKey: null, imageUrl: null, active: true },
+      { id: catDessert, name: 'Waffles & Desserts', nameAr: 'وافل وحلويات', sortOrder: 7, imageKey: null, imageUrl: null, active: true },
+      { id: catSnacks, name: 'Snacks', nameAr: 'سناكس', sortOrder: 8, imageKey: null, imageUrl: null, active: true },
     ],
     menuItems: [
       { id: randomUUID(), categoryId: catEspresso, category: 'Espresso & Coffee', name: 'Espresso', nameAr: 'إسبريسو', description: 'Single or double shot espresso', priceMinor: 5500, currency: 'EGP', variants: [{ name: 'Single', priceMinor: 0 }, { name: 'Double', priceMinor: 2000 }], addons: [], imageKey: null, imageUrl: null, active: true, version: 1, updatedAt: now },
@@ -235,12 +248,35 @@ function requireActor(request: Request, store: MockStore, roles?: Role[]): MockU
   return actor;
 }
 
+function requireActorPermission(
+  request: Request,
+  store: MockStore,
+  required: PermissionKey | ReadonlyArray<PermissionKey>,
+): MockUser | Response {
+  const actor = getActor(request, store);
+  if (!actor) return json({ error: 'authentication_required' }, 401);
+  if (actor.isOwner) return actor;
+  const resolved = resolveUserPermissions(actor.role, actor.isOwner, actor.permissions_json);
+  const needed = Array.isArray(required) ? required : [required];
+  if (!needed.some((p) => resolved.includes(p))) {
+    return json({ error: 'permission_denied', message: 'You do not have permission to perform this operation.' }, 403);
+  }
+  return actor;
+}
+
+function serializeMockUser(u: MockUser) {
+  const customPermissions = parseCustomPermissions(u.permissions_json);
+  const permissions = resolveUserPermissions(u.role, u.isOwner, u.permissions_json);
+  const { password: _p, ...rest } = u;
+  return { ...rest, permissions, customPermissions };
+}
+
 function computeTicketQuote(store: MockStore, durationMinutes: number, siblings = 0, companions = 1, membershipId?: string | null) {
   const p = store.pricing;
   const intervals = Math.max(1, Math.ceil(durationMinutes / p.intervalMinutes));
   const sortedRates = [...p.intervalRates].filter((r) => r.enabled).sort((a, b) => a.interval - b.interval);
   const exact = sortedRates.find((r) => r.interval === intervals);
-  let childBase = exact ? exact.priceMinor : (sortedRates[0]?.priceMinor ?? 9000) * intervals;
+  const childBase = exact ? exact.priceMinor : (sortedRates[0]?.priceMinor ?? 9000) * intervals;
   const siblingDiscount = Math.round(childBase * (p.siblingDiscountPercent / 100));
   const siblingsTotal = siblings * Math.max(0, childBase - siblingDiscount);
   const extraCompanions = Math.max(0, companions - p.companionFreeCount);
@@ -308,6 +344,8 @@ export async function handleMockApiRequest(method: string, path: string, request
   if (method === 'GET' && path === '/api/me') {
     const actor = getActor(request, store);
     if (actor) {
+      const customPermissions = parseCustomPermissions(actor.permissions_json);
+      const permissions = resolveUserPermissions(actor.role, actor.isOwner, actor.permissions_json);
       return json({
         authenticated: true,
         user: {
@@ -317,6 +355,8 @@ export async function handleMockApiRequest(method: string, path: string, request
           name: actor.display_name,
           role: actor.role,
           isOwner: actor.isOwner,
+          permissions,
+          customPermissions,
           hasLocalPassword: true,
           authMethod: 'local',
           createdAt: actor.createdAt,
@@ -370,6 +410,25 @@ export async function handleMockApiRequest(method: string, path: string, request
     return json({ access_token: token, refresh_token: token });
   }
 
+  if (method === 'POST' && path === '/api/auth/unlock') {
+    const actor = requireActor(request, store);
+    if (actor instanceof Response) return actor;
+    const now = Date.now();
+    const win = store.unlockAttempts.get(actor.id) || { count: 0, expires: now + 5 * 60_000 };
+    if (win.expires <= now) { win.count = 0; win.expires = now + 5 * 60_000; }
+    win.count += 1;
+    store.unlockAttempts.set(actor.id, win);
+    if (win.count > 10) return json({ error: 'unlock_rate_limited', message: 'Too many unlock attempts. Try again shortly.' }, 429);
+    const body = await readJson(request);
+    const submitted = Buffer.from(String(body?.password || ''), 'utf8');
+    const expected = Buffer.from(String(actor.password || ''), 'utf8');
+    const matched = submitted.length > 0 && submitted.length === expected.length && timingSafeEqual(submitted, expected);
+    if (!matched) return json({ error: 'invalid_unlock_password', message: 'Incorrect password for the locked account.' }, 401);
+    store.unlockAttempts.delete(actor.id);
+    addAudit(store, actor, 'auth.session_unlocked', 'user', actor.id, { locked: true }, { locked: false });
+    return json({ unlocked: true, userId: actor.id });
+  }
+
   if (method === 'POST' && path === '/api/logout') {
     const header = request.headers.get('Authorization') || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -397,8 +456,10 @@ export async function handleMockApiRequest(method: string, path: string, request
   if (method === 'GET' && path === '/api/bootstrap') {
     const actor = requireActor(request, store);
     if (actor instanceof Response) return actor;
+    const customPermissions = parseCustomPermissions(actor.permissions_json);
+    const permissions = resolveUserPermissions(actor.role, actor.isOwner, actor.permissions_json);
     return json({
-      user: { id: actor.id, email: actor.email, name: actor.display_name, role: actor.role },
+      user: { id: actor.id, email: actor.email, name: actor.display_name, role: actor.role, isOwner: actor.isOwner, permissions, customPermissions },
       membershipEnabled: store.pricing.membershipEnabled,
       pricing: store.pricing,
       shifts: store.shifts,
@@ -496,14 +557,109 @@ export async function handleMockApiRequest(method: string, path: string, request
     const body = await readJson(request);
     const ticket = store.tickets.find((t) => t.id === params!.id);
     if (!ticket) return json({ error: 'ticket_not_found' }, 404);
-    const extraMinutes = Number(body.additionalMinutes || 30);
+    const extraMinutes = Number(body.extraMinutes ?? body.additionalMinutes ?? 30);
     ticket.durationMinutes += extraMinutes;
     ticket.expectedEndAt = new Date(new Date(ticket.expectedEndAt).getTime() + extraMinutes * 60_000).toISOString();
     const q = computeTicketQuote(store, ticket.durationMinutes, ticket.siblings, ticket.companionCount, ticket.membershipId);
     ticket.baseMinor = q.baseMinor;
     ticket.discountMinor = q.discountMinor;
-    ticket.totalMinor = q.totalMinor;
+    ticket.totalMinor = Math.max(ticket.totalMinor, q.totalMinor);
     return json({ ticket });
+  }
+
+  params = matchPath('/api/kids/tickets/:id/adjust-duration', path);
+  if (method === 'POST' && params) {
+    const actor = requireActor(request, store, ['management', 'kids_cashier']);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const ticket = store.tickets.find((t) => t.id === params!.id);
+    if (!ticket || ticket.status !== 'active') return json({ error: 'ticket_not_active', message: 'Only an active ticket can be adjusted.' }, 409);
+    const deltaMinutes = Number(body?.deltaMinutes || 0);
+    if (!Number.isInteger(deltaMinutes) || deltaMinutes === 0 || deltaMinutes % 30 !== 0) {
+      return json({ error: 'invalid_duration_adjustment', message: 'Duration adjustment must be a non-zero 30-minute increment.' }, 400);
+    }
+    const originalDurationMinutes = Number(ticket.durationMinutes);
+    const revisedDurationMinutes = originalDurationMinutes + deltaMinutes;
+    if (revisedDurationMinutes < 30 || revisedDurationMinutes > 24 * 60) {
+      return json({ error: 'duration_limit', message: 'Ticket duration must stay between 30 minutes and 24 hours.' }, 400);
+    }
+    const q = computeTicketQuote(store, revisedDurationMinutes, ticket.siblings || 0, ticket.companionCount ?? 1, ticket.membershipId);
+    const originalTotalMinor = Number(ticket.totalMinor);
+    const paidMinor = Number(ticket.paidMinor || 0);
+    const revisedTotalMinor = deltaMinutes > 0 ? Math.max(originalTotalMinor, q.totalMinor) : q.totalMinor;
+    const refundDueMinor = Math.max(0, paidMinor - revisedTotalMinor);
+    const remainingDueMinor = Math.max(0, revisedTotalMinor - paidMinor);
+
+    if (body?.preview) {
+      return json({
+        preview: true,
+        ticketId: ticket.id,
+        originalDurationMinutes,
+        revisedDurationMinutes,
+        deltaMinutes,
+        originalTotalMinor,
+        revisedTotalMinor,
+        paidMinor,
+        refundDueMinor,
+        remainingDueMinor,
+        currency: ticket.currency,
+        requiresRefundConfirmation: refundDueMinor > 0,
+        managerRequiredForRefund: refundDueMinor > 0,
+      });
+    }
+
+    if (refundDueMinor > 0) {
+      if (!body?.confirmRefund) {
+        return json({
+          error: 'refund_confirmation_required',
+          message: 'Explicit refund confirmation is required before reducing paid session duration.',
+          details: { originalTotalMinor, revisedTotalMinor, paidMinor, refundDueMinor, remainingDueMinor },
+        }, 409);
+      }
+      if (actor.role !== 'management') {
+        return json({
+          error: 'manager_authorization_required',
+          message: 'Manager authorization is required to issue a refund when reducing paid session duration.',
+        }, 403);
+      }
+      const refundMethod = ['cash', 'instapay', 'card', 'other'].includes(body?.refundMethod) ? body.refundMethod : 'cash';
+      store.payments.push({
+        id: randomUUID(),
+        business_type: 'kids_ticket',
+        business_id: ticket.id,
+        shift_id: ticket.shiftId,
+        kind: 'refund',
+        amountMinor: refundDueMinor,
+        currency: ticket.currency,
+        method: refundMethod,
+        createdAt: new Date().toISOString(),
+      });
+      ticket.paidMinor = paidMinor - refundDueMinor;
+    }
+
+    ticket.durationMinutes = revisedDurationMinutes;
+    ticket.expectedEndAt = new Date(new Date(ticket.expectedEndAt).getTime() + deltaMinutes * 60_000).toISOString();
+    ticket.baseMinor = q.baseMinor;
+    ticket.discountMinor = q.discountMinor;
+    ticket.totalMinor = revisedTotalMinor;
+    addAudit(
+      store,
+      actor,
+      'ticket.duration_adjusted',
+      'ticket',
+      ticket.id,
+      { durationMinutes: originalDurationMinutes, totalMinor: originalTotalMinor, paidMinor },
+      { durationMinutes: revisedDurationMinutes, totalMinor: revisedTotalMinor, paidMinor: ticket.paidMinor, deltaMinutes, refundedMinor: refundDueMinor, reason: body?.reason || null },
+    );
+    return json({
+      ticket,
+      originalDurationMinutes,
+      revisedDurationMinutes,
+      originalTotalMinor,
+      revisedTotalMinor,
+      refundedMinor: refundDueMinor,
+      remainingDueMinor,
+    });
   }
 
   params = matchPath('/api/kids/tickets/:id/checkout', path);
@@ -625,6 +781,54 @@ export async function handleMockApiRequest(method: string, path: string, request
     return json({ membership: m });
   }
 
+  // Media uploads & serving (preview/mock mode)
+  if (method === 'POST' && path === '/api/uploads/images') {
+    const actor = requireActor(request, store, ['management', 'kids_cashier']);
+    if (actor instanceof Response) return actor;
+    let form: FormData;
+    try { form = await request.formData(); } catch { return json({ error: 'invalid_image_upload' }, 400); }
+    const file = form.get('file');
+    const kind = form.get('kind');
+    const isBlobLike = file != null && typeof file === 'object' && typeof (file as Blob).arrayBuffer === 'function' && typeof (file as Blob).size === 'number';
+    if (!isBlobLike || (kind !== 'inventory' && kind !== 'menu' && kind !== 'membership')) {
+      return json({ error: 'image_and_kind_required' }, 400);
+    }
+    const uploadBlob = file as Blob;
+    if (kind !== 'membership' && actor.role !== 'management') return json({ error: 'permission_denied' }, 403);
+    if (uploadBlob.size > 8 * 1024 * 1024) return json({ error: 'image_too_large', message: 'Product photos are limited to 8 MiB.' }, 413);
+    const bytes = new Uint8Array(await uploadBlob.arrayBuffer());
+    let actual: { mime: string; ext: string } | null = null;
+    if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b)) actual = { mime: 'image/png', ext: 'png' };
+    else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) actual = { mime: 'image/jpeg', ext: 'jpg' };
+    else if (bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) actual = { mime: 'image/webp', ext: 'webp' };
+    const declaredType = (uploadBlob.type || '').trim().toLowerCase();
+    const declaredOk =
+      !declaredType
+      || declaredType === 'application/octet-stream'
+      || declaredType === actual?.mime
+      || (declaredType === 'image/jpg' && actual?.mime === 'image/jpeg')
+      || declaredType.startsWith('image/');
+    if (!actual || !declaredOk) {
+      return json({ error: 'unsupported_image', message: 'Use a valid PNG, JPEG or WebP photo.' }, 400);
+    }
+    const imageKey = `playpause/${kind}/${randomUUID()}.${actual.ext}`;
+    store.media.set(imageKey, { bytes, contentType: actual.mime });
+    return json({ imageKey, imageUrl: `/api/public/media/${imageKey}`, contentType: actual.mime, bytes: uploadBlob.size }, 201);
+  }
+  if (method === 'GET' && path.startsWith('/api/media/')) {
+    const key = decodeURIComponent(path.slice('/api/media/'.length));
+    const entry = store.media.get(key);
+    if (!entry) return json({ error: 'media_not_found' }, 404);
+    return new Response(new Uint8Array(entry.bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': entry.contentType,
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
   // Menu
   if (method === 'GET' && path === '/api/menu') {
     const actor = requireActor(request, store, ['management', 'cafe_cashier']);
@@ -642,17 +846,59 @@ export async function handleMockApiRequest(method: string, path: string, request
     const actor = requireActor(request, store, ['management']);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
-    const category = { id: randomUUID(), name: body.name, nameAr: body.nameAr || null, sortOrder: Number(body.sortOrder || 0), active: true };
+    const imageKey = body.imageKey || null;
+    const category = {
+      id: randomUUID(),
+      name: body.name,
+      nameAr: body.nameAr || null,
+      sortOrder: Number(body.sortOrder || 0),
+      imageKey,
+      imageUrl: imageKey ? `/api/public/media/${imageKey}` : null,
+      active: true,
+    };
     store.categories.push(category);
+    addAudit(store, actor, 'menu.category_created', 'menu_category', category.id, null, category);
     return json({ category }, 201);
+  }
+  params = matchPath('/api/menu/categories/:id', path);
+  if ((method === 'PATCH' || method === 'PUT') && params) {
+    const actor = requireActor(request, store, ['management']);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const idx = store.categories.findIndex((c) => c.id === params!.id);
+    if (idx < 0) return json({ error: 'category_not_found' }, 404);
+    const current = store.categories[idx];
+    const nextImageKey = body.imageKey === undefined ? (current.imageKey ?? null) : (body.imageKey || null);
+    const updated = {
+      ...current,
+      name: body.name !== undefined ? String(body.name).trim() : current.name,
+      nameAr: body.nameAr !== undefined ? (body.nameAr ? String(body.nameAr).trim() : null) : current.nameAr,
+      sortOrder: body.sortOrder !== undefined ? Number(body.sortOrder) : current.sortOrder,
+      active: body.active !== undefined ? Boolean(body.active) : current.active,
+      imageKey: nextImageKey,
+      imageUrl: nextImageKey ? `/api/public/media/${nextImageKey}` : null,
+    };
+    store.categories[idx] = updated;
+    addAudit(store, actor, 'menu.category_updated', 'menu_category', updated.id, { name: current.name, imageKey: current.imageKey }, { name: updated.name, imageKey: updated.imageKey });
+    return json({ category: updated });
   }
   if (method === 'POST' && path === '/api/menu/items') {
     const actor = requireActor(request, store, ['management']);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
     const cat = store.categories.find((c) => c.id === body.categoryId);
-    const item = { id: randomUUID(), ...body, category: cat?.name || 'Menu', imageUrl: null, version: 1, updatedAt: new Date().toISOString() };
+    const imageKey = body.imageKey || null;
+    const item = {
+      id: randomUUID(),
+      ...body,
+      category: cat?.name || 'Menu',
+      imageKey,
+      imageUrl: imageKey ? `/api/public/media/${imageKey}` : null,
+      version: 1,
+      updatedAt: new Date().toISOString(),
+    };
     store.menuItems.push(item);
+    addAudit(store, actor, 'menu.item_created', 'menu_item', item.id, null, { name: item.name, priceMinor: item.priceMinor });
     return json({ item }, 201);
   }
   params = matchPath('/api/menu/items/:id', path);
@@ -662,8 +908,25 @@ export async function handleMockApiRequest(method: string, path: string, request
     const body = await readJson(request);
     const idx = store.menuItems.findIndex((i) => i.id === params!.id);
     if (idx < 0) return json({ error: 'menu_item_not_found' }, 404);
-    store.menuItems[idx] = { ...store.menuItems[idx], ...body, version: (store.menuItems[idx].version || 1) + 1, updatedAt: new Date().toISOString() };
-    return json({ item: store.menuItems[idx] });
+    const current = store.menuItems[idx];
+    const patch = body?.item && typeof body.item === 'object' ? body.item : body;
+    const nextCategoryId = patch.categoryId ?? current.categoryId;
+    const cat = store.categories.find((c) => c.id === nextCategoryId);
+    const nextImageKey = patch.imageKey === undefined ? (current.imageKey ?? null) : (patch.imageKey || null);
+    const updated = {
+      ...current,
+      ...patch,
+      id: current.id,
+      categoryId: nextCategoryId,
+      category: cat?.name || current.category,
+      imageKey: nextImageKey,
+      imageUrl: nextImageKey ? `/api/public/media/${nextImageKey}` : null,
+      version: (current.version || 1) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    store.menuItems[idx] = updated;
+    addAudit(store, actor, 'menu.item_updated', 'menu_item', updated.id, { name: current.name, priceMinor: current.priceMinor, imageKey: current.imageKey }, { name: updated.name, priceMinor: updated.priceMinor, imageKey: updated.imageKey });
+    return json({ item: updated });
   }
   if (method === 'GET' && path === '/api/menu/imports') {
     const actor = requireActor(request, store, ['management']);
@@ -1057,14 +1320,30 @@ export async function handleMockApiRequest(method: string, path: string, request
 
   // Team & Messages
   if (method === 'GET' && path === '/api/team/users') {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['view_employees', 'manage_employees']);
     if (actor instanceof Response) return actor;
-    return json({ users: store.users.map(({ password: _p, ...u }) => u) });
+    return json({ users: store.users.map(serializeMockUser) });
   }
   if (method === 'POST' && path === '/api/team/local-users') {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['manage_employees']);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
+    const role: Role = body.role || 'kids_cashier';
+    if (role === 'management' && !actor.isOwner) {
+      return json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can create another management account.' }, 403);
+    }
+    let customPermissions: CustomPermissionsMap | null = null;
+    if (body.permissions !== undefined) {
+      try {
+        customPermissions = sanitizeCustomPermissions(body.permissions);
+      } catch (err: any) {
+        return json({ error: 'invalid_permissions', message: err.message }, 400);
+      }
+      if (customPermissions && !actor.isOwner) {
+        const touchesOwner = Object.entries(customPermissions).some(([k, v]) => v === true && OWNER_ONLY_PERMISSIONS.has(k as any));
+        if (touchesOwner) return json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can grant owner-only permissions.' }, 403);
+      }
+    }
     const username = String(body.username || '').trim().toLowerCase();
     const initialPassword = body.password || 'PlayPause1234!';
     const user: MockUser = {
@@ -1073,39 +1352,64 @@ export async function handleMockApiRequest(method: string, path: string, request
       username,
       name: body.displayName,
       display_name: body.displayName,
-      role: body.role || 'kids_cashier',
+      role,
       active: true,
       isOwner: false,
       password: initialPassword,
+      permissions_json: customPermissions,
       sessionVersion: Date.now(),
       createdAt: new Date().toISOString(),
     };
     store.users.push(user);
-    return json({ user, ...(!body.password ? { initialPassword } : {}) }, 201);
+    return json({ user: serializeMockUser(user), ...(!body.password ? { initialPassword } : {}) }, 201);
   }
   params = matchPath('/api/team/users/:id', path);
   if (method === 'PATCH' && params) {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['manage_employees']);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
+    const hasPerms = Object.prototype.hasOwnProperty.call(body || {}, 'permissions');
+    if (params.id === actor.id && hasPerms) {
+      return json({ error: 'self_permission_edit_forbidden', message: 'You cannot modify your own permissions.' }, 403);
+    }
     const target = store.users.find((u) => u.id === params!.id);
     if (!target) return json({ error: 'user_not_found' }, 404);
+    if (target.isOwner && (body.active === false || (body.role && body.role !== 'management') || hasPerms)) {
+      return json({ error: 'owner_account_protected', message: 'The PLAYPAUSE owner account cannot be restricted.' }, 409);
+    }
+    if ((target.role === 'management' || body.role === 'management') && !actor.isOwner) {
+      return json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can modify management accounts.' }, 403);
+    }
+    if (hasPerms) {
+      let sanitized: CustomPermissionsMap | null = null;
+      try {
+        sanitized = sanitizeCustomPermissions(body.permissions);
+      } catch (err: any) {
+        return json({ error: 'invalid_permissions', message: err.message }, 400);
+      }
+      if (sanitized && !actor.isOwner) {
+        const touchesOwner = Object.entries(sanitized).some(([k, v]) => v === true && OWNER_ONLY_PERMISSIONS.has(k as any));
+        if (touchesOwner) return json({ error: 'owner_required', message: 'Only the PLAYPAUSE owner can grant owner-only permissions.' }, 403);
+      }
+      target.permissions_json = sanitized;
+      addAudit(store, actor, 'user.permissions_updated', 'user', target.id, null, { permissions: sanitized });
+    }
     if (body.role) target.role = body.role;
     if (body.active !== undefined) target.active = Boolean(body.active);
     if (body.displayName) { target.display_name = body.displayName; target.name = body.displayName; }
     target.sessionVersion = Date.now();
-    return json({ user: target });
+    return json({ user: serializeMockUser(target) });
   }
   params = matchPath('/api/team/users/:id/local-password', path);
   if (method === 'POST' && params) {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['manage_employees']);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
     const target = store.users.find((u) => u.id === params!.id);
     if (!target) return json({ error: 'user_not_found' }, 404);
     target.password = body.password || body.newPassword;
     target.sessionVersion = Date.now();
-    return json({ user: target });
+    return json({ user: serializeMockUser(target) });
   }
   if (method === 'GET' && path === '/api/messages/recipients') {
     const actor = requireActor(request, store);
@@ -1146,45 +1450,65 @@ export async function handleMockApiRequest(method: string, path: string, request
 
   // Audit & Reports
   if (method === 'GET' && path === '/api/audit') {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['view_employees', 'view_financial_reports']);
     if (actor instanceof Response) return actor;
     return json({ entries: store.audit.slice(0, 100) });
   }
   if (method === 'GET' && path === '/api/reports/daily') {
-    const actor = requireActor(request, store, ['management']);
+    const actor = requireActorPermission(request, store, ['view_financial_reports']);
     if (actor instanceof Response) return actor;
     const today = new Date().toISOString().slice(0, 10);
     const from = search.get('from') || today;
     const to = search.get('to') || from;
-    const paymentRows = store.payments.map((p) => ({
-      business_type: p.business_type,
-      kind: p.kind,
-      method: p.method,
-      currency: p.currency,
-      totalMinor: p.amountMinor,
-      count: 1,
-    }));
-    const netTotal = store.payments.reduce((acc, p) => acc + (p.kind === 'refund' ? -p.amountMinor : p.amountMinor), 0);
+    const businessType = search.get('businessType') || 'all';
+    const filteredPayments = store.payments.filter((p) => {
+      const d = String(p.createdAt || today).slice(0, 10);
+      if (d < from || d > to) return false;
+      if (businessType === 'kids' && p.business_type !== 'kids_ticket') return false;
+      if (businessType === 'cafe' && p.business_type !== 'cafe_order') return false;
+      return true;
+    });
+    const groupedMap = new Map<string, any>();
+    const dailyMap = new Map<string, any>();
+    for (const p of filteredPayments) {
+      const k = `${p.business_type}|${p.kind}|${p.method}|${p.currency}`;
+      const existing = groupedMap.get(k) || { business_type: p.business_type, kind: p.kind, method: p.method, currency: p.currency, totalMinor: 0, count: 0 };
+      existing.totalMinor += Number(p.amountMinor || 0);
+      existing.count += 1;
+      groupedMap.set(k, existing);
+
+      const day = String(p.createdAt || today).slice(0, 10);
+      const dk = `${day}|${p.business_type}|${p.kind}|${p.method}|${p.currency}`;
+      const dExisting = dailyMap.get(dk) || { day, business_type: p.business_type, kind: p.kind, method: p.method, currency: p.currency, totalMinor: 0, count: 0 };
+      dExisting.totalMinor += Number(p.amountMinor || 0);
+      dExisting.count += 1;
+      dailyMap.set(dk, dExisting);
+    }
+    const paymentRows = Array.from(groupedMap.values());
+    const dailyPayments = Array.from(dailyMap.values()).sort((a, b) => a.day.localeCompare(b.day));
+    const netTotal = filteredPayments.reduce((acc, p) => acc + (p.kind === 'refund' ? -p.amountMinor : p.amountMinor), 0);
+    const lowStock = store.inventory.filter((x) => Number(x.quantity) > 0 && Number(x.quantity) <= Number(x.reorderLevel)).length;
+    const outOfStock = store.inventory.filter((x) => Number(x.quantity) <= 0).length;
     return json({
       date: from === to ? from : null,
       from,
       to,
       timezone: store.pricing.timezone,
       currency: store.pricing.currency,
-      businessType: search.get('businessType') || 'all',
+      businessType,
       payments: paymentRows,
-      dailyPayments: [],
+      dailyPayments,
       previousPayments: [],
       previousFrom: from,
       previousTo: to,
-      tickets: [],
-      orders: [],
-      cashMovements: [],
-      inventoryMovements: [],
-      inventory: { lowStock: 0, outOfStock: 0 },
+      tickets: store.tickets.filter((t) => String(t.businessDate || t.startedAt || '').slice(0, 10) >= from && String(t.businessDate || t.startedAt || '').slice(0, 10) <= to),
+      orders: store.orders.filter((o) => String(o.createdAt || '').slice(0, 10) >= from && String(o.createdAt || '').slice(0, 10) <= to),
+      cashMovements: store.cashMovements,
+      inventoryMovements: store.inventoryMovements,
+      inventory: { lowStock, outOfStock },
       netSales: [{ currency: store.pricing.currency, totalMinor: netTotal }],
       profit: { available: false, reason: 'In-memory preview mode.' },
-      insights: buildBusinessInsights(paymentRows, { lowStock: 0, outOfStock: 0 }),
+      insights: buildBusinessInsights(paymentRows, { lowStock, outOfStock }),
     });
   }
 

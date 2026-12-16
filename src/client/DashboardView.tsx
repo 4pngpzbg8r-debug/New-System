@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDownLeft, ArrowUpRight, Baby, Boxes, CheckCircle2,
-  Coffee, FileBarChart2, RefreshCw, ShieldCheck, Sparkles, TrendingUp, Users, WalletCards,
+  Activity, AlertTriangle, ArrowDownLeft, ArrowUpRight, Baby, Banknote, Boxes, CheckCircle2,
+  Clock3, Coffee, CreditCard, FileBarChart2, PenLine, ReceiptText, RefreshCw, ShieldCheck,
+  Smartphone, Sparkles, TrendingUp, Users, WalletCards,
 } from 'lucide-react';
 import { api, formatMoney, idempotencyKey } from './api.js';
 import { shortcutAssets } from './assets.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SectionTitle, formatDate } from './components.js';
-import { aggregatePaymentsByCurrency, businessTypeTranslationKey } from './reporting.js';
+import { ReportsView } from './OperationalViews.js';
 import type { ViewProps } from './types.js';
+import { canAccessPage } from '../shared/permissions.js';
 
 type Target =
   | 'kids'
@@ -17,13 +19,12 @@ type Target =
   | 'memberships'
   | 'shifts'
   | 'inventory'
-  | 'reports'
   | 'audit'
   | 'team'
   | 'messages'
   | 'settings';
 
-const quickShortcuts: Array<{ key: string; page: Target; icon: any; images: Record<'ar' | 'en', string> }> = [
+const quickShortcuts: Array<{ key: string; page: Target; icon: any; images?: Record<'ar' | 'en', string> }> = [
   { key: 'kids', page: 'kids', icon: Baby, images: shortcutAssets.kids },
   { key: 'cafe', page: 'cafe', icon: Coffee, images: shortcutAssets.cafe },
   { key: 'menu', page: 'menu', icon: FileBarChart2, images: shortcutAssets.menu },
@@ -31,11 +32,37 @@ const quickShortcuts: Array<{ key: string; page: Target; icon: any; images: Reco
   { key: 'memberships', page: 'memberships', icon: Users, images: shortcutAssets.memberships },
   { key: 'shifts', page: 'shifts', icon: WalletCards, images: shortcutAssets.shifts },
   { key: 'inventory', page: 'inventory', icon: Boxes, images: shortcutAssets.inventory },
-  { key: 'reports', page: 'reports', icon: FileBarChart2, images: shortcutAssets.reports },
+  { key: 'auditLog', page: 'audit', icon: PenLine, images: shortcutAssets.audit },
   { key: 'team', page: 'team', icon: ShieldCheck, images: shortcutAssets.team },
   { key: 'messages', page: 'messages', icon: Sparkles, images: shortcutAssets.messages },
   { key: 'settings', page: 'settings', icon: RefreshCw, images: shortcutAssets.settings },
 ];
+
+function useAnimatedNumber(target: number, durationMs = 520): number {
+  const [value, setValue] = useState(target);
+  const prevRef = useRef(target);
+  useEffect(() => {
+    const start = prevRef.current;
+    const end = target;
+    prevRef.current = target;
+    if (start === end) return;
+    if (typeof window === 'undefined' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setValue(end);
+      return;
+    }
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - t0) / durationMs);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setValue(Math.round(start + (end - start) * eased));
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, durationMs]);
+  return value;
+}
 
 function formatInsightCopy(insight: any, lang: 'ar' | 'en'): string {
   const v = insight?.values || {};
@@ -88,28 +115,117 @@ function formatInsightCopy(insight: any, lang: 'ar' | 'en'): string {
   }
 }
 
-export function DashboardView({
-  user, data, lang, text, refresh, network, notify, onlineStaff = [], onNavigate,
-}: ViewProps & { onNavigate: (page: Target) => void }) {
+export function DashboardView(props: ViewProps & { onNavigate: (page: Target) => void }) {
+  const { user, data, lang, text, refresh, network, notify, onlineStaff = [], onNavigate } = props;
   const [ackBusyId, setAckBusyId] = useState<string | null>(null);
+  const [period, setPeriod] = useState<'day' | '7d' | '30d'>('7d');
+  const [periodReport, setPeriodReport] = useState<any>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoverBarKey, setHoverBarKey] = useState<string | null>(null);
+
+  const visibleShortcuts = useMemo(
+    () => quickShortcuts.filter((item) => canAccessPage(user, item.page)),
+    [user],
+  );
+
   const summary = data.bootstrap?.dashboardSummary;
   const currency = summary?.currency || data.report?.currency || data.bootstrap?.pricing?.currency || 'EGP';
-  const payments = summary?.todayPayments || data.report?.payments || [];
 
-  const groupedTotal = (kind: string) => {
-    const totals = aggregatePaymentsByCurrency(payments, kind);
-    return totals.length ? totals.map((x) => formatMoney(x.totalMinor, x.currency, lang)).join(' · ') : formatMoney(0, currency, lang);
-  };
+  useEffect(() => {
+    let cancelled = false;
+    const today = new Date();
+    const to = today.toISOString().slice(0, 10);
+    const start = new Date(today);
+    if (period === '7d') start.setDate(start.getDate() - 6);
+    else if (period === '30d') start.setDate(start.getDate() - 29);
+    const from = start.toISOString().slice(0, 10);
+    api<any>(`/api/public/reports/daily?${new URLSearchParams({ from, to })}`)
+      .then((res) => { if (!cancelled) setPeriodReport(res); })
+      .catch(() => { /* fallback to initial report */ });
+    return () => { cancelled = true; };
+  }, [period, data.report]);
 
-  const kidsTodayMinor = useMemo(
-    () => payments.filter((x: any) => x.business_type === 'kids_ticket').reduce((s: number, x: any) => s + (x.kind === 'refund' ? -1 : 1) * Number(x.totalMinor || 0), 0),
-    [payments],
-  );
-  const cafeTodayMinor = useMemo(
-    () => payments.filter((x: any) => x.business_type === 'cafe_order').reduce((s: number, x: any) => s + (x.kind === 'refund' ? -1 : 1) * Number(x.totalMinor || 0), 0),
-    [payments],
-  );
-  const combinedTodayMinor = kidsTodayMinor + cafeTodayMinor;
+  const activePayments = periodReport?.payments || summary?.todayPayments || data.report?.payments || [];
+  const todayPayments = summary?.todayPayments || data.report?.payments || [];
+
+  // Strictly separated Cash vs InstaPay vs Visa/Card + Division × Method financial totals
+  const financials = useMemo(() => {
+    let cashNet = 0;
+    let instapayNet = 0;
+    let cardNet = 0;
+    let otherNet = 0;
+    let totalCollected = 0;
+    let totalRefunds = 0;
+    let kidsNet = 0;
+    let cafeNet = 0;
+    let kidsCash = 0;
+    let kidsInstapay = 0;
+    let kidsCardOther = 0;
+    let cafeCash = 0;
+    let cafeInstapay = 0;
+    let cafeVisa = 0;
+    let cafeOther = 0;
+    let paymentCount = 0;
+    for (const row of activePayments) {
+      const amt = Number(row.totalMinor || 0);
+      const sign = row.kind === 'refund' ? -1 : 1;
+      const net = sign * amt;
+      if (row.kind === 'refund') {
+        totalRefunds += amt;
+      } else {
+        totalCollected += amt;
+        paymentCount += Number(row.count || 0);
+      }
+      if (row.method === 'cash') cashNet += net;
+      else if (row.method === 'instapay') instapayNet += net;
+      else if (row.method === 'card') cardNet += net;
+      else otherNet += net;
+
+      const bt = row.business_type || row.businessType;
+      if (bt === 'kids_ticket') {
+        kidsNet += net;
+        if (row.method === 'cash') kidsCash += net;
+        else if (row.method === 'instapay') kidsInstapay += net;
+        else kidsCardOther += net;
+      } else if (bt === 'cafe_order') {
+        cafeNet += net;
+        if (row.method === 'cash') cafeCash += net;
+        else if (row.method === 'instapay') cafeInstapay += net;
+        else if (row.method === 'card') cafeVisa += net;
+        else cafeOther += net;
+      }
+    }
+    return {
+      cashNet,
+      instapayNet,
+      cardNet,
+      otherNet,
+      totalCollected,
+      totalRefunds,
+      kidsNet,
+      cafeNet,
+      kidsCash,
+      kidsInstapay,
+      kidsCardOther,
+      cafeCash,
+      cafeInstapay,
+      cafeVisa,
+      cafeOther,
+      paymentCount,
+    };
+  }, [activePayments]);
+
+  const openShifts = useMemo(() => data.shifts.filter((x: any) => x.status === 'open'), [data.shifts]);
+  const shiftFinancialTotal = useMemo(() => {
+    const cash = openShifts.reduce((s: number, sh: any) => s + Number(sh.expectedMinor ?? sh.expected_minor ?? 0), 0);
+    const instapay = openShifts.reduce((s: number, sh: any) => s + Number(sh.expectedInstapayMinor ?? sh.expected_instapay_minor ?? 0), 0);
+    return { cash, instapay, combined: cash + instapay };
+  }, [openShifts]);
+
+  const animCash = useAnimatedNumber(financials.cashNet);
+  const animInsta = useAnimatedNumber(financials.instapayNet);
+  const animTotal = useAnimatedNumber(financials.totalCollected);
+  const animShift = useAnimatedNumber(shiftFinancialTotal.combined);
 
   const activeTickets = useMemo(() => data.tickets.filter((x: any) => x.status === 'active'), [data.tickets]);
   const kidsOverview = summary?.kidsOverview || {
@@ -127,43 +243,30 @@ export function DashboardView({
     () => data.orders.filter((x: any) => ['open', 'sent', 'preparing', 'ready', 'served'].includes(x.status)),
     [data.orders],
   );
-  const openShifts = useMemo(() => data.shifts.filter((x: any) => x.status === 'open'), [data.shifts]);
-
   const lowStockItems = useMemo(() => {
     const source = data.bootstrap?.lowStockItems || data.inventory;
     return (source || []).filter((item: any) => item.belowReorder || (item.active && item.reorderLevel != null && Number(item.quantity) <= Number(item.reorderLevel)));
   }, [data.bootstrap?.lowStockItems, data.inventory]);
 
   const dailySeries = useMemo(() => {
-    const raw = summary?.recentDailyPayments || data.report?.dailyPayments || [];
-    const byDay = new Map<string, { day: string; kids: number; cafe: number }>();
+    const raw = periodReport?.dailyPayments || summary?.recentDailyPayments || data.report?.dailyPayments || [];
+    const byDay = new Map<string, { day: string; kids: number; cafe: number; total: number }>();
     for (const row of raw) {
       const day = String(row.day || '');
       if (!day) continue;
       const sign = row.kind === 'refund' ? -1 : row.kind === 'payment' ? 1 : 0;
       const val = Math.max(0, sign * Number(row.totalMinor || 0));
-      const cur = byDay.get(day) || { day, kids: 0, cafe: 0 };
-      if (row.businessType === 'kids_ticket') cur.kids += val;
-      else if (row.businessType === 'cafe_order') cur.cafe += val;
+      const cur = byDay.get(day) || { day, kids: 0, cafe: 0, total: 0 };
+      const bt = row.businessType || row.business_type;
+      if (bt === 'kids_ticket') cur.kids += val;
+      else if (bt === 'cafe_order') cur.cafe += val;
+      cur.total = cur.kids + cur.cafe;
       byDay.set(day, cur);
     }
-    const list = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)).slice(-7);
-    const maxVal = Math.max(1, ...list.map((d) => d.kids + d.cafe));
+    const list = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)).slice(-14);
+    const maxVal = Math.max(100, ...list.map((d) => d.total));
     return { list, maxVal };
-  }, [summary?.recentDailyPayments, data.report?.dailyPayments]);
-
-  const paymentMethods = useMemo(() => {
-    const map = new Map<string, { method: string; netMinor: number; count: number }>();
-    for (const p of payments) {
-      const method = String(p.method || 'other');
-      const sign = p.kind === 'refund' ? -1 : p.kind === 'payment' ? 1 : 0;
-      const cur = map.get(method) || { method, netMinor: 0, count: 0 };
-      cur.netMinor += sign * Number(p.totalMinor || 0);
-      cur.count += Number(p.count || 0);
-      map.set(method, cur);
-    }
-    return [...map.values()].sort((a, b) => b.netMinor - a.netMinor);
-  }, [payments]);
+  }, [periodReport?.dailyPayments, summary?.recentDailyPayments, data.report?.dailyPayments]);
 
   const topMenuItems = summary?.topMenuItems || data.report?.topMenuItems || [];
   const expandedInsights = summary?.expandedInsights || data.report?.expandedInsights || data.report?.insights || [];
@@ -185,10 +288,27 @@ export function DashboardView({
     if (unreadMessagesCount > 0) out.messages = { count: unreadMessagesCount, tone: 'danger' };
     return out;
   }, [kidsOverview.insideChildren, kidsOverview.expiredCount, openOrders.length, openShifts.length, lowStockItems, unreadMessagesCount]);
-  const positiveDivisionTotal = Math.max(0, kidsTodayMinor) + Math.max(0, cafeTodayMinor);
-  const kidsSharePct = positiveDivisionTotal > 0 ? Math.round((Math.max(0, kidsTodayMinor) / positiveDivisionTotal) * 100) : 0;
-  const cafeSharePct = positiveDivisionTotal > 0 ? 100 - kidsSharePct : 0;
-  const maxMethodMinor = Math.max(1, ...paymentMethods.map((m) => Math.abs(m.netMinor)));
+
+  // Donut segments for Cash vs InstaPay vs Card/Other (Ref 7 vibrant ring palette)
+  const donutSegments = useMemo(() => {
+    const items = [
+      { key: 'cash', label: text('cash'), value: Math.max(0, financials.cashNet), color: '#1C5CFF', bg: 'rgba(28, 92, 255, 0.14)', icon: Banknote },
+      { key: 'instapay', label: text('instapay'), value: Math.max(0, financials.instapayNet), color: '#0EA5E9', bg: 'rgba(14, 165, 233, 0.14)', icon: Smartphone },
+      { key: 'card', label: text('card'), value: Math.max(0, financials.cardNet + financials.otherNet), color: '#10B981', bg: 'rgba(16, 185, 129, 0.14)', icon: CreditCard },
+    ];
+    const total = items.reduce((s, x) => s + x.value, 0);
+    let acc = 0;
+    const circumference = 2 * Math.PI * 66;
+    const segments = items.map((item) => {
+      const ratio = total > 0 ? item.value / total : 0;
+      const dash = ratio * circumference;
+      const offset = -acc * circumference;
+      acc += ratio;
+      return { ...item, ratio, pct: Math.round(ratio * 100), dash, offset, circumference };
+    });
+    const leading = [...segments].sort((a, b) => b.value - a.value)[0] || segments[0];
+    return { total, segments, leading };
+  }, [financials, text]);
 
   const acknowledgeAlert = async (itemId: string) => {
     setAckBusyId(itemId);
@@ -207,6 +327,138 @@ export function DashboardView({
     }
   };
 
+  // Interactive SVG dual-series + combined area chart geometry
+  const svgW = 540;
+  const svgH = 205;
+  const padX = 24;
+  const padY = 22;
+  const chartPoints = useMemo(() => {
+    if (!dailySeries.list.length) return [];
+    const spanX = svgW - padX * 2;
+    const spanY = svgH - padY * 2;
+    return dailySeries.list.map((d, i) => {
+      const x = dailySeries.list.length === 1 ? svgW / 2 : padX + (i / (dailySeries.list.length - 1)) * spanX;
+      const y = padY + spanY - (d.total / dailySeries.maxVal) * spanY;
+      const yKids = padY + spanY - (d.kids / dailySeries.maxVal) * spanY;
+      const yCafe = padY + spanY - (d.cafe / dailySeries.maxVal) * spanY;
+      return { ...d, x, y, yKids, yCafe };
+    });
+  }, [dailySeries]);
+
+  const areaPath = useMemo(() => {
+    if (!chartPoints.length) return '';
+    const line = chartPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const last = chartPoints[chartPoints.length - 1]!;
+    const first = chartPoints[0]!;
+    return `${line} L ${last.x.toFixed(1)} ${(svgH - padY).toFixed(1)} L ${first.x.toFixed(1)} ${(svgH - padY).toFixed(1)} Z`;
+  }, [chartPoints]);
+
+  const linePath = useMemo(
+    () => chartPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' '),
+    [chartPoints],
+  );
+
+  const kidsLinePath = useMemo(
+    () => chartPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.yKids.toFixed(1)}`).join(' '),
+    [chartPoints],
+  );
+
+  const cafeLinePath = useMemo(
+    () => chartPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.yCafe.toFixed(1)}`).join(' '),
+    [chartPoints],
+  );
+
+  const positiveDivisionTotal = Math.max(0, financials.kidsNet) + Math.max(0, financials.cafeNet);
+  const kidsSharePct = positiveDivisionTotal > 0 ? Math.round((Math.max(0, financials.kidsNet) / positiveDivisionTotal) * 100) : 0;
+  const cafeSharePct = positiveDivisionTotal > 0 ? 100 - kidsSharePct : 0;
+
+  // Grouped column dataset for Revenue Distribution (Café Cash/InstaPay, Kids Cash/InstaPay, Totals)
+  const revenueColumns = useMemo(() => {
+    const items = [
+      { key: 'cafe_cash', label: lang === 'ar' ? 'مقهى نقدي' : 'Café Cash', value: Math.max(0, financials.cafeCash), color: '#10B981' },
+      { key: 'cafe_instapay', label: lang === 'ar' ? 'مقهى إنستاباي' : 'Café InstaPay', value: Math.max(0, financials.cafeInstapay), color: '#6366F1' },
+      { key: 'kids_cash', label: lang === 'ar' ? 'أطفال نقدي' : 'Kids Cash', value: Math.max(0, financials.kidsCash), color: '#1456E8' },
+      { key: 'kids_instapay', label: lang === 'ar' ? 'أطفال إنستاباي' : 'Kids InstaPay', value: Math.max(0, financials.kidsInstapay), color: '#0EA5E9' },
+      { key: 'total_cafe', label: lang === 'ar' ? 'إجمالي المقهى' : 'Total Café', value: Math.max(0, financials.cafeNet), color: '#059669' },
+      { key: 'total_kids', label: lang === 'ar' ? 'إجمالي الأطفال' : 'Total Kids', value: Math.max(0, financials.kidsNet), color: '#1D4ED8' },
+      { key: 'combined', label: lang === 'ar' ? 'الإجمالي الكلي' : 'Combined', value: Math.max(0, financials.totalCollected), color: '#F59E0B' },
+    ];
+    const maxVal = Math.max(100, ...items.map((x) => x.value));
+    const denom = Math.max(1, financials.totalCollected);
+    return items.map((x) => ({
+      ...x,
+      heightPct: x.value > 0 ? Math.max(8, Math.round((x.value / maxVal) * 100)) : 4,
+      sharePct: Math.min(100, Math.round((x.value / denom) * 100)),
+    }));
+  }, [financials, lang]);
+
+  const cashVsInstapayTotal = Math.max(0, financials.cashNet) + Math.max(0, financials.instapayNet);
+  const cashVsInstapayCashPct = cashVsInstapayTotal > 0 ? Math.round((Math.max(0, financials.cashNet) / cashVsInstapayTotal) * 100) : 0;
+  const cashVsInstapayInstaPct = cashVsInstapayTotal > 0 ? 100 - cashVsInstapayCashPct : 0;
+
+  const paymentStreams = useMemo(() => {
+    const base = [
+      {
+        key: 'kids_cash',
+        label: lang === 'ar' ? 'منطقة الأطفال — نقدي (Cash)' : 'Kids Area — Cash',
+        value: Math.max(0, financials.kidsCash),
+        color: '#1456e8',
+        icon: Baby,
+      },
+      {
+        key: 'kids_instapay',
+        label: lang === 'ar' ? 'منطقة الأطفال — إنستا باي (InstaPay)' : 'Kids Area — InstaPay',
+        value: Math.max(0, financials.kidsInstapay),
+        color: '#0EA5E9',
+        icon: Smartphone,
+      },
+      {
+        key: 'cafe_cash',
+        label: lang === 'ar' ? 'المقهى — نقدي (Cash)' : 'Café — Cash',
+        value: Math.max(0, financials.cafeCash),
+        color: '#10B981',
+        icon: Coffee,
+      },
+      {
+        key: 'cafe_instapay',
+        label: lang === 'ar' ? 'المقهى — إنستا باي (InstaPay)' : 'Café — InstaPay',
+        value: Math.max(0, financials.cafeInstapay),
+        color: '#6366F1',
+        icon: Smartphone,
+      },
+      {
+        key: 'cafe_visa',
+        label: lang === 'ar' ? 'المقهى — فيزا / بطاقة (Visa)' : 'Café — Visa (Card)',
+        value: Math.max(0, financials.cafeVisa),
+        color: '#F59E0B',
+        icon: CreditCard,
+      },
+    ];
+    if (financials.kidsCardOther > 0) {
+      base.push({
+        key: 'kids_other',
+        label: lang === 'ar' ? 'منطقة الأطفال — بطاقة / أخرى' : 'Kids Area — Card / Other',
+        value: financials.kidsCardOther,
+        color: '#64748B',
+        icon: CreditCard,
+      });
+    }
+    if (financials.cafeOther > 0) {
+      base.push({
+        key: 'cafe_other',
+        label: lang === 'ar' ? 'المقهى — أخرى' : 'Café — Other',
+        value: financials.cafeOther,
+        color: '#94A3B8',
+        icon: CreditCard,
+      });
+    }
+    const streamTotal = base.reduce((s, item) => s + item.value, 0);
+    return base.map((item) => ({
+      ...item,
+      pct: streamTotal > 0 ? Math.round((item.value / streamTotal) * 100) : 0,
+    }));
+  }, [financials, lang]);
+
   return (
     <div className="view-stack">
       <PageHeader
@@ -216,39 +468,44 @@ export function DashboardView({
             ? `بيانات تشغيلية مباشرة ليوم ${summary?.businessDate || data.report?.date || text('today')} · ${summary?.timezone || data.report?.timezone || 'Africa/Cairo'}`
             : `Live operations overview for ${summary?.businessDate || data.report?.date || text('today')} · ${summary?.timezone || data.report?.timezone || 'Africa/Cairo'}`
         }
-        action={<Button kind="quiet" onClick={() => void refresh()}><RefreshCw size={15} />{text('refresh')}</Button>}
+        action={
+          <div className="inline-actions">
+            <div className="dash-period-tabs" role="tablist" aria-label={lang === 'ar' ? 'الفترة الزمنية' : 'Time range'}>
+              <button type="button" className={`dash-period-btn${period === 'day' ? ' active' : ''}`} onClick={() => setPeriod('day')}>{lang === 'ar' ? 'اليوم' : 'Today'}</button>
+              <button type="button" className={`dash-period-btn${period === '7d' ? ' active' : ''}`} onClick={() => setPeriod('7d')}>{lang === 'ar' ? '7 أيام' : '7 Days'}</button>
+              <button type="button" className={`dash-period-btn${period === '30d' ? ' active' : ''}`} onClick={() => setPeriod('30d')}>{lang === 'ar' ? '30 يوماً' : '30 Days'}</button>
+            </div>
+            <Button kind="quiet" onClick={() => void refresh()}><RefreshCw size={15} />{text('refresh')}</Button>
+          </div>
+        }
       />
 
-      {!data.bootstrap?.pricing?.intervalRates?.some((x: any) => x.interval === 1 && x.enabled !== false) && (
-        <Card className="setup-callout">
-          <div>
-            <b>{lang === 'ar' ? 'الإعداد الأول مطلوب' : 'First-run setup required'}</b>
-            <p>{lang === 'ar' ? 'أكمل إعداد التسعير وسياسة العملة قبل بيع تذاكر منطقة الأطفال.' : 'Configure Kids Area pricing intervals and currency before selling tickets.'}</p>
-          </div>
-          <Button onClick={() => onNavigate('pricing')}>{text('pricing')}</Button>
-        </Card>
-      )}
-
-      {/* Unboxed Direct Illustrated Shortcuts (no individual card containers around icons) */}
-      <section className="dashboard-shortcuts-section" aria-label={lang === 'ar' ? 'اختصارات العمليات' : 'Operational shortcuts'}>
+      {/* Quick Workspace Shortcuts — Top of Dashboard for Immediate Operational Access */}
+      <section className="dashboard-shortcuts-section pp-fade-up" aria-label={lang === 'ar' ? 'اختصارات العمليات' : 'Operational shortcuts'}>
         <div className="dashboard-shortcuts-header">
           <h2>{lang === 'ar' ? 'الوصول السريع للأقسام' : 'Quick Workspace Shortcuts'}</h2>
           <small className="subtle-note">{lang === 'ar' ? 'انقر مباشرة لفتح مساحة العمل' : 'Click any icon to jump directly to a workspace'}</small>
         </div>
         <div className="quick-shortcuts-direct">
-          {quickShortcuts.map(({ key, page, images }) => {
+          {visibleShortcuts.map(({ key, page, icon: IconComp, images }) => {
             const badge = shortcutBadges[page];
             return (
               <button key={page} type="button" className="quick-shortcut-tile" onClick={() => onNavigate(page)}>
                 <span className="quick-shortcut-media">
-                  <img
-                    className="quick-shortcut-icon"
-                    src={images[lang]}
-                    alt={text(key)}
-                    width={88}
-                    height={88}
-                    decoding="async"
-                  />
+                  {images ? (
+                    <img
+                      className="quick-shortcut-icon"
+                      src={images[lang]}
+                      alt={text(key)}
+                      width={88}
+                      height={88}
+                      decoding="async"
+                    />
+                  ) : (
+                    <span className="pp-launcher-tile-icon" style={{ width: 76, height: 76, borderRadius: 22 }}>
+                      <IconComp size={30} />
+                    </span>
+                  )}
                   {badge && (
                     <span className={`quick-shortcut-badge tone-${badge.tone}`} aria-hidden="true">
                       {badge.count > 99 ? '99+' : badge.count}
@@ -262,95 +519,401 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Primary KPI Row */}
-      <div className="dashboard-kpis">
-        <Stat icon={<TrendingUp size={18} />} label={lang === 'ar' ? 'صافي اليوم المجمع' : 'Combined Net Today'} value={formatMoney(combinedTodayMinor, currency, lang)} sub={`${payments.reduce((s: number, x: any) => s + Number(x.count || 0), 0)} ${text('payments')}`} kind="violet" />
-        <Stat icon={<Baby size={18} />} label={lang === 'ar' ? 'أطفال داخل المنطقة' : 'Children Inside Now'} value={`${kidsOverview.insideChildren} (${kidsOverview.activeTickets})`} sub={lang === 'ar' ? `${kidsOverview.approachingCount} قريبة · ${kidsOverview.expiredCount} منتهية` : `${kidsOverview.approachingCount} ending · ${kidsOverview.expiredCount} expired`} kind="blue" />
-        <Stat icon={<Coffee size={18} />} label={lang === 'ar' ? 'فواتير المقهى المفتوحة' : 'Open Café Invoices'} value={String(openOrders.length)} sub={formatMoney(summary?.cafeOverview?.openRevenueMinor ?? openOrders.reduce((s: number, o: any) => s + Number(o.totalMinor || 0), 0), currency, lang)} kind="orange" />
-        <Stat icon={<ArrowDownLeft size={18} />} label={lang === 'ar' ? 'المستردات اليوم' : 'Refunds Today'} value={groupedTotal('refund')} sub={lang === 'ar' ? `تنبيهات مخزون: ${lowStockItems.length}` : `Low stock alerts: ${lowStockItems.length}`} kind="coral" />
-      </div>
+      {!data.bootstrap?.pricing?.intervalRates?.some((x: any) => x.interval === 1 && x.enabled !== false) && (
+        <Card className="setup-callout">
+          <div>
+            <b>{lang === 'ar' ? 'الإعداد الأول مطلوب' : 'First-run setup required'}</b>
+            <p>{lang === 'ar' ? 'أكمل إعداد التسعير وسياسة العملة قبل بيع تذاكر منطقة الأطفال.' : 'Configure Kids Area pricing intervals and currency before selling tickets.'}</p>
+          </div>
+          <Button onClick={() => onNavigate('pricing')}>{text('pricing')}</Button>
+        </Card>
+      )}
 
-      {/* Financial Overview + 7-Day Revenue Chart */}
-      <div className="dashboard-grid">
-        <Card>
-          <SectionTitle extra={<Badge kind="info">{currency}</Badge>}>
-            {lang === 'ar' ? 'التحليل المالي اليومي وطرق الدفع' : 'Financial Overview & Payment Methods'}
-          </SectionTitle>
-          <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', marginBottom: 10 }}>
-            <div className="session-insight">
-              <small>{text('kids')}{positiveDivisionTotal > 0 ? ` · ${kidsSharePct}%` : ''}</small>
-              <strong>{formatMoney(kidsTodayMinor, currency, lang)}</strong>
-            </div>
-            <div className="session-insight">
-              <small>{text('cafe')}{positiveDivisionTotal > 0 ? ` · ${cafeSharePct}%` : ''}</small>
-              <strong>{formatMoney(cafeTodayMinor, currency, lang)}</strong>
+      {/* Reference 7 Inspired 3-Column Financial Overview Hero Card */}
+      <section className="pp-fin-hero-card" aria-label={lang === 'ar' ? 'الملخص المالي المباشر' : 'Live Financial Summary'}>
+        {/* Left: Primary Balance + Cash/InstaPay Paired Sub-Metrics + Quick Action 3D Buttons */}
+        <div className="pp-fin-hero-left">
+          <div>
+            <span className="pp-fin-eyebrow">{text('totalCollectedRevenue')}</span>
+            <div className="pp-fin-balance">{formatMoney(animTotal, currency, lang)}</div>
+            <div className="pp-fin-sub">
+              {financials.paymentCount} {text('payments')} · {currency}
+              {financials.totalRefunds > 0
+                ? ` · ${lang === 'ar' ? 'المسترد' : 'Refunds'}: ${formatMoney(financials.totalRefunds, currency, lang)}`
+                : ''}
             </div>
           </div>
-          {positiveDivisionTotal > 0 && (
-            <div className="division-split-bar" role="img" aria-label={`${text('kids')} ${kidsSharePct}% / ${text('cafe')} ${cafeSharePct}%`}>
-              {kidsSharePct > 0 && <span className="division-split-kids" style={{ width: `${kidsSharePct}%` }} />}
-              {cafeSharePct > 0 && <span className="division-split-cafe" style={{ width: `${cafeSharePct}%` }} />}
-            </div>
-          )}
-          {paymentMethods.length === 0 ? (
-            <EmptyState title={lang === 'ar' ? 'لا توجد مقبوضات مسجلة اليوم' : 'No payments recorded today'} detail={lang === 'ar' ? 'تظهر تفاصيل النقدي وإنستا باي والبطاقة فور أول عملية دفع.' : 'Cash, InstaPay and card totals appear here once payments are recorded.'} />
-          ) : (
-            <div className="payment-breakdown">
-              {paymentMethods.map((m) => {
-                const widthPct = Math.max(4, Math.round((Math.abs(m.netMinor) / maxMethodMinor) * 100));
-                return (
-                  <div key={m.method} className="payment-row payment-row-meter">
-                    <span className="payment-kind"><ArrowUpRight size={15} /></span>
-                    <span className="payment-row-body">
-                      <b>{text(m.method)}</b>
-                      <small>{m.count} {text('payments')}</small>
-                      <span className="payment-meter-track" aria-hidden="true">
-                        <span style={{ width: `${widthPct}%` }} />
-                      </span>
-                    </span>
-                    <strong>{formatMoney(m.netMinor, currency, lang)}</strong>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Card>
 
-        <Card>
-          <SectionTitle extra={<Button kind="quiet" onClick={() => onNavigate('reports')}>{text('reports')}</Button>}>
-            {lang === 'ar' ? 'أداء الإيرادات (آخر 7 أيام)' : '7-Day Revenue Breakdown'}
+          <div className="pp-fin-mini-pair">
+            <div className="pp-fin-mini-item">
+              <span className="pp-fin-mini-icon is-in"><ArrowDownLeft size={17} /></span>
+              <div>
+                <strong>{formatMoney(animCash, currency, lang)}</strong>
+                <small>{text('cashRevenue')}</small>
+              </div>
+            </div>
+            <div className="pp-fin-mini-item">
+              <span className="pp-fin-mini-icon is-out"><ArrowUpRight size={17} /></span>
+              <div>
+                <strong>{formatMoney(animInsta, currency, lang)}</strong>
+                <small>{text('instapayRevenue')}</small>
+              </div>
+            </div>
+          </div>
+
+          <div className="pp-fin-actions">
+            <Button kind="primary" onClick={() => onNavigate('kids')}>
+              <Baby size={16} />{text('kids')}
+            </Button>
+            <Button kind="secondary" onClick={() => onNavigate('cafe')}>
+              <Coffee size={16} />{text('cafe')}
+            </Button>
+          </div>
+        </div>
+
+        {/* Center: Clean Multi-Segment Circular Donut Ring with Prominent Leading Share */}
+        <div className="pp-fin-donut-center">
+          <div className="pp-fin-donut-wrap">
+            <svg width="176" height="176" viewBox="0 0 164 164" role="img" aria-label={text('paymentSplit')}>
+              <circle cx="82" cy="82" r="66" fill="none" stroke="var(--pp-bg-well)" strokeWidth="14" />
+              {donutSegments.segments.map((seg) =>
+                seg.value > 0 ? (
+                  <circle
+                    key={seg.key}
+                    cx="82"
+                    cy="82"
+                    r="66"
+                    fill="none"
+                    stroke={seg.color}
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray={`${Math.max(4, seg.dash - 4)} ${seg.circumference - Math.max(4, seg.dash - 4)}`}
+                    strokeDashoffset={seg.offset}
+                    transform="rotate(-90 82 82)"
+                  />
+                ) : null,
+              )}
+            </svg>
+            <div className="pp-fin-donut-label">
+              <strong>{donutSegments.total > 0 ? `${donutSegments.leading?.pct ?? 0}%` : '0%'}</strong>
+              <span>{donutSegments.total > 0 ? donutSegments.leading?.label : text('paymentSplit')}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Structured Breakdown Rows (Cash, InstaPay, Card/Other, Current Shift) */}
+        <div className="pp-fin-breakdown-list">
+          {donutSegments.segments.map((seg) => {
+            const SegIcon = seg.icon;
+            return (
+              <div key={seg.key} className="pp-fin-breakdown-row">
+                <div className="pp-fin-breakdown-left">
+                  <span className="pp-fin-dot-badge" style={{ background: seg.bg, color: seg.color }}>
+                    <SegIcon size={16} />
+                  </span>
+                  <div>
+                    <strong>{seg.label}</strong>
+                    <small>{lang === 'ar' ? 'نسبة من الإجمالي' : 'Share of total'}</small>
+                  </div>
+                </div>
+                <div className="pp-fin-breakdown-right">
+                  <strong>{formatMoney(seg.value, currency, lang)}</strong>
+                  <small style={{ color: seg.color }}>{seg.pct}%</small>
+                </div>
+              </div>
+            );
+          })}
+          <div className="pp-fin-breakdown-row">
+            <div className="pp-fin-breakdown-left">
+              <span className="pp-fin-dot-badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#D97706' }}>
+                <WalletCards size={16} />
+              </span>
+              <div>
+                <strong>{text('currentShiftSummary')}</strong>
+                <small>{openShifts.length} {lang === 'ar' ? 'وردية مفتوحة' : 'open shifts'}</small>
+              </div>
+            </div>
+            <div className="pp-fin-breakdown-right">
+              <strong>{formatMoney(animShift, currency, lang)}</strong>
+              <small style={{ color: 'var(--muted)' }}>
+                {lang === 'ar' ? 'المتوقع بالدرج' : 'Expected'}
+              </small>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Vibrant 3D Vertical Summary Cards Grid (Reference 7 Cards → Live PLAYPAUSE Operations) */}
+      <section className="pp-fin-cards-grid" aria-label={lang === 'ar' ? 'مؤشرات التشغيل السريعة' : 'Live Operational Metrics'}>
+        <button type="button" className="pp-fin-v-card tone-royal" style={{ animationDelay: '0ms' }} onClick={() => onNavigate('kids')}>
+          <span className="pp-fin-v-icon"><Baby size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'جلسات الأطفال النشطة' : 'Active Kids Sessions'}</small>
+            <strong>{kidsOverview.insideChildren}</strong>
+            <span>{kidsOverview.activeTickets} {lang === 'ar' ? 'تذكرة نشطة الآن' : 'active tickets'}</span>
+          </div>
+        </button>
+
+        <button type="button" className={`pp-fin-v-card ${kidsOverview.expiredCount > 0 ? 'tone-crimson' : 'tone-amber'}`} style={{ animationDelay: '45ms' }} onClick={() => onNavigate('kids')}>
+          <span className="pp-fin-v-icon"><Clock3 size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'تذاكر منتهية / متأخرة' : 'Expired / Overtime'}</small>
+            <strong>{kidsOverview.expiredCount}</strong>
+            <span>{kidsOverview.approachingCount} {lang === 'ar' ? 'قريبة الانتهاء (<30 د)' : 'ending soon (<30m)'}</span>
+          </div>
+        </button>
+
+        <button type="button" className="pp-fin-v-card tone-sky" style={{ animationDelay: '90ms' }} onClick={() => onNavigate('kids')}>
+          <span className="pp-fin-v-icon"><TrendingUp size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'إيرادات منطقة الأطفال' : 'Kids Area Revenue'}</small>
+            <strong>{formatMoney(financials.kidsNet, currency, lang)}</strong>
+            <span>{kidsSharePct}% {lang === 'ar' ? 'من الإجمالي' : 'of total revenue'}</span>
+          </div>
+        </button>
+
+        <button type="button" className="pp-fin-v-card tone-emerald" style={{ animationDelay: '135ms' }} onClick={() => onNavigate('cafe')}>
+          <span className="pp-fin-v-icon"><Coffee size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'إيرادات المقهى' : 'Café POS Revenue'}</small>
+            <strong>{formatMoney(financials.cafeNet, currency, lang)}</strong>
+            <span>{openOrders.length} {lang === 'ar' ? 'فاتورة مفتوحة' : 'open invoices'}</span>
+          </div>
+        </button>
+
+        <button type="button" className="pp-fin-v-card tone-amber" style={{ animationDelay: '180ms' }} onClick={() => onNavigate('shifts')}>
+          <span className="pp-fin-v-icon"><ReceiptText size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'إجمالي معاملات الفترة' : 'Period Transactions'}</small>
+            <strong>{financials.paymentCount}</strong>
+            <span>{todayPayments.reduce((s: number, x: any) => s + Number(x.count || 0), 0)} {lang === 'ar' ? 'عملية اليوم' : 'recorded today'}</span>
+          </div>
+        </button>
+
+        <button type="button" className="pp-fin-v-card tone-indigo" style={{ animationDelay: '225ms' }} onClick={() => onNavigate('shifts')}>
+          <span className="pp-fin-v-icon"><WalletCards size={19} /></span>
+          <div className="pp-fin-v-meta">
+            <small>{lang === 'ar' ? 'أداء الوردية الحالية' : 'Current Shift'}</small>
+            <strong>{formatMoney(animShift, currency, lang)}</strong>
+            <span>{openShifts.length} {lang === 'ar' ? 'وردية نشطة' : 'active shifts'}</span>
+          </div>
+        </button>
+      </section>
+
+      {/* Interactive Revenue Distribution Column Chart (All Division × Method Streams) */}
+      <section className="dash-chart-card pp-fade-up" aria-label={lang === 'ar' ? 'توزيع الإيرادات حسب القسم وطريقة الدفع' : 'Revenue Distribution by Division and Payment Method'}>
+        <SectionTitle
+          extra={
+            <div className="inline-actions">
+              <Badge kind="info">{formatMoney(financials.totalCollected, currency, lang)}</Badge>
+              <Badge kind="success">{cashVsInstapayCashPct}% {text('cash')} · {cashVsInstapayInstaPct}% {text('instapay')}</Badge>
+            </div>
+          }
+        >
+          <TrendingUp size={17} />
+          {lang === 'ar' ? 'توزيع الإيرادات والتحليل المالي المباشر' : 'Revenue Distribution & Live Financial Breakdown'}
+        </SectionTitle>
+        <div className="dash-columns-stage" role="list">
+          {revenueColumns.map((col, idx) => {
+            const hovered = hoverBarKey === col.key;
+            return (
+              <div
+                key={col.key}
+                role="listitem"
+                className={`dash-column-item${hovered ? ' is-hovered' : ''}`}
+                onMouseEnter={() => setHoverBarKey(col.key)}
+                onMouseLeave={() => setHoverBarKey(null)}
+                style={{ animationDelay: `${idx * 45}ms` }}
+              >
+                <span className="dash-column-value">{formatMoney(col.value, currency, lang)}</span>
+                <div className="dash-column-track">
+                  <div
+                    className="dash-column-fill"
+                    style={{
+                      height: `${col.heightPct}%`,
+                      background: `linear-gradient(180deg, ${col.color}, ${col.color}cc)`,
+                    }}
+                  />
+                </div>
+                <strong className="dash-column-label">{col.label}</strong>
+                <small className="dash-column-pct">{col.sharePct}%</small>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Interactive Dual-Series Revenue Trend + Payment Split Analytics */}
+      <div className="dash-chart-grid pp-fade-up">
+        <div className="dash-chart-card">
+          <SectionTitle
+            extra={
+              <div className="inline-actions">
+                <span className="dash-series-key"><i style={{ background: '#165DFF' }} />{text('total')}</span>
+                <span className="dash-series-key"><i style={{ background: '#0EA5E9' }} />{text('kids')}</span>
+                <span className="dash-series-key"><i style={{ background: '#10B981' }} />{text('cafe')}</span>
+                <Badge kind="info">{period === 'day' ? (lang === 'ar' ? 'اليوم' : 'Today') : period === '7d' ? (lang === 'ar' ? '7 أيام' : '7D') : (lang === 'ar' ? '30 يوماً' : '30D')}</Badge>
+              </div>
+            }
+          >
+            <TrendingUp size={17} />
+            {text('revenueOverTime')}
           </SectionTitle>
-          {dailySeries.list.length === 0 ? (
-            <EmptyState title={lang === 'ar' ? 'لا توجد بيانات رسم بياني بعد' : 'No chart data yet'} detail={lang === 'ar' ? 'تُعرض الأعمدة اليومية للأطفال والمقهى بمجرد تسجيل مدفوعات.' : 'Daily Kids vs Café stacked bars populate automatically from recorded payments.'} />
+          {chartPoints.length === 0 ? (
+            <EmptyState
+              title={lang === 'ar' ? 'لا توجد مقبوضات مسجلة في هذه الفترة' : 'No revenue recorded in this period'}
+              detail={lang === 'ar' ? 'يظهر منحنى الإيرادات تلقائياً فور تسجيل المدفوعات في منطقة الأطفال أو المقهى.' : 'Revenue curve populates automatically from persisted Kids Area and Café payments.'}
+            />
           ) : (
-            <>
-              <div className="chart-bars" role="img" aria-label={lang === 'ar' ? 'رسم بياني لإيرادات آخر 7 أيام' : '7-day revenue bar chart'}>
-                {dailySeries.list.map((d) => {
-                  const totalDay = d.kids + d.cafe;
-                  const kidsH = Math.round((d.kids / dailySeries.maxVal) * 100);
-                  const cafeH = Math.round((d.cafe / dailySeries.maxVal) * 100);
-                  const compactTotal = totalDay >= 100000
-                    ? `${(totalDay / 100000).toFixed(1)}k`
-                    : `${Math.round(totalDay / 100)}`;
-                  return (
-                    <div key={d.day} className="chart-day-col" title={`${d.day}: ${formatMoney(totalDay, currency, lang)} (${text('kids')}: ${formatMoney(d.kids, currency, lang)} · ${text('cafe')}: ${formatMoney(d.cafe, currency, lang)})`}>
-                      <span className="chart-day-val">{compactTotal}</span>
-                      <div className="chart-day-stack">
-                        {d.kids > 0 && <div className="chart-bar-kids" style={{ height: `${Math.max(6, kidsH)}%` }} />}
-                        {d.cafe > 0 && <div className="chart-bar-cafe" style={{ height: `${Math.max(6, cafeH)}%` }} />}
-                      </div>
-                      <small>{d.day.slice(5)}</small>
-                    </div>
-                  );
+            <div className="dash-svg-wrap">
+              <svg className="dash-svg-chart" viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label={text('revenueOverTime')}>
+                <defs>
+                  <linearGradient id="dash-blue-area" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#165DFF" stopOpacity="0.28" />
+                    <stop offset="100%" stopColor="#5B9BFF" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+                {[0.25, 0.5, 0.75, 1].map((frac) => {
+                  const y = padY + (svgH - padY * 2) * (1 - frac);
+                  return <line key={frac} x1={padX} x2={svgW - padX} y1={y} y2={y} stroke="var(--border)" strokeDasharray="4 4" strokeWidth="1" />;
                 })}
-              </div>
-              <div className="chart-legend">
-                <span><i className="legend-swatch" style={{ background: '#145BFF' }} />{text('kids')}</span>
-                <span><i className="legend-swatch" style={{ background: '#FF8A32' }} />{text('cafe')}</span>
-              </div>
-            </>
+                {areaPath && <path className="dash-svg-area-anim" d={areaPath} fill="url(#dash-blue-area)" />}
+                {kidsLinePath && <path className="dash-svg-line-anim" d={kidsLinePath} fill="none" stroke="#0EA5E9" strokeWidth="2.2" strokeDasharray="5 3" strokeLinecap="round" strokeLinejoin="round" />}
+                {cafeLinePath && <path className="dash-svg-line-anim" d={cafeLinePath} fill="none" stroke="#10B981" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+                {linePath && <path className="dash-svg-line-anim" d={linePath} fill="none" stroke="#165DFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
+                {chartPoints.map((pt, idx) => (
+                  <g
+                    key={pt.day}
+                    onMouseEnter={() => setHoverIdx(idx)}
+                    onMouseLeave={() => setHoverIdx(null)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    {hoverIdx === idx && (
+                      <line x1={pt.x} x2={pt.x} y1={padY} y2={svgH - padY} stroke="#165DFF" strokeOpacity="0.28" strokeWidth="1.5" />
+                    )}
+                    <circle cx={pt.x} cy={pt.yKids} r={hoverIdx === idx ? 4.8 : 3} fill="#FFFFFF" stroke="#0EA5E9" strokeWidth="2" />
+                    <circle cx={pt.x} cy={pt.yCafe} r={hoverIdx === idx ? 4.8 : 3} fill="#FFFFFF" stroke="#10B981" strokeWidth="2" />
+                    <circle cx={pt.x} cy={pt.y} r={hoverIdx === idx ? 6.5 : 4.2} fill="#FFFFFF" stroke="#165DFF" strokeWidth="2.8" />
+                    <text x={pt.x} y={svgH - 4} textAnchor="middle" fill="var(--muted)" fontSize="10" fontWeight="700">
+                      {pt.day.slice(5)}
+                    </text>
+                  </g>
+                ))}
+              </svg>
+              {hoverIdx !== null && chartPoints[hoverIdx] ? (
+                <div className="dash-chart-tooltip-bar">
+                  <strong>{chartPoints[hoverIdx]!.day}</strong>
+                  <span>{text('total')}: <b>{formatMoney(chartPoints[hoverIdx]!.total, currency, lang)}</b></span>
+                  <span style={{ color: '#0EA5E9' }}>{text('kids')}: <b>{formatMoney(chartPoints[hoverIdx]!.kids, currency, lang)}</b></span>
+                  <span style={{ color: '#10B981' }}>{text('cafe')}: <b>{formatMoney(chartPoints[hoverIdx]!.cafe, currency, lang)}</b></span>
+                </div>
+              ) : null}
+            </div>
           )}
-        </Card>
+        </div>
+
+        <div className="dash-chart-card">
+          <SectionTitle extra={<Badge kind="info">{currency}</Badge>}>
+            <CreditCard size={17} />
+            {text('paymentSplit')}
+          </SectionTitle>
+          {donutSegments.total === 0 ? (
+            <EmptyState
+              title={lang === 'ar' ? 'لا توجد مدفوعات بعد' : 'No payments yet'}
+              detail={lang === 'ar' ? 'يظهر توزيع النقدي وإنستا باي والبطاقة فور أول عملية دفع.' : 'Cash, InstaPay and card breakdown appears as soon as payments are recorded.'}
+            />
+          ) : (
+            <div className="dash-donut-row">
+              <svg width="146" height="146" viewBox="0 0 140 140" role="img" aria-label={text('paymentSplit')}>
+                <circle cx="70" cy="70" r="52" fill="none" stroke="var(--pp-bg-well)" strokeWidth="18" />
+                {donutSegments.segments.map((seg) =>
+                  seg.value > 0 ? (
+                    <circle
+                      key={seg.key}
+                      cx="70"
+                      cy="70"
+                      r="52"
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="18"
+                      strokeDasharray={`${seg.dash} ${seg.circumference - seg.dash}`}
+                      strokeDashoffset={seg.offset}
+                      transform="rotate(-90 70 70)"
+                    />
+                  ) : null,
+                )}
+                <text x="70" y="66" textAnchor="middle" fill="var(--foreground)" fontSize="13" fontWeight="900">
+                  {formatMoney(donutSegments.total, currency, lang)}
+                </text>
+                <text x="70" y="83" textAnchor="middle" fill="var(--muted)" fontSize="10" fontWeight="700">
+                  {text('total')}
+                </text>
+              </svg>
+              <div className="dash-legend-list">
+                {donutSegments.segments.map((seg) => (
+                  <div key={seg.key} className="dash-legend-item">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <i className="dash-legend-dot" style={{ background: seg.color }} />
+                      {seg.label} ({seg.pct}%)
+                    </span>
+                    <strong>{formatMoney(seg.value, currency, lang)}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Detailed 5-Stream Payment Breakdown (Kids Cash/InstaPay · Café Cash/InstaPay/Visa) */}
+          <div className="dash-payment-streams" aria-label={lang === 'ar' ? 'تفصيل المدفوعات حسب القسم وطريقة الدفع' : 'Payment breakdown by division and method'}>
+            {paymentStreams.map((stream) => {
+              const StreamIcon = stream.icon;
+              return (
+                <div key={stream.key} className="dash-stream-row">
+                  <span className="dash-stream-label">
+                    <span className="dash-stream-dot" style={{ background: stream.color }} />
+                    <StreamIcon size={13} style={{ color: stream.color, flexShrink: 0 }} />
+                    <span>{stream.label}</span>
+                  </span>
+                  <div className="dash-stream-bar-track">
+                    <span
+                      className="dash-stream-bar-fill"
+                      style={{ width: `${stream.pct}%`, background: stream.color }}
+                    />
+                  </div>
+                  <span className="dash-stream-val">
+                    <strong>{formatMoney(stream.value, currency, lang)}</strong>
+                    <small>{stream.pct}%</small>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Cash vs InstaPay & Kids vs Café Side-by-Side Comparison */}
+          <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', fontWeight: 800, marginBottom: 5 }}>
+                <span>{text('cash')}: {formatMoney(Math.max(0, financials.cashNet), currency, lang)} ({cashVsInstapayCashPct}%)</span>
+                <span>{text('instapay')}: {formatMoney(Math.max(0, financials.instapayNet), currency, lang)} ({cashVsInstapayInstaPct}%)</span>
+              </div>
+              <div className="dash-stream-bar-track" style={{ height: 9, display: 'flex' }}>
+                <span style={{ width: `${cashVsInstapayCashPct}%`, background: '#1456e8', transition: 'width 0.35s ease' }} />
+                <span style={{ width: `${cashVsInstapayInstaPct}%`, background: '#0EA5E9', transition: 'width 0.35s ease' }} />
+              </div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', fontWeight: 800, marginBottom: 5 }}>
+                <span>{text('kids')}: {formatMoney(Math.max(0, financials.kidsNet), currency, lang)} ({kidsSharePct}%)</span>
+                <span>{text('cafe')}: {formatMoney(Math.max(0, financials.cafeNet), currency, lang)} ({cafeSharePct}%)</span>
+              </div>
+              <div className="dash-stream-bar-track" style={{ height: 9, display: 'flex' }}>
+                <span style={{ width: `${kidsSharePct}%`, background: '#10B981', transition: 'width 0.35s ease' }} />
+                <span style={{ width: `${cafeSharePct}%`, background: '#6366F1', transition: 'width 0.35s ease' }} />
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Live Kids Session Overview & Café Live / Top Items */}
@@ -361,8 +924,8 @@ export function DashboardView({
           </SectionTitle>
           <div className="session-insights" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
             <div className="session-insight">
-              <small>{lang === 'ar' ? 'الإيراد المتوقع للتذاكر النشطة' : 'Expected Active Revenue'}</small>
-              <strong>{formatMoney(kidsOverview.expectedRevenueMinor, currency, lang)}</strong>
+              <small>{lang === 'ar' ? 'أطفال داخل المنطقة الآن' : 'Children Inside Now'}</small>
+              <strong>{kidsOverview.insideChildren} ({kidsOverview.activeTickets})</strong>
             </div>
             <div className="session-insight">
               <small>{lang === 'ar' ? 'المحصل / المتبقي' : 'Collected / Outstanding'}</small>
@@ -373,33 +936,24 @@ export function DashboardView({
             </div>
             <div className="session-insight">
               <small>{lang === 'ar' ? 'قريبة من الانتهاء (<30 د)' : 'Ending Soon (<30m)'}</small>
-              <strong style={{ color: '#FF8A32' }}>{kidsOverview.approachingCount}</strong>
+              <strong style={{ color: 'var(--warning)' }}>{kidsOverview.approachingCount}</strong>
             </div>
             <div className="session-insight session-insight-overdue">
               <small>{lang === 'ar' ? 'تذاكر منتهية / متأخرة' : 'Expired / Overtime'}</small>
               <strong>{kidsOverview.expiredCount}</strong>
             </div>
           </div>
-          {kidsOverview.avgDurationMinutes > 0 && (
-            <p className="subtle-note" style={{ marginTop: 10 }}>
-              {lang === 'ar'
-                ? `متوسط مدة الجلسة اليوم: ${kidsOverview.avgDurationMinutes} دقيقة`
-                : `Today's average session duration: ${kidsOverview.avgDurationMinutes} minutes`}
-            </p>
-          )}
         </Card>
 
         <Card>
           <SectionTitle extra={<Button kind="secondary" onClick={() => onNavigate('cafe')}>{text('cafe')}</Button>}>
             {lang === 'ar' ? 'نشاط المقهى والأصناف الأكثر مبيعاً' : 'Café Live Activity & Top Sellers'}
           </SectionTitle>
-          {summary?.cafeOverview && (
-            <p className="subtle-note" style={{ marginTop: 0, marginBottom: 10 }}>
-              {lang === 'ar'
-                ? `الطاولات المشغولة الآن: ${summary.cafeOverview.occupiedTables} / ${summary.cafeOverview.totalTables}`
-                : `Occupied tables now: ${summary.cafeOverview.occupiedTables} / ${summary.cafeOverview.totalTables}`}
-            </p>
-          )}
+          <p className="subtle-note" style={{ marginTop: 0, marginBottom: 10 }}>
+            {lang === 'ar'
+              ? `فواتير مفتوحة الآن: ${openOrders.length} · مقبوضات اليوم: ${todayPayments.reduce((s: number, x: any) => s + Number(x.count || 0), 0)} عملية`
+              : `Open invoices now: ${openOrders.length} · Payments today: ${todayPayments.reduce((s: number, x: any) => s + Number(x.count || 0), 0)}`}
+          </p>
           {topMenuItems.length === 0 ? (
             <EmptyState title={lang === 'ar' ? 'لا توجد مبيعات مقهى مسجلة اليوم' : 'No Café items sold yet today'} detail={lang === 'ar' ? 'أضف فواتير من شاشة المقهى لتظهر الأصناف الأعلى طلباً هنا.' : 'Top-selling beverages and food items appear here automatically.'} />
           ) : (
@@ -419,11 +973,12 @@ export function DashboardView({
         </Card>
       </div>
 
-      {/* Real-Time Online Staff & Open Shifts + Low-Stock Alerts */}
+      {/* Employee Activity, Online Staff, Open Shifts & Low-Stock Alerts */}
       <div className="dashboard-grid">
         <Card>
           <SectionTitle extra={<Badge kind={network === 'online' ? 'success' : network === 'offline' ? 'danger' : 'warning'}>{text(network)}</Badge>}>
-            {text('onlineStaff')} & {text('shifts')}
+            <Activity size={17} />
+            {text('employeeActivity')} · {text('shifts')}
           </SectionTitle>
           <div className="online-staff-list" style={{ marginBottom: 14 }}>
             {(onlineStaff.length ? onlineStaff : []).map((member) => (
@@ -451,6 +1006,19 @@ export function DashboardView({
                   <strong>{formatMoney(Number(shift.expectedMinor ?? shift.expected_minor ?? 0), shift.currency, lang)}</strong>
                   <Badge kind="success">{text('open')}</Badge>
                 </button>
+              ))}
+            </div>
+          )}
+          {(data.audit || []).length > 0 && (
+            <div style={{ marginTop: 12, display: 'grid', gap: 6 }}>
+              <small className="subtle-note" style={{ fontWeight: 800 }}>
+                {lang === 'ar' ? 'آخر نشاطات الفريق المسجلة' : 'Recent recorded staff actions'}
+              </small>
+              {(data.audit || []).slice(0, 4).map((entry: any) => (
+                <div key={entry.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: '0.78rem' }}>
+                  <span><b>{entry.actorName || entry.actorEmail}</b> · {entry.action}</span>
+                  <small className="subtle-note">{formatDate(entry.createdAt, lang)}</small>
+                </div>
               ))}
             </div>
           )}
@@ -482,11 +1050,7 @@ export function DashboardView({
                     </div>
                     <div className="inline-actions">
                       {item.alertUnacknowledged ? (
-                        <Button
-                          kind="secondary"
-                          loading={ackBusyId === item.id}
-                          onClick={() => void acknowledgeAlert(item.id)}
-                        >
+                        <Button kind="secondary" loading={ackBusyId === item.id} onClick={() => void acknowledgeAlert(item.id)}>
                           <CheckCircle2 size={14} />{text('acknowledgeAlert')}
                         </Button>
                       ) : (
@@ -502,7 +1066,7 @@ export function DashboardView({
         </Card>
       </div>
 
-      {/* Expanded AI Business Insights with Epistemic Labels */}
+      {/* Expanded AI Business Insights */}
       <Card>
         <SectionTitle extra={<Badge kind="info"><Sparkles size={13} /> {lang === 'ar' ? 'تحليلات ذكية مبنية على بيانات حقيقية' : 'Evidence-Based Insights'}</Badge>}>
           {lang === 'ar' ? 'رؤى الأعمال والتوصيات التشغيلية' : 'AI Business Insights & Recommendations'}
@@ -523,19 +1087,11 @@ export function DashboardView({
           })}
         </div>
       </Card>
-    </div>
-  );
-}
 
-function Stat({ icon, label, value, sub, kind }: { icon: any; label: string; value: string; sub: string; kind: string }) {
-  return (
-    <Card className={`stat-card stat-${kind}`}>
-      <div className="stat-icon">{icon}</div>
-      <div className="stat-copy">
-        <small>{label}</small>
-        <strong>{value}</strong>
-        <span>{sub}</span>
-      </div>
-    </Card>
+      {/* Integrated Comprehensive Reports (Merged from removed standalone Reports nav tab) */}
+      <Card>
+        <ReportsView {...props} embedded />
+      </Card>
+    </div>
   );
 }

@@ -14,11 +14,22 @@ import {
   sortMenuItems,
 } from '../client/posHelpers.js';
 import {
+  cafeFloorPlanImage,
   isPaddedMenuPhoto,
   menuPhotoAssets,
   resolveCategoryPhoto,
   resolveMenuItemPhoto,
+  shortcutAssets,
 } from '../client/assets.js';
+import {
+  DEFAULT_AGING_THRESHOLDS,
+  classifyAgingDays,
+  computeInventoryAging,
+} from '../client/inventoryAging.js';
+import {
+  CAFE_FLOOR_16_SLOTS,
+  buildCafeFloorHotspots,
+} from '../client/CafeFloor3D.js';
 import { calculateCafeCharges } from '../server/domain/cafeCharges.js';
 import { handleMockApiRequest } from '../server/api/mock.server.js';
 
@@ -594,5 +605,364 @@ describe('Café 16-table RTL ordering, invoice notes, layout persistence & shift
     expect(resetLayoutRes.status).toBe(200);
   });
 });
+
+describe('Master Redesign: Lock Screen Unlock, Category/Product Media & Strict Ticket Search', () => {
+  it('verifies employee unlock password via POST /api/auth/unlock and rejects unauthenticated or invalid attempts', async () => {
+    const unauthRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/unlock',
+      new Request('http://localhost:3000/api/auth/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'TestPassword123' }),
+      }),
+    );
+    expect(unauthRes.status).toBe(401);
+
+    const meRes = await handleMockApiRequest('GET', '/api/me', new Request('http://localhost:3000/api/me'));
+    const meJson = await meRes.json();
+    if (meJson.setupRequired) {
+      await handleMockApiRequest(
+        'POST',
+        '/api/auth/setup-owner',
+        new Request('http://localhost:3000/api/auth/setup-owner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'waelyoussef', displayName: 'Wael Youssef', password: 'TestPassword123' }),
+        }),
+      );
+    }
+
+    const loginRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/login',
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login: 'waelyoussef', password: 'TestPassword123' }),
+      }),
+    );
+    const { access_token: token } = await loginRes.json();
+    expect(token).toBeTruthy();
+
+    const wrongRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/unlock',
+      new Request('http://localhost:3000/api/auth/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ password: 'WrongPassword!' }),
+      }),
+    );
+    expect(wrongRes.status).toBe(401);
+
+    const okRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/unlock',
+      new Request('http://localhost:3000/api/auth/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ password: 'TestPassword123' }),
+      }),
+    );
+    expect(okRes.status).toBe(200);
+    const okJson = await okRes.json();
+    expect(okJson.unlocked).toBe(true);
+  });
+
+  it('uploads PNG image, persists & clears imageKey on both category PATCH and item PUT, and prefers category.imageUrl', async () => {
+    const loginRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/login',
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login: 'waelyoussef', password: 'TestPassword123' }),
+      }),
+    );
+    const { access_token: token } = await loginRes.json();
+
+    // Minimal valid 1x1 PNG bytes (magic signature 89 50 4E 47 0D 0A 1A 0A)
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ]);
+    const form = new FormData();
+    form.append('kind', 'menu');
+    form.append('file', new File([pngBytes], 'latte.png', { type: 'image/png' }));
+
+    const uploadRes = await handleMockApiRequest(
+      'POST',
+      '/api/uploads/images',
+      new Request('http://localhost:3000/api/uploads/images', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      }),
+    );
+    expect(uploadRes.status).toBe(201);
+    const { imageKey, imageUrl } = await uploadRes.json();
+    expect(imageKey).toMatch(/^playpause\/menu\/.+\.png$/);
+    expect(imageUrl).toContain(imageKey);
+
+    // Media endpoint serves the uploaded bytes back
+    const mediaRes = await handleMockApiRequest(
+      'GET',
+      `/api/media/${imageKey}`,
+      new Request(`http://localhost:3000/api/media/${imageKey}`),
+    );
+    expect(mediaRes.status).toBe(200);
+    expect(mediaRes.headers.get('Content-Type')).toBe('image/png');
+    expect(mediaRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const menuRes = await handleMockApiRequest(
+      'GET',
+      '/api/menu',
+      new Request('http://localhost:3000/api/menu', { headers: { Authorization: `Bearer ${token}` } }),
+    );
+    const { categories, items } = await menuRes.json();
+    const targetCat = categories[0];
+    const targetItem = items[0];
+
+    // PATCH category with uploaded imageKey
+    const patchCatRes = await handleMockApiRequest(
+      'PATCH',
+      `/api/menu/categories/${targetCat.id}`,
+      new Request(`http://localhost:3000/api/menu/categories/${targetCat.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: targetCat.name, imageKey }),
+      }),
+    );
+    expect(patchCatRes.status).toBe(200);
+    const patchedCat = (await patchCatRes.json()).category;
+    expect(patchedCat.imageKey).toBe(imageKey);
+    expect(patchedCat.imageUrl).toBe(imageUrl);
+    expect(resolveCategoryPhoto(patchedCat)).toBe(imageUrl);
+
+    // PUT item with wrapped { expectedVersion, item: { ..., imageKey } }
+    const putItemRes = await handleMockApiRequest(
+      'PUT',
+      `/api/menu/items/${targetItem.id}`,
+      new Request(`http://localhost:3000/api/menu/items/${targetItem.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          expectedVersion: targetItem.version,
+          item: { ...targetItem, imageKey },
+        }),
+      }),
+    );
+    expect(putItemRes.status).toBe(200);
+    const updatedItem = (await putItemRes.json()).item;
+    expect(updatedItem.imageKey).toBe(imageKey);
+    expect(updatedItem.imageUrl).toBe(imageUrl);
+
+    // Clear imageKey back to null
+    const clearCatRes = await handleMockApiRequest(
+      'PATCH',
+      `/api/menu/categories/${targetCat.id}`,
+      new Request(`http://localhost:3000/api/menu/categories/${targetCat.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ imageKey: null }),
+      }),
+    );
+    expect(clearCatRes.status).toBe(200);
+    expect((await clearCatRes.json()).category.imageUrl).toBeNull();
+  });
+
+  it('prevents partial-number and UUID false positives in Kids Area ticket number search', () => {
+    const ticket121 = {
+      id: 'c8f12100-aaaa-4bbb-8ccc-1234567890ab',
+      dailyNumber: 121,
+      ticketNumber: 121,
+      childName: 'Youssef',
+      parentName: 'Karim',
+      parentPhone: '01001112222',
+    };
+    const ticket1210 = {
+      id: 'd9e99999-aaaa-4bbb-8ccc-1210000000ab',
+      dailyNumber: 1210,
+      ticketNumber: 1210,
+      childName: 'Nour',
+      parentName: 'Hossam',
+      parentPhone: '01003334444',
+    };
+    const unrelatedUuidContaining121 = {
+      id: 'aaaa121b-cccc-4ddd-8eee-999999999999',
+      dailyNumber: 45,
+      ticketNumber: 45,
+      childName: 'Salma',
+      parentName: 'Mona',
+      parentPhone: '01005556666',
+    };
+
+    expect(matchesTicketSearch(ticket121, '121')).toBe(true);
+    expect(matchesTicketSearch(ticket121, '#121')).toBe(true);
+    expect(matchesTicketSearch(ticket121, 'Ticket 121')).toBe(true);
+    expect(matchesTicketSearch(ticket121, 'تذكرة 121')).toBe(true);
+    expect(matchesTicketSearch(ticket121, '١٢١')).toBe(true);
+
+    // Must NOT falsely match #1210 or random UUID containing 121
+    expect(matchesTicketSearch(ticket1210, '121')).toBe(false);
+    expect(matchesTicketSearch(ticket1210, '#121')).toBe(false);
+    expect(matchesTicketSearch(unrelatedUuidContaining121, '121')).toBe(false);
+    expect(matchesTicketSearch(unrelatedUuidContaining121, '#121')).toBe(false);
+  });
+});
+
+describe('Master UI/UX Upgrade: Inventory Aging, 16-Table 3D Floor Hotspots & Image Sync', () => {
+  it('computes real inventory aging classes, stock value, value-at-risk, turnover & custom thresholds', () => {
+    const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const daysAgo = (d: number) => new Date(nowMs - d * 86_400_000).toISOString();
+
+    expect(classifyAgingDays(10, DEFAULT_AGING_THRESHOLDS)).toBe('fast');
+    expect(classifyAgingDays(45, DEFAULT_AGING_THRESHOLDS)).toBe('normal');
+    expect(classifyAgingDays(75, DEFAULT_AGING_THRESHOLDS)).toBe('slow');
+    expect(classifyAgingDays(120, DEFAULT_AGING_THRESHOLDS)).toBe('critical');
+
+    const items = [
+      { id: 'inv-fast', name: 'Coffee Beans', quantity: 20, costMinor: 5000, costCurrency: 'EGP', updatedAt: daysAgo(5) },
+      { id: 'inv-normal', name: 'Milk Carton', quantity: 10, costMinor: 2000, costCurrency: 'EGP', updatedAt: daysAgo(40) },
+      { id: 'inv-slow', name: 'Vanilla Syrup', quantity: 4, costMinor: 10000, costCurrency: 'EGP', updatedAt: daysAgo(75) },
+      { id: 'inv-crit', name: 'Matcha Tin', quantity: 2, costMinor: 25000, costCurrency: 'EGP', updatedAt: daysAgo(130) },
+      { id: 'inv-zero', name: 'Cups Sleeve', quantity: 0, costMinor: 1500, costCurrency: 'EGP', belowReorder: true, updatedAt: daysAgo(2) },
+    ];
+    const movements = [
+      { inventoryItemId: 'inv-fast', delta: -10, createdAt: daysAgo(3) },
+      { inventoryItemId: 'inv-normal', delta: -5, createdAt: daysAgo(45) },
+    ];
+
+    const { rows, summary } = computeInventoryAging(items, movements, DEFAULT_AGING_THRESHOLDS, nowMs);
+    expect(summary.totalSkus).toBe(5);
+    expect(summary.fastCount).toBe(2);
+    expect(summary.normalCount).toBe(1);
+    expect(summary.slowCount).toBe(1);
+    expect(summary.criticalCount).toBe(1);
+    expect(summary.totalValueMinor).toBe(210_000);
+    expect(summary.valueAtRiskMinor).toBe(90_000);
+
+    const fastRow = rows.find((r) => r.item.id === 'inv-fast')!;
+    expect(fastRow.daysInStock).toBe(3);
+    expect(fastRow.turnoverRatio).toBe(0.5);
+
+    const zeroRow = rows.find((r) => r.item.id === 'inv-zero')!;
+    expect(zeroRow.recommendedActionEn).toBe('Restock Immediately');
+
+    const custom = computeInventoryAging(items, movements, { fastMaxDays: 7, normalMaxDays: 20, slowMaxDays: 35 }, nowMs);
+    expect(custom.rows.find((r) => r.item.id === 'inv-normal')?.agingClass).toBe('critical');
+  });
+
+  it('maps 16 physical café tables onto unique 3D floor plan hotspots with live states and zero duplicates', () => {
+    expect(CAFE_FLOOR_16_SLOTS).toHaveLength(16);
+    const tables = Array.from({ length: 16 }, (_, idx) => ({
+      id: idx + 1,
+      tableNumber: idx + 1,
+      label: String(idx + 1),
+      active: true,
+    }));
+    const orderMap = new Map<number, any>([
+      [3, { status: 'open', totalMinor: 14500, items: [{ quantity: 2 }, { quantity: 1 }] }],
+    ]);
+    const reservedSet = new Set<number>([7]);
+
+    const hotspots = buildCafeFloorHotspots({
+      tables,
+      orderMap,
+      reservedSet,
+      selectedTableId: '3',
+      statusFilter: 'all',
+      currency: 'EGP',
+    });
+
+    expect(hotspots).toHaveLength(16);
+    expect(new Set(hotspots.map((h) => h.tableId)).size).toBe(16);
+    expect(new Set(hotspots.map((h) => `${h.x},${h.y}`)).size).toBe(16);
+
+    const t3 = hotspots.find((h) => h.tableId === 3)!;
+    expect(t3.state).toBe('occupied');
+    expect(t3.selected).toBe(true);
+    expect(t3.orderTotal).toBe(14500);
+    expect(t3.itemCount).toBe(3);
+
+    const t7 = hotspots.find((h) => h.tableId === 7)!;
+    expect(t7.state).toBe('reserved');
+
+    const t1 = hotspots.find((h) => h.tableId === 1)!;
+    expect(t1.state).toBe('free');
+
+    const filtered = buildCafeFloorHotspots({
+      tables,
+      orderMap,
+      reservedSet,
+      selectedTableId: '3',
+      statusFilter: 'occupied',
+      currency: 'EGP',
+    });
+    expect(filtered.find((h) => h.tableId === 3)?.dimmed).toBe(false);
+    expect(filtered.find((h) => h.tableId === 1)?.dimmed).toBe(true);
+
+    expect(shortcutAssets.kids.en).toBe('/assets/nav-kids-transparent.png');
+    expect(shortcutAssets.menu.en).toBe('/assets/nav-menu-transparent.png');
+    expect(shortcutAssets.dashboard.en).toBe('/assets/nav-dashboard-transparent.png');
+    expect(shortcutAssets.audit.en).toBe('/assets/nav-audit-transparent.png');
+    expect(cafeFloorPlanImage).toBe('/assets/aistudio/IMG_9924_8fdaa007.jpeg');
+  });
+
+  it('accepts valid PNG upload even when browser sends empty MIME type by verifying binary magic bytes', async () => {
+    const loginRes = await handleMockApiRequest(
+      'POST',
+      '/api/auth/login',
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login: 'waelyoussef', password: 'TestPassword123' }),
+      }),
+    );
+    const { access_token: token } = await loginRes.json();
+
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ]);
+    const form = new FormData();
+    form.append('kind', 'menu');
+    form.append('file', new File([pngBytes], 'upload.png', { type: '' }));
+
+    const uploadRes = await handleMockApiRequest(
+      'POST',
+      '/api/uploads/images',
+      new Request('http://localhost:3000/api/uploads/images', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      }),
+    );
+    expect(uploadRes.status).toBe(201);
+    const { imageKey } = await uploadRes.json();
+    expect(imageKey).toMatch(/^playpause\/menu\/.+\.png$/);
+
+    const fakeForm = new FormData();
+    fakeForm.append('kind', 'menu');
+    fakeForm.append('file', new File([new TextEncoder().encode('<script>alert(1)</script>')], 'evil.png', { type: 'image/png' }));
+    const fakeRes = await handleMockApiRequest(
+      'POST',
+      '/api/uploads/images',
+      new Request('http://localhost:3000/api/uploads/images', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fakeForm,
+      }),
+    );
+    expect(fakeRes.status).toBe(400);
+  });
+});
+
+
 
 

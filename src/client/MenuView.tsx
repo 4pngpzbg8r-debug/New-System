@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CheckCheck, Download, FileUp, ImagePlus, Pencil, Plus, RotateCcw, Save, Search, Trash2, Upload, X } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
 import { getAccessToken } from './authBridge.js';
-import { isPaddedMenuPhoto, resolveMenuItemPhoto } from './assets.js';
+import { isPaddedMenuPhoto, resolveCategoryPhoto, resolveMenuItemPhoto } from './assets.js';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, SectionTitle, TableWrap, Textarea, formatDate } from './components.js';
 import { sortMenuCategories, sortMenuItems } from './posHelpers.js';
 import type { ViewProps } from './types.js';
@@ -25,6 +25,9 @@ export function MenuView({ user, data, lang, text, refresh, notify, globalSearch
   const [currency, setCurrency] = useState(currentCurrency);
   const [newPhotoFile, setNewPhotoFile] = useState<File | null>(null);
   const [editPhotoFile, setEditPhotoFile] = useState<File | null>(null);
+  const [newCatPhotoFile, setNewCatPhotoFile] = useState<File | null>(null);
+  const [catPhotoFile, setCatPhotoFile] = useState<File | null>(null);
+  const [editingCategory, setEditingCategory] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<any>(null);
   const [editing, setEditing] = useState<any>(null);
@@ -74,6 +77,40 @@ export function MenuView({ user, data, lang, text, refresh, notify, globalSearch
       void loadRecipeData(editing.id);
     }
   }, [editing?.id, manager]);
+
+  // Live local preview object URLs with automatic revocation to prevent memory leaks
+  const [newPhotoPreview, setNewPhotoPreview] = useState<string | null>(null);
+  const [editPhotoPreview, setEditPhotoPreview] = useState<string | null>(null);
+  const [newCatPhotoPreview, setNewCatPhotoPreview] = useState<string | null>(null);
+  const [catPhotoPreview, setCatPhotoPreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!newPhotoFile) { setNewPhotoPreview(null); return; }
+    const url = URL.createObjectURL(newPhotoFile);
+    setNewPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [newPhotoFile]);
+
+  useEffect(() => {
+    if (!editPhotoFile) { setEditPhotoPreview(null); return; }
+    const url = URL.createObjectURL(editPhotoFile);
+    setEditPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [editPhotoFile]);
+
+  useEffect(() => {
+    if (!newCatPhotoFile) { setNewCatPhotoPreview(null); return; }
+    const url = URL.createObjectURL(newCatPhotoFile);
+    setNewCatPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [newCatPhotoFile]);
+
+  useEffect(() => {
+    if (!catPhotoFile) { setCatPhotoPreview(null); return; }
+    const url = URL.createObjectURL(catPhotoFile);
+    setCatPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [catPhotoFile]);
 
   const effectiveSearch = (search || globalSearch).trim().toLowerCase();
   const visibleItems = useMemo(() => {
@@ -148,29 +185,76 @@ export function MenuView({ user, data, lang, text, refresh, notify, globalSearch
   };
 
   const uploadMenuPhoto = async (photo: File) => {
+    if (photo.size > 8 * 1024 * 1024) {
+      throw new Error(lang === 'ar' ? 'حجم الصورة يجب ألا يتجاوز 8 ميغابايت.' : 'Photo size must be 8 MiB or less.');
+    }
     const body = new FormData();
     body.append('kind', 'menu');
     body.append('file', photo);
     const result = await api<any>('/api/public/uploads/images', { method: 'POST', body });
-    if (typeof result.imageKey !== 'string') throw new Error('The photo was not confirmed by durable project storage.');
+    if (typeof result?.imageKey !== 'string' || !result.imageKey) {
+      throw new Error(lang === 'ar' ? 'لم يؤكد الخادم حفظ الصورة.' : 'The photo was not confirmed by durable project storage.');
+    }
     return result.imageKey as string;
   };
 
   const addCategory = async (event: FormEvent) => {
     event.preventDefault();
     if (!categoryName.trim()) return;
-    const result = await run(
-      () => api('/api/public/menu/categories', {
+    const result = await run(async () => {
+      const imageKey = newCatPhotoFile ? await uploadMenuPhoto(newCatPhotoFile) : null;
+      return api('/api/public/menu/categories', {
         method: 'POST',
         headers: { 'Idempotency-Key': idempotencyKey() },
-        body: JSON.stringify({ name: categoryName.trim(), nameAr: categoryNameAr.trim() || null, sortOrder: categories.length }),
-      }),
-      lang === 'ar' ? 'تم حفظ الفئة.' : 'Category saved.',
-    );
+        body: JSON.stringify({
+          name: categoryName.trim(),
+          nameAr: categoryNameAr.trim() || null,
+          sortOrder: categories.length,
+          imageKey,
+        }),
+      });
+    }, lang === 'ar' ? 'تم حفظ الفئة.' : 'Category saved.');
     if (result) {
       setCategoryName('');
       setCategoryNameAr('');
+      setNewCatPhotoFile(null);
       await refresh();
+    }
+  };
+
+  const beginEditCategory = (cat: any) => {
+    setCatPhotoFile(null);
+    setEditingCategory({
+      ...cat,
+      name: cat.name || '',
+      nameAr: cat.nameAr || '',
+      sortOrder: Number(cat.sortOrder ?? 0),
+      active: Boolean(cat.active ?? true),
+      imageKey: cat.imageKey || null,
+      imageUrl: cat.imageUrl || null,
+    });
+  };
+
+  const saveCategory = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editingCategory || !String(editingCategory.name || '').trim()) return;
+    const result = await run(async () => {
+      const imageKey = catPhotoFile ? await uploadMenuPhoto(catPhotoFile) : (editingCategory.imageKey || null);
+      return api(`/api/public/menu/categories/${editingCategory.id}`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({
+          name: String(editingCategory.name).trim(),
+          nameAr: String(editingCategory.nameAr || '').trim() || null,
+          sortOrder: Number(editingCategory.sortOrder ?? 0),
+          active: Boolean(editingCategory.active),
+          imageKey,
+        }),
+      });
+    }, lang === 'ar' ? 'تم تحديث الفئة والصورة بنجاح.' : 'Category & image updated.');
+    if (result) {
+      setEditingCategory(null);
+      setCatPhotoFile(null);
     }
   };
 
@@ -533,20 +617,130 @@ export function MenuView({ user, data, lang, text, refresh, notify, globalSearch
               <Field label={text('itemName')}><Input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={191} required /></Field>
               <Field label={lang === 'ar' ? 'الاسم بالعربية' : 'Arabic name'}><Input value={newNameAr} onChange={(e) => setNewNameAr(e.target.value)} maxLength={191} /></Field>
               <Field label={`${text('price')} (${currency})`}><Input type="number" min="0" step="0.01" value={newPrice} onChange={(e) => setNewPrice(e.target.value)} required /></Field>
-              <Field label={lang === 'ar' ? 'صورة المنتج' : 'Product photo'}><Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setNewPhotoFile(e.target.files?.[0] || null)} /></Field>
+              <Field label={lang === 'ar' ? 'صورة المنتج' : 'Product photo'}>
+                <div className="menu-img-preview-box">
+                  {newPhotoPreview ? (
+                    <img className="menu-img-preview-thumb" src={newPhotoPreview} alt={newName || 'Preview'} />
+                  ) : (
+                    <div className="menu-img-preview-thumb" style={{ display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>
+                      <ImagePlus size={22} />
+                    </div>
+                  )}
+                  <div className="stack" style={{ gap: 6, flex: 1 }}>
+                    <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setNewPhotoFile(e.target.files?.[0] || null)} />
+                    {newPhotoFile && (
+                      <Button type="button" kind="quiet" onClick={() => setNewPhotoFile(null)}>
+                        <X size={14} />{text('removeImage')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </Field>
               <Button type="submit" loading={busy}><ImagePlus size={15} />{text('add')}</Button>
             </form>
           </Card>
 
           <Card className="form-card">
-            <SectionTitle>{lang === 'ar' ? 'فئة جديدة' : 'Add a category'}</SectionTitle>
-            <form className="inline-form" onSubmit={addCategory}>
+            <SectionTitle>{lang === 'ar' ? 'إدارة الفئات وصورها' : 'Categories & Images'}</SectionTitle>
+            <form className="form-grid" onSubmit={addCategory}>
               <Field label={text('category')}><Input value={categoryName} onChange={(e) => setCategoryName(e.target.value)} maxLength={191} required /></Field>
               <Field label={lang === 'ar' ? 'اسم الفئة بالعربية' : 'Arabic category name'}><Input value={categoryNameAr} onChange={(e) => setCategoryNameAr(e.target.value)} maxLength={191} /></Field>
-              <Button type="submit" loading={busy}>{text('add')}</Button>
+              <Field label={lang === 'ar' ? 'صورة الفئة (اختياري)' : 'Category image (optional)'}>
+                <div className="menu-img-preview-box">
+                  {newCatPhotoPreview ? (
+                    <img className="menu-img-preview-thumb" src={newCatPhotoPreview} alt={categoryName || 'Category'} />
+                  ) : (
+                    <div className="menu-img-preview-thumb" style={{ display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>
+                      <ImagePlus size={20} />
+                    </div>
+                  )}
+                  <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setNewCatPhotoFile(e.target.files?.[0] || null)} />
+                </div>
+              </Field>
+              <Button type="submit" loading={busy}><Plus size={15} />{text('add')}</Button>
             </form>
-            <div className="category-chips">
-              {sortedCategories.map((x: any) => <Badge key={x.id} kind={x.active ? 'neutral' : 'warning'}>{x.name}{x.nameAr ? ` · ${x.nameAr}` : ''}</Badge>)}
+
+            {editingCategory && (
+              <form className="form-grid" onSubmit={saveCategory} style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+                <SectionTitle>{text('editCategory')}: {editingCategory.name}</SectionTitle>
+                <Field label={text('category')}>
+                  <Input value={editingCategory.name} onChange={(e) => setEditingCategory((c: any) => ({ ...c, name: e.target.value }))} maxLength={191} required />
+                </Field>
+                <Field label={lang === 'ar' ? 'اسم الفئة بالعربية' : 'Arabic category name'}>
+                  <Input value={editingCategory.nameAr || ''} onChange={(e) => setEditingCategory((c: any) => ({ ...c, nameAr: e.target.value }))} maxLength={191} />
+                </Field>
+                <Field label={lang === 'ar' ? 'ترتيب العرض' : 'Sort order'}>
+                  <Input type="number" value={editingCategory.sortOrder} onChange={(e) => setEditingCategory((c: any) => ({ ...c, sortOrder: Number(e.target.value) }))} />
+                </Field>
+                <Field label={lang === 'ar' ? 'صورة الفئة' : 'Category image'}>
+                  {(() => {
+                    const catItems = items.filter((i: any) => String(i.categoryId) === String(editingCategory.id));
+                    const resolved = catPhotoPreview || editingCategory.imageUrl || resolveCategoryPhoto(editingCategory, catItems);
+                    return (
+                      <div className="menu-img-preview-box">
+                        <img
+                          className={`menu-img-preview-thumb ${!catPhotoPreview && isPaddedMenuPhoto(resolved) ? 'pp-menu-crop-thumb' : ''}`}
+                          src={resolved || undefined}
+                          alt={editingCategory.name}
+                        />
+                        <div className="stack" style={{ gap: 8, flex: 1 }}>
+                          <Input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={(e) => setCatPhotoFile(e.target.files?.[0] || null)}
+                          />
+                          <div className="inline-actions">
+                            <Button
+                              type="button"
+                              kind="quiet"
+                              disabled={!editingCategory.imageKey && !catPhotoFile}
+                              onClick={() => {
+                                setEditingCategory((c: any) => ({ ...c, imageKey: null, imageUrl: null }));
+                                setCatPhotoFile(null);
+                              }}
+                            >
+                              <Trash2 size={14} />{text('removeImage')}
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </Field>
+                <div className="inline-actions">
+                  <Button type="submit" loading={busy}><Save size={15} />{text('save')}</Button>
+                  <Button type="button" kind="quiet" onClick={() => { setEditingCategory(null); setCatPhotoFile(null); }}>{text('cancel')}</Button>
+                </div>
+              </form>
+            )}
+
+            <div className="stack" style={{ gap: 8, marginTop: 14, maxHeight: 300, overflowY: 'auto' }}>
+              {sortedCategories.map((cat: any) => {
+                const catItems = items.filter((i: any) => String(i.categoryId) === String(cat.id));
+                const catThumb = resolveCategoryPhoto(cat, catItems);
+                return (
+                  <div key={cat.id} className="menu-cat-card-row">
+                    <div className="inline-actions" style={{ gap: 10 }}>
+                      <img
+                        className={`menu-list-image ${isPaddedMenuPhoto(catThumb) ? 'pp-menu-crop-thumb' : ''}`}
+                        src={catThumb || undefined}
+                        alt={cat.name}
+                        style={{ width: 42, height: 42, borderRadius: 10, objectFit: 'cover' }}
+                      />
+                      <div>
+                        <strong style={{ display: 'block', fontSize: '0.88rem' }}>{cat.name}</strong>
+                        <small className="subtle-note">{cat.nameAr || (lang === 'ar' ? 'بدون اسم عربي' : 'No Arabic name')}</small>
+                      </div>
+                    </div>
+                    <div className="inline-actions">
+                      <Badge kind={cat.active ? 'success' : 'warning'}>{cat.active ? text('active') : text('inactive')}</Badge>
+                      <Button type="button" kind="quiet" onClick={() => beginEditCategory(cat)}>
+                        <Pencil size={14} />{text('edit')}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </Card>
         </div>
@@ -704,17 +898,44 @@ export function MenuView({ user, data, lang, text, refresh, notify, globalSearch
             <Field label={`${text('addons')} (JSON)`}><Textarea value={editing.addonsText} onChange={(e) => setEditing((x: any) => ({ ...x, addonsText: e.target.value }))} rows={3} /></Field>
             <Field label={lang === 'ar' ? 'صورة المنتج' : 'Product photo'}>
               {(() => {
-                const editPhoto = resolveMenuItemPhoto({ name: editing.name, nameAr: editing.nameAr, categoryName: editing.category, imageUrl: editing.imageUrl });
+                const editPhoto = editPhotoPreview || resolveMenuItemPhoto({ name: editing.name, nameAr: editing.nameAr, categoryName: editing.category, imageUrl: editing.imageUrl });
                 return (
-                  <img
-                    className={`menu-list-image ${isPaddedMenuPhoto(editPhoto) ? 'pp-menu-crop-thumb' : ''}`}
-                    src={editPhoto || undefined}
-                    alt={editing.name}
-                  />
+                  <div className="menu-img-preview-box">
+                    <img
+                      className={`menu-img-preview-thumb ${!editPhotoPreview && isPaddedMenuPhoto(editPhoto) ? 'pp-menu-crop-thumb' : ''}`}
+                      src={editPhoto || undefined}
+                      alt={editing.name}
+                    />
+                    <div className="stack" style={{ gap: 8, flex: 1 }}>
+                      <Input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => setEditPhotoFile(e.target.files?.[0] || null)}
+                      />
+                      <div className="inline-actions">
+                        <small className="subtle-note">
+                          {editPhotoFile
+                            ? `${text('replaceImage')}: ${editPhotoFile.name}`
+                            : editing.imageKey
+                              ? (lang === 'ar' ? 'صورة مخصصة محفوظة' : 'Custom image saved')
+                              : (lang === 'ar' ? 'صورة افتراضية حسب الفئة' : 'Default category photo')}
+                        </small>
+                        <Button
+                          type="button"
+                          kind="quiet"
+                          disabled={!editing.imageKey && !editPhotoFile}
+                          onClick={() => {
+                            setEditing((x: any) => ({ ...x, imageKey: null, imageUrl: null }));
+                            setEditPhotoFile(null);
+                          }}
+                        >
+                          <Trash2 size={14} />{text('removeImage')}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
                 );
               })()}
-              <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setEditPhotoFile(e.target.files?.[0] || null)} />
-              <Button type="button" kind="quiet" disabled={!editing.imageKey} onClick={() => { setEditing((x: any) => ({ ...x, imageKey: null })); setEditPhotoFile(null); }}>{lang === 'ar' ? 'إزالة الصورة' : 'Remove photo'}</Button>
             </Field>
             <div className="inline-actions">
               <Button type="submit" loading={busy}><Save size={15} />{text('save')}</Button>

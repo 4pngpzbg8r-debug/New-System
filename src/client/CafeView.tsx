@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BarChart3, Calendar, Check, CheckCircle2, Clock3, Coffee, CreditCard,
-  Home, Minus, Pencil, Plus, Printer, ReceiptText, RefreshCw, RotateCcw,
+  Minus, Pencil, Plus, Printer, ReceiptText, RefreshCw, RotateCcw,
   Search, Settings2, ShoppingCart, Smartphone, Table2, Trash2, UserCheck,
   Wallet, WalletCards, X,
 } from 'lucide-react';
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from './api.js';
 import { brandAssets, isPaddedMenuPhoto, resolveCategoryPhoto, resolveMenuItemPhoto } from './assets.js';
-import { CafeFloor3D } from './CafeFloor3D.js';
+import Cafe3DFloorPlan, { mapPosTablesTo3DFloor, type CafeTable } from './components/Cafe3DFloorPlan.js';
 import { enqueueSafeOperation, isOfflineTransportError } from './offlineQueue.js';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Select, SectionTitle, Textarea, formatDate } from './components.js';
 import {
   KeyedMutationQueue, buildOptimisticOrderWithLine, buildOptimisticOrderWithQty,
-  getDefaultTableSlotPercent, orderTablesRtlRows, sortMenuCategories, sortMenuItems,
+  orderTablesRtlRows, sortMenuCategories, sortMenuItems,
   type OptimisticChargeConfig,
 } from './posHelpers.js';
 import type { ViewProps } from './types.js';
+import { hasPermission } from '../shared/permissions.js';
 import { cafeReceiptMarkup, openReceiptPrint, receiptPaperOptions, type ReceiptPaper } from './receiptTemplates.js';
 
 const activeStates = ['open', 'sent', 'preparing', 'ready', 'served'];
@@ -135,7 +136,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
   const selectedShift = data.shifts.find((shift: any) => shift.area === 'cafe' && shift.status === 'open');
   const currency = selectedShift?.currency || available[0]?.currency || 'EGP';
   const fmt = (amount: number, code = currency) => formatMoney(Number(amount), code, lang);
-  const canEditTables = user.role === 'management';
+  const canEditTables = hasPermission(user, 'manage_cafe_tables');
 
   const chargeConfig: OptimisticChargeConfig = useMemo(() => ({
     serviceEnabled: Boolean(data.bootstrap?.cafeCharges?.serviceEnabled ?? false),
@@ -165,7 +166,18 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
   const reservedSet = useMemo(() => new Set(reservedTableIds), [reservedTableIds]);
 
   const toggleReservedTable = (tableId: number) => {
-    setReservedTableIds((prev) => (prev.includes(tableId) ? prev.filter((id) => id !== tableId) : [...prev, tableId]));
+    const nextReserved = !reservedTableIds.includes(tableId);
+    setReservedTableIds((prev) => (nextReserved ? [...prev, tableId] : prev.filter((id) => id !== tableId)));
+    const found = tables.find((t: any) => Number(t.id) === tableId);
+    if (found && navigator.onLine) {
+      void api(`/api/public/cafe/tables/${tableId}/status`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({ reserved: nextReserved, expectedVersion: found.version }),
+      })
+        .then(() => void load())
+        .catch(() => { /* local reservation fallback remains active */ });
+    }
   };
 
   const sortedCategories = useMemo(() => sortMenuCategories(categories), [categories]);
@@ -269,20 +281,6 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
     return { total: activeTbls.length, occupied, reserved, free };
   }, [liveTableOrderMap, reservedSet, tables]);
 
-  const filteredFloorTables = useMemo(() => {
-    const sorted = orderTablesRtlRows(tables);
-    if (tableFilter === 'all') return sorted;
-    return sorted.filter((t: any) => {
-      const optOrder = liveTableOrderMap.get(Number(t.id));
-      const isOccupied = optOrder
-        ? Boolean(activeStates.includes(optOrder.status) && (optOrder.items?.length || 0) > 0)
-        : Boolean(t.status === 'occupied' || t.occupied);
-      const isReserved = !isOccupied && Boolean(t.active) && (reservedSet.has(Number(t.id)) || Boolean(t.reserved));
-      if (tableFilter === 'occupied') return isOccupied;
-      if (tableFilter === 'reserved') return isReserved;
-      return Boolean(t.active) && !isOccupied && !isReserved;
-    });
-  }, [liveTableOrderMap, reservedSet, tableFilter, tables]);
 
   const scheduleBackgroundRefresh = () => {
     if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
@@ -411,6 +409,20 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
       });
     return () => { cancelled = true; };
   }, [selectedTableId, tables, orders]);
+
+  // ESC dismisses standard informational/selection modals (sensitive payment/refund/cancel stay explicit)
+  useEffect(() => {
+    if (!showShiftSummary && !showTableSettings && !optionItem && !receiptPreviewOrder) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (receiptPreviewOrder) setReceiptPreviewOrder(null);
+      else if (optionItem) setOptionItem(null);
+      else if (showTableSettings) setShowTableSettings(false);
+      else if (showShiftSummary) setShowShiftSummary(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [optionItem, receiptPreviewOrder, showShiftSummary, showTableSettings]);
 
   const guardFinancialOnline = () => {
     if (network === 'offline') {
@@ -934,18 +946,30 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
     }
   };
 
+  const floorPlanTables = useMemo(
+    () =>
+      mapPosTablesTo3DFloor({
+        tables,
+        orderMap: liveTableOrderMap,
+        reservedSet,
+        statusFilter: tableFilter,
+        currency,
+        editLayoutMode,
+        draftPositions,
+      }),
+    [tables, liveTableOrderMap, reservedSet, tableFilter, currency, editLayoutMode, draftPositions],
+  );
+
   // Management Layout Editor actions
-  const toggleEditLayoutMode = () => {
+  const toggleEditLayoutMode = (forceNext?: boolean) => {
     if (!canEditTables) return;
-    if (!editLayoutMode) {
-      const sorted = orderTablesRtlRows(tables);
+    const nextMode = typeof forceNext === 'boolean' ? forceNext : !editLayoutMode;
+    if (nextMode) {
       const initial: Record<number, { posX: number; posY: number }> = {};
-      sorted.forEach((t, idx) => {
-        const def = getDefaultTableSlotPercent(idx);
-        initial[Number(t.id)] = {
-          posX: t.posX != null ? Number(t.posX) : def.posX,
-          posY: t.posY != null ? Number(t.posY) : def.posY,
-        };
+      floorPlanTables.forEach((t) => {
+        if (t.backendId !== undefined) {
+          initial[t.backendId] = { posX: t.xPercent, posY: t.yPercent };
+        }
       });
       setDraftPositions(initial);
       setEditLayoutMode(true);
@@ -954,11 +978,83 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
     }
   };
 
-  const handleUpdateTablePos = (tableId: number, posX: number, posY: number) => {
-    setDraftPositions((prev) => ({
-      ...prev,
-      [tableId]: { posX, posY },
-    }));
+  const handleFloorPlanUpdateTables = (updated: CafeTable[]) => {
+    const nextDraft: Record<number, { posX: number; posY: number }> = {};
+    for (const t of updated) {
+      if (t.backendId !== undefined) {
+        nextDraft[t.backendId] = { posX: t.xPercent, posY: t.yPercent };
+      }
+    }
+    setDraftPositions(nextDraft);
+  };
+
+  const handleQuickAddTable = async () => {
+    if (!canEditTables) return;
+    const existingNums = tables
+      .map((t: any) => Number(String(t.tableNumber ?? t.label ?? t.id).replace(/\D/g, '')))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const nextNum = (existingNums.length ? Math.max(...existingNums) : tables.length) + 1;
+    const label = `T${nextNum}`;
+    setLayoutBusy(true);
+    try {
+      const created = await api<any>('/api/public/cafe/tables', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({ label, tableNumber: nextNum, capacity: 4 }),
+      });
+      notify(txt(lang, `Table ${label} added.`, `تمت إضافة الطاولة ${label}.`), 'success');
+      await Promise.all([refresh(), load()]);
+      if (created?.table?.id) setSelectedTableId(String(created.table.id));
+    } catch (error: any) {
+      notify(error?.message || txt(lang, 'Could not add table.', 'تعذر إضافة الطاولة.'), 'error');
+    } finally {
+      setLayoutBusy(false);
+    }
+  };
+
+  const handleQuickDeleteTable = async (table: CafeTable) => {
+    if (!canEditTables || table.backendId === undefined) return;
+    setLayoutBusy(true);
+    try {
+      await api(`/api/public/cafe/tables/${table.backendId}`, {
+        method: 'DELETE',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+      });
+      notify(txt(lang, `Table ${table.label} removed.`, `تم حذف الطاولة ${table.label}.`), 'success');
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, 'Table has order history; deactivate it in Manage Tables.', 'الطاولة مرتبطة بطلبات سابقة؛ يمكنك تعطيلها من إدارة الطاولات.'),
+        'warning',
+      );
+    } finally {
+      setLayoutBusy(false);
+    }
+  };
+
+  const handleQuickUpdateSeats = async (table: CafeTable, seats: number) => {
+    if (!canEditTables || table.backendId === undefined) return;
+    const rawTable = tables.find((t: any) => Number(t.id) === table.backendId);
+    if (!rawTable) return;
+    setTables((prev) => prev.map((t: any) => (Number(t.id) === table.backendId ? { ...t, capacity: seats } : t)));
+    try {
+      const saved = await api<any>(`/api/public/cafe/tables/${table.backendId}`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': idempotencyKey() },
+        body: JSON.stringify({
+          label: rawTable.label,
+          active: rawTable.active !== false,
+          capacity: seats,
+          expectedVersion: Number(rawTable.version || 1),
+        }),
+      });
+      if (saved?.table) {
+        setTables((prev) => prev.map((t: any) => (Number(t.id) === table.backendId ? { ...t, ...saved.table } : t)));
+      }
+    } catch (error: any) {
+      notify(error?.message || txt(lang, 'Could not update table seats.', 'تعذر تحديث عدد المقاعد.'), 'error');
+      void load();
+    }
   };
 
   const saveTableLayout = async () => {
@@ -1191,7 +1287,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
             <button
               type="button"
               className={`cafe-edit-layout-btn${editLayoutMode ? ' is-active' : ''}`}
-              onClick={toggleEditLayoutMode}
+              onClick={() => toggleEditLayoutMode()}
             >
               <Settings2 size={14} />
               <span>{text('editTableLayout')}</span>
@@ -1207,59 +1303,100 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
       )}
       {loadError && <Alert kind="warning">{loadError}</Alert>}
 
-      {/* Interactive 3D Realistic Café Floor Plan */}
+      {/* Interactive 3D Café Tables + Enlarged Shift Profits Action */}
       <section className="cafe-floorplan-card">
         <div className="cafe-floorplan-toolbar">
           <SectionTitle>
-            <Table2 size={17} />{txt(lang, 'Interactive 3D Café Floor Plan', 'مخطط طاولات المقهى ثلاثي الأبعاد')}
+            <Table2 size={17} />{txt(lang, 'Interactive 3D Café Tables', 'طاولات المقهى التفاعلية')}
           </SectionTitle>
 
-          <div className="cafe-floor-filter-bar" role="group" aria-label={txt(lang, 'Filter tables by status', 'تصفية الطاولات حسب الحالة')}>
-            {[
-              { id: 'all' as const, label: txt(lang, 'All', 'الكل'), count: floorStats.total, tone: 'all' },
-              { id: 'free' as const, label: text('availableTable'), count: floorStats.free, tone: 'free' },
-              { id: 'occupied' as const, label: text('occupiedTable'), count: floorStats.occupied, tone: 'occupied' },
-              { id: 'reserved' as const, label: text('reservedTable'), count: floorStats.reserved, tone: 'reserved' },
-            ].map((tab) => (
+          <div className="cafe-toolbar-utilities">
+            <div className="cafe-floor-filter-bar" role="group" aria-label={txt(lang, 'Filter tables by status', 'تصفية الطاولات حسب الحالة')}>
+              {[
+                { id: 'all' as const, label: txt(lang, 'All', 'الكل'), count: floorStats.total, tone: 'all' },
+                { id: 'free' as const, label: text('availableTable'), count: floorStats.free, tone: 'free' },
+                { id: 'occupied' as const, label: text('occupiedTable'), count: floorStats.occupied, tone: 'occupied' },
+                { id: 'reserved' as const, label: text('reservedTable'), count: floorStats.reserved, tone: 'reserved' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`cafe-filter-pill tone-${tab.tone}${tableFilter === tab.id ? ' is-active' : ''}`}
+                  aria-pressed={tableFilter === tab.id}
+                  onClick={() => setTableFilter(tab.id)}
+                >
+                  <i className="cafe-filter-dot" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                  <b>{tab.count}</b>
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-actions" style={{ gap: 8 }}>
               <button
-                key={tab.id}
                 type="button"
-                className={`cafe-filter-pill tone-${tab.tone}${tableFilter === tab.id ? ' is-active' : ''}`}
-                aria-pressed={tableFilter === tab.id}
-                onClick={() => setTableFilter(tab.id)}
+                className="cafe-shift-profits-cta"
+                onClick={() => void openShiftSummaryModal()}
               >
-                <i className="cafe-filter-dot" aria-hidden="true" />
-                <span>{tab.label}</span>
-                <b>{tab.count}</b>
+                <BarChart3 size={18} />
+                <span>{text('shiftRevenueToday')}</span>
               </button>
-            ))}
+
+              <button
+                type="button"
+                className="btn btn-quiet"
+                style={{ minHeight: 38, padding: '6px 12px', fontSize: '0.78rem' }}
+                onClick={() => {
+                  setShowOrdersSection(true);
+                  ordersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                <ShoppingCart size={14} />
+                <span>{txt(lang, 'Open Orders', 'الطلبات المفتوحة')} ({activeOrderList.length})</span>
+              </button>
+
+              {(menuSearch || category !== 'all' || tableFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  style={{ minHeight: 38, padding: '6px 11px', fontSize: '0.78rem' }}
+                  onClick={handleResetFilters}
+                >
+                  <RotateCcw size={14} />
+                  <span>{text('resetAction')}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <CafeFloor3D
-          tables={filteredFloorTables}
-          orderMap={liveTableOrderMap}
-          reservedSet={reservedSet}
+        <Cafe3DFloorPlan
+          floorImageSrc="/cafe-3d-floorplan.jpg"
+          tables={floorPlanTables}
           selectedTableId={selectedTableId}
-          onSelectTable={setSelectedTableId}
-          onToggleReserve={toggleReservedTable}
-          fmt={fmt}
-          currency={currency}
-          lang={lang}
-          text={text}
+          lang={lang === 'en' ? 'en' : 'ar'}
+          statusFilter={tableFilter}
           canEditLayout={canEditTables}
           editLayoutMode={editLayoutMode}
-          draftPositions={draftPositions}
-          onUpdateTablePos={handleUpdateTablePos}
+          onToggleEditLayout={(next) => toggleEditLayoutMode(next)}
+          onSelectTable={(table) => setSelectedTableId(String(table.backendId ?? table.id))}
+          onUpdateTables={handleFloorPlanUpdateTables}
+          onAddTable={() => void handleQuickAddTable()}
+          onDeleteTable={(table) => void handleQuickDeleteTable(table)}
+          onToggleReserve={(table) => {
+            if (table.backendId !== undefined) toggleReservedTable(table.backendId);
+          }}
+          onUpdateSeats={(table, seats) => void handleQuickUpdateSeats(table, seats)}
           onSaveLayout={() => void saveTableLayout()}
           onResetLayout={() => void resetTableLayout()}
-          onExitEditLayout={() => setEditLayoutMode(false)}
           onOpenTableManager={() => setShowTableSettings(true)}
+          fmt={fmt}
+          currency={currency}
           layoutBusy={layoutBusy}
         />
       </section>
 
-      {/* Main Café POS Split: Left Category Bar + Matte Cream Product Grid | Right Sticky Live Invoice */}
+      {/* Main Café POS Split: Left Category Bar + Scrollable 3D Product Grid | Right Sticky Live Invoice */}
       <div className="cafe-pos-main-split">
         <section className="cafe-menu-panel" ref={menuPanelRef}>
           {/* Single Horizontal 3D Matte Category Bar Above Products */}
@@ -1308,77 +1445,79 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
               detail={txt(lang, 'Managers can add products or bulk-import the PDF/Excel menu.', 'يمكن للمدير إضافة الأصناف أو استيرادها من القائمة.')}
             />
           ) : (
-            <div className="cafe-products-grid">
-              {filteredMenu.map((product: any) => {
-                const catObj = categoryMap.get(String(product.categoryId));
-                const photoUrl = resolveMenuItemPhoto({
-                  imageUrl: product.imageUrl,
-                  name: product.name,
-                  nameAr: product.nameAr,
-                  categoryName: catObj?.name || catObj?.nameAr || '',
-                });
-                const cartQty = productQtyMap.get(product.id) || 0;
-                const displayName = lang === 'ar' ? (product.nameAr || product.name) : product.name;
+            <div className="cafe-products-scroll">
+              <div className="cafe-products-grid is-enlarged">
+                {filteredMenu.map((product: any) => {
+                  const catObj = categoryMap.get(String(product.categoryId));
+                  const photoUrl = resolveMenuItemPhoto({
+                    imageUrl: product.imageUrl,
+                    name: product.name,
+                    nameAr: product.nameAr,
+                    categoryName: catObj?.name || catObj?.nameAr || '',
+                  });
+                  const cartQty = productQtyMap.get(product.id) || 0;
+                  const displayName = lang === 'ar' ? (product.nameAr || product.name) : product.name;
 
-                return (
-                  <article key={product.id} className={`cafe-product-card${cartQty > 0 ? ' in-cart' : ''}`}>
-                    {cartQty > 0 && (
-                      <span className="cafe-card-selected-check" aria-hidden="true">
-                        <Check size={12} strokeWidth={3} />
-                      </span>
-                    )}
-
-                    <button
-                      type="button"
-                      className="cafe-product-thumb"
-                      onClick={() => handleProductClick(product)}
-                      aria-label={displayName}
-                    >
-                      {photoUrl ? (
-                        <img
-                          src={photoUrl}
-                          alt={displayName}
-                          loading="lazy"
-                          className={isPaddedMenuPhoto(photoUrl) ? 'pp-menu-crop' : undefined}
-                        />
-                      ) : (
-                        <Coffee size={24} />
+                  return (
+                    <article key={product.id} className={`cafe-product-card cafe-product-card-3d${cartQty > 0 ? ' in-cart' : ''}`}>
+                      {cartQty > 0 && (
+                        <span className="cafe-card-selected-check" aria-hidden="true">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
                       )}
-                    </button>
 
-                    <div
-                      className="cafe-product-info"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => handleProductClick(product)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleProductClick(product); } }}
-                    >
-                      <b>{displayName}</b>
-                      <strong>{fmt(product.priceMinor, product.currency)}</strong>
-                    </div>
-
-                    <div className="cafe-card-stepper">
                       <button
                         type="button"
-                        aria-label={`Remove one ${displayName}`}
-                        disabled={!selectedTable || !selectedShift || cartQty === 0}
-                        onClick={() => handleProductStep(product, -1)}
+                        className="cafe-product-thumb cafe-product-media"
+                        onClick={() => handleProductClick(product)}
+                        aria-label={displayName}
                       >
-                        <Minus size={12} />
+                        {photoUrl ? (
+                          <img
+                            src={photoUrl}
+                            alt={displayName}
+                            loading="lazy"
+                            className={isPaddedMenuPhoto(photoUrl) ? 'pp-menu-crop' : undefined}
+                          />
+                        ) : (
+                          <Coffee size={28} />
+                        )}
                       </button>
-                      <b>{cartQty || 0}</b>
-                      <button
-                        type="button"
-                        aria-label={`Add one ${displayName}`}
-                        disabled={!selectedTable || !selectedShift}
-                        onClick={() => handleProductStep(product, 1)}
+
+                      <div
+                        className="cafe-product-info"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleProductClick(product)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleProductClick(product); } }}
                       >
-                        <Plus size={12} />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
+                        <b className="cafe-product-title-royal">{displayName}</b>
+                        <strong className="cafe-product-price-bold">{fmt(product.priceMinor, product.currency)}</strong>
+                      </div>
+
+                      <div className="cafe-card-stepper">
+                        <button
+                          type="button"
+                          aria-label={`Remove one ${displayName}`}
+                          disabled={!selectedTable || !selectedShift || cartQty === 0}
+                          onClick={() => handleProductStep(product, -1)}
+                        >
+                          <Minus size={12} />
+                        </button>
+                        <b>{cartQty || 0}</b>
+                        <button
+                          type="button"
+                          aria-label={`Add one ${displayName}`}
+                          disabled={!selectedTable || !selectedShift}
+                          onClick={() => handleProductStep(product, 1)}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
@@ -1550,7 +1689,7 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
                 />
               </div>
 
-              {/* Refund & Edit Order Row */}
+              {/* Refund, Preview Receipt & Edit Order Row (Strictly inside Invoice Panel) */}
               <div className="cafe-invoice-actions-row">
                 <button
                   type="button"
@@ -1566,6 +1705,14 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
                 >
                   <RotateCcw size={14} />
                   <span>{selectedExistingOrder.paidMinor > 0 ? text('refund') : text('cancel')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="cafe-btn-edit-order"
+                  onClick={() => setReceiptPreviewOrder(selectedExistingOrder)}
+                >
+                  <ReceiptText size={14} />
+                  <span>{txt(lang, 'Preview', 'معاينة')}</span>
                 </button>
                 <button type="button" className="cafe-btn-edit-order" onClick={handleEditOrderAction}>
                   <Pencil size={14} />
@@ -1609,66 +1756,6 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
           )}
         </aside>
       </div>
-
-      {/* Bottom POS Quick Action Bar */}
-      <nav className="cafe-bottom-action-bar" aria-label={txt(lang, 'Café POS actions', 'إجراءات نقطة البيع')}>
-        <button
-          type="button"
-          className="cafe-bottom-btn"
-          onClick={() => {
-            if (onNavigate) onNavigate(user.role === 'management' ? 'dashboard' : 'cafe');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-        >
-          <Home size={16} />
-          <span>{text('homeAction')}</span>
-        </button>
-
-        <button type="button" className="cafe-bottom-btn" onClick={handleResetFilters}>
-          <RotateCcw size={16} />
-          <span>{text('resetAction')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="cafe-bottom-btn navy"
-          onClick={() => menuPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-        >
-          <ShoppingCart size={16} />
-          <span>{text('addToOrder')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="cafe-bottom-btn shift-highlight"
-          onClick={() => void openShiftSummaryModal()}
-        >
-          <BarChart3 size={16} />
-          <span>{text('shiftRevenueToday')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="cafe-bottom-btn"
-          disabled={busy || !selectedExistingOrder || selectedExistingOrder.paidMinor > 0}
-          onClick={() => { if (selectedExistingOrder) setCancelOrder(selectedExistingOrder); }}
-        >
-          <Trash2 size={16} />
-          <span>{text('deleteOrder')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="cafe-bottom-btn"
-          disabled={!selectedExistingOrder}
-          onClick={() => {
-            if (selectedExistingOrder) setReceiptPreviewOrder(selectedExistingOrder);
-          }}
-        >
-          <CheckCircle2 size={16} />
-          <span>{text('closeInvoice')}</span>
-        </button>
-      </nav>
 
       {/* Open & Historical Invoices Drawer */}
       <div ref={ordersSectionRef}>
@@ -1936,9 +2023,13 @@ export function CafeView({ user, data, lang, text, network, refresh, notify, onN
         </div>
       )}
 
-      {/* Receipt Preview Modal */}
+      {/* Receipt Preview Modal (ESC + backdrop click closeable) */}
       {receiptPreviewOrder && (
-        <div className="modal-backdrop">
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => { if (e.target === e.currentTarget) setReceiptPreviewOrder(null); }}
+        >
           <section className="modal-card receipt-modal" role="dialog" aria-modal="true" aria-labelledby="cafe-receipt-preview-title">
             <div className="modal-heading">
               <h2 id="cafe-receipt-preview-title">{txt(lang, 'Receipt Preview', 'معاينة الإيصال')}</h2>
