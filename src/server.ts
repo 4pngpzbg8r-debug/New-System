@@ -70,9 +70,39 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       await ensureLocalEnvLoaded();
+      const pathname = new URL(request.url).pathname;
+      if (
+        request.method.toUpperCase() === "GET" &&
+        (pathname === "/auth/callback" || pathname === "/auth/callback/")
+      ) {
+        const { handleGoogleOAuthCallback } = await import("./server/oauth.server");
+        return await handleGoogleOAuthCallback(request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      if (pathname === "/manifest.webmanifest" && normalized.ok) {
+        const headers = new Headers(normalized.headers);
+        headers.set("content-type", "application/manifest+json; charset=utf-8");
+        headers.set("cache-control", "public, max-age=3600");
+        return new Response(normalized.body, {
+          status: normalized.status,
+          statusText: normalized.statusText,
+          headers,
+        });
+      }
+      if (pathname === "/sw.js" && normalized.ok) {
+        const headers = new Headers(normalized.headers);
+        headers.set("content-type", "application/javascript; charset=utf-8");
+        headers.set("cache-control", "no-cache, no-store, must-revalidate");
+        headers.set("service-worker-allowed", "/");
+        return new Response(normalized.body, {
+          status: normalized.status,
+          statusText: normalized.statusText,
+          headers,
+        });
+      }
+      return normalized;
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {

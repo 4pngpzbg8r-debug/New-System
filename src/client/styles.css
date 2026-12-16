@@ -4514,10 +4514,9 @@ html[dir="rtl"] .messenger-message.mine {
 .session-table-header,
 .session-row {
   display: grid;
-  grid-template-columns: minmax(125px, 1.15fr) minmax(110px, 1fr) minmax(115px, 1fr) minmax(
-      140px,
-      1.15fr
-    ) minmax(130px, 1.1fr) minmax(90px, 0.7fr);
+  grid-template-columns:
+    minmax(125px, 1.15fr) minmax(110px, 1fr) minmax(115px, 1fr) minmax(140px, 1.15fr)
+    minmax(130px, 1.1fr) minmax(90px, 0.7fr);
   align-items: center;
   gap: 12px;
   min-width: 880px;
@@ -5860,13 +5859,14 @@ html.dark .kids-reg-summary-rows strong {
 
 .kids-age-stepper {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  grid-template-columns: 38px minmax(44px, 1fr) 38px;
   align-items: center;
   border: 1px solid var(--border-control, var(--border));
   border-radius: 11px;
   background: var(--input);
   overflow: hidden;
   min-height: 42px;
+  min-width: 0;
 }
 .kids-age-stepper button {
   height: 100%;
@@ -5936,10 +5936,9 @@ html.dark .kids-reg-summary-rows strong {
 }
 .kids-session-row {
   display: grid;
-  grid-template-columns: minmax(145px, 1.3fr) minmax(100px, 0.9fr) minmax(
-      105px,
-      0.9fr
-    ) auto auto auto;
+  grid-template-columns:
+    minmax(145px, 1.3fr) minmax(100px, 0.9fr) minmax(105px, 0.9fr)
+    auto auto auto;
   align-items: center;
   gap: 10px;
   padding: 10px 13px;
@@ -10893,8 +10892,8 @@ html.dark .pp-topbar {
    ============================================================================ */
 .kids-pos-split {
   display: grid;
-  grid-template-columns: minmax(310px, 376px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(430px, 505px) minmax(0, 1fr);
+  gap: 18px;
   align-items: start;
 }
 .kids-reg-card {
@@ -11163,11 +11162,21 @@ html.dark .kids-overtime-kpi-card.is-alert strong {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 820px) {
-  .kids-modal-grid {
+@media (max-width: 1320px) {
+  .kids-pos-split {
+    grid-template-columns: minmax(390px, 455px) minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .kids-pos-split {
     grid-template-columns: 1fr;
   }
-  .kids-pos-split {
+}
+
+@media (max-width: 820px) {
+  .kids-modal-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -11806,6 +11815,8 @@ html.dark .kids-alarm-toggle-btn.is-active {
   display: grid;
   gap: 12px;
   align-content: start;
+  width: 100%;
+  min-width: 0;
 }
 .kids-machine-top-bar {
   display: flex;
@@ -11818,7 +11829,7 @@ html.dark .kids-alarm-toggle-btn.is-active {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.96rem;
+  font-size: 1rem;
   font-weight: 900;
   color: var(--foreground);
 }
@@ -11826,14 +11837,14 @@ html.dark .kids-alarm-toggle-btn.is-active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
+  min-width: 42px;
   height: 28px;
   padding: 0 11px;
   border-radius: 999px;
   background: rgba(29, 114, 232, 0.12);
   border: 1px solid rgba(29, 114, 232, 0.26);
   color: #1446b8;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
 }
@@ -11845,8 +11856,8 @@ html.dark .kids-machine-ticket-badge {
 
 .kids-machine-head {
   position: relative;
-  border-radius: 22px 22px 16px 16px;
-  padding: 16px 18px 18px;
+  border-radius: 24px 24px 16px 16px;
+  padding: 18px 20px 18px;
   background: linear-gradient(180deg, #4b525f 0%, #2c313a 42%, #1d2128 100%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
@@ -11858,14 +11869,14 @@ html.dark .kids-machine-ticket-badge {
 }
 .kids-machine-bezel {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 26px;
+  grid-template-columns: 34px minmax(0, 1fr) 28px;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   margin-bottom: 14px;
 }
 .kids-machine-feed-btn {
-  width: 28px;
-  height: 26px;
+  width: 30px;
+  height: 28px;
   border-radius: 7px;
   background: linear-gradient(180deg, #d7dce4 0%, #99a2b2 100%);
   border: 1px solid rgba(15, 23, 42, 0.45);
@@ -11885,12 +11896,12 @@ html.dark .kids-machine-ticket-badge {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 44px;
-  border-radius: 10px;
+  height: 46px;
+  border-radius: 11px;
   background: linear-gradient(180deg, #ffd86b 0%, #f1b733 55%, #d99719 100%);
   border: 1px solid #9e6b09;
   color: #1b2230;
-  font-size: 1.08rem;
+  font-size: 1.12rem;
   font-weight: 950;
   letter-spacing: 0.08em;
   text-shadow: 0 1px 0 rgba(255, 245, 200, 0.65);
@@ -11922,7 +11933,7 @@ html.dark .kids-machine-ticket-badge {
 .kids-machine-paper-wrap {
   position: relative;
   margin-top: -20px;
-  padding: 0 14px;
+  padding: 0 10px;
   z-index: 3;
 }
 .kids-machine-paper {
@@ -11931,7 +11942,7 @@ html.dark .kids-machine-ticket-badge {
   color: #141c2c;
   border-inline: 1px solid rgba(15, 23, 42, 0.1);
   border-top: none;
-  padding: 20px 16px 18px;
+  padding: 20px 18px 20px;
   box-shadow:
     0 18px 34px -16px rgba(15, 23, 42, 0.24),
     inset 0 14px 16px -14px rgba(15, 23, 42, 0.22);
@@ -11947,8 +11958,8 @@ html.dark .kids-machine-paper {
 .kids-machine-receipt-summary {
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
   border-radius: 12px;
   background: #f6f8fc;
   border: 1px dashed rgba(29, 114, 232, 0.28);
@@ -11965,16 +11976,16 @@ html.dark .kids-machine-receipt-summary {
   flex-wrap: wrap;
 }
 .kids-machine-guest-name {
-  font-size: 0.88rem;
+  font-size: 0.92rem;
   font-weight: 850;
   color: var(--foreground);
 }
 .kids-machine-meta-pill {
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: rgba(29, 114, 232, 0.11);
   color: #1446b8;
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   font-weight: 800;
 }
 html.dark .kids-machine-meta-pill {
@@ -11982,7 +11993,7 @@ html.dark .kids-machine-meta-pill {
   color: #93c5fd;
 }
 .kids-machine-price-live {
-  font-size: 1.15rem;
+  font-size: 1.2rem;
   font-weight: 950;
   color: #1446b8;
   font-variant-numeric: tabular-nums;
@@ -11991,13 +12002,29 @@ html.dark .kids-machine-price-live {
   color: #7cc0ff;
 }
 .kids-machine-time-window {
-  font-size: 0.74rem;
+  font-size: 0.76rem;
   font-weight: 700;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .kids-machine-form-grid {
-  gap: 10px !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px !important;
+}
+.kids-machine-form-grid .field {
+  min-width: 0;
+}
+.kids-machine-form-grid .control,
+.kids-machine-form-grid input:not([type="checkbox"]),
+.kids-machine-form-grid select {
+  min-height: 42px;
+  font-size: 0.9rem;
+  padding-inline: 12px;
+}
+@media (max-width: 480px) {
+  .kids-machine-form-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .kids-machine-paper-serrated {
   height: 12px;
@@ -13399,4 +13426,191 @@ html.dark .pp-3d-helper-pill {
 .audit-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
+}
+
+/* ============================================================================
+   STANDALONE PWA INSTALL UI, GUIDED MODAL & OFFLINE INDICATOR
+   ============================================================================ */
+.auth-dock-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pp-pwa-install-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+  color: var(--primary);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--shadow-small);
+  transition:
+    transform 0.14s ease,
+    background 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.pp-pwa-install-btn:hover:not(:disabled) {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+.pp-pwa-install-btn.is-login {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: linear-gradient(155deg, #256bff 0%, #1446c8 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 10px 24px -10px rgba(20, 70, 200, 0.55);
+}
+.pp-pwa-install-btn.is-login:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+@media (max-width: 720px) {
+  .pp-pwa-install-btn:not(.is-login) span {
+    display: none;
+  }
+  .pp-pwa-install-btn:not(.is-login) {
+    width: 36px;
+    padding: 0;
+  }
+}
+
+.pp-pwa-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(12, 16, 28, 0.56);
+  backdrop-filter: blur(8px);
+}
+.pp-pwa-modal-card {
+  position: relative;
+  width: min(420px, 100%);
+  padding: 22px;
+  border-radius: 24px;
+  background: var(--surface, #ffffff);
+  color: var(--foreground, #111318);
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.12));
+  box-shadow: 0 28px 68px rgba(10, 14, 24, 0.36);
+  display: grid;
+  gap: 16px;
+}
+html.dark .pp-pwa-modal-card {
+  background: #1b202b;
+  color: #f3f6fb;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.pp-pwa-modal-close {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 14px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.12));
+  background: var(--surface-2, #f4f6fa);
+  color: var(--muted, #5c6578);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.pp-pwa-modal-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-inline-end: 28px;
+}
+.pp-pwa-modal-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  object-fit: contain;
+  flex-shrink: 0;
+  box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.28);
+}
+.pp-pwa-modal-brand h3 {
+  margin: 0;
+  font-size: 1.04rem;
+  font-weight: 900;
+  line-height: 1.25;
+}
+.pp-pwa-modal-brand p {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted, #5c6578);
+  line-height: 1.45;
+}
+.pp-pwa-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.pp-pwa-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--surface-2, #f5f7fb);
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+  font-size: 0.84rem;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.pp-pwa-steps li svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--primary, #145bff);
+}
+.pp-pwa-modal-done {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 14px;
+  font-weight: 850;
+}
+
+.pp-offline-banner {
+  position: fixed;
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  inset-inline-start: 14px;
+  z-index: 1150;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 800;
+  box-shadow: 0 12px 28px -8px rgba(180, 83, 9, 0.55);
+}
+
+/* Installed standalone PWA mode: clean safe-area padding across iOS, Android, macOS, Windows */
+@media (display-mode: standalone) {
+  .pp-topbar {
+    padding-top: max(8px, env(safe-area-inset-top, 0px));
+  }
+  .app-shell,
+  .auth-page {
+    padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  }
 }

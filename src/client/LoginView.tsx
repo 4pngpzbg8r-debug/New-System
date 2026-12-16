@@ -20,6 +20,7 @@ import { requestPasswordReset } from "./authBridge.js";
 import type { Language } from "./i18n.js";
 import type { NoticeType } from "./types.js";
 import { Alert } from "./components.js";
+import { PWAInstallButton } from "./PWAInstallButton.js";
 
 type LoginAuthState = "signedout" | "setup" | "unassigned";
 type CardSubMode = "login" | "forgot" | "mobile";
@@ -53,6 +54,7 @@ export function LoginView({
   auth,
   dark,
   setDark,
+  lang,
   text,
   busy,
   authError,
@@ -582,22 +584,25 @@ export function LoginView({
       </div>
 
       <div className="auth-theme-dock">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={dark}
-          aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-          className={`auth-theme-toggle${dark ? " is-dark" : " is-light"}`}
-          onClick={() => setDark((prev) => !prev)}
-        >
-          <span className="auth-toggle-thumb" aria-hidden="true" />
-          <span className="auth-toggle-slot is-sun" aria-hidden="true">
-            <Sun size={17} strokeWidth={2.2} />
-          </span>
-          <span className="auth-toggle-slot is-moon" aria-hidden="true">
-            <Moon size={16} strokeWidth={2.2} />
-          </span>
-        </button>
+        <div className="auth-dock-row">
+          <PWAInstallButton lang={lang} variant="login" />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={dark}
+            aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+            className={`auth-theme-toggle${dark ? " is-dark" : " is-light"}`}
+            onClick={() => setDark((prev) => !prev)}
+          >
+            <span className="auth-toggle-thumb" aria-hidden="true" />
+            <span className="auth-toggle-slot is-sun" aria-hidden="true">
+              <Sun size={17} strokeWidth={2.2} />
+            </span>
+            <span className="auth-toggle-slot is-moon" aria-hidden="true">
+              <Moon size={16} strokeWidth={2.2} />
+            </span>
+          </button>
+        </div>
         <div className="auth-theme-toggle-reflection" aria-hidden="true">
           <Sun size={15} />
           <Moon size={14} />

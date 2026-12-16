@@ -39,6 +39,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  completeGoogleOAuthSession,
+  isStandaloneSession,
+  requestGoogleOAuthUrl,
+  setStandaloneMode,
   signInWithUsername,
   setupOwnerAccount,
   signOutEverywhere,
@@ -59,6 +63,8 @@ import type {
   User,
 } from "./types.js";
 import { LoginView } from "./LoginView.js";
+import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton.js";
+import { registerPlayPauseServiceWorker } from "./usePWAInstall.js";
 import {
   DashboardView,
   AuditView,
@@ -307,6 +313,7 @@ export function App() {
     try {
       const result = await api<any>("/api/public/me");
       if (result?.user) {
+        if (result.user.authMethod === "local") setStandaloneMode(true);
         const nextUser = result.user as User;
         setMe(nextUser);
         setAuth("ready");
@@ -439,6 +446,7 @@ export function App() {
       /* storage unavailable */
     }
     if (typeof navigator !== "undefined" && !navigator.onLine) setNetwork("offline");
+    registerPlayPauseServiceWorker();
     setPrefsReady(true);
   }, []);
 
@@ -616,6 +624,12 @@ export function App() {
 
           await teardownChannels();
           if (disposed) return;
+          if (isStandaloneSession()) {
+            setNetwork(
+              typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online",
+            );
+            return;
+          }
 
           const seq = ++channelSeqRef.current;
           const dbChannel = supabase.channel(`playpause-ops-${currentMe.id}-${seq}`);
@@ -879,24 +893,142 @@ export function App() {
     setBusy(true);
     setAuthError(null);
     try {
-      if (usesLovableOAuthBroker(window.location.hostname)) {
+      const host = window.location.hostname.toLowerCase();
+      if (host !== "localhost" && usesLovableOAuthBroker(host)) {
         const result = await lovable.auth.signInWithOAuth("google", {
           redirect_uri: window.location.origin,
         });
         if (result.error) throw result.error;
         if (result.redirected) return;
-      } else {
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: { redirectTo: window.location.origin },
-        });
-        if (error) throw error;
+        notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
+        await loadIdentity();
         return;
       }
-      notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
-      await loadIdentity();
+
+      const oauthInit = await requestGoogleOAuthUrl();
+
+      if (oauthInit.mode === "oauth_popup" && oauthInit.url) {
+        const popup = window.open(
+          oauthInit.url,
+          "playpause_google_oauth",
+          "width=560,height=680,scrollbars=yes,resizable=yes",
+        );
+        if (!popup) {
+          throw new Error(
+            lang === "ar"
+              ? "تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مرة أخرى."
+              : "Pop-up window was blocked by your browser. Please allow pop-ups for this site and click Google again.",
+          );
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            window.removeEventListener("message", onMessage);
+            window.clearInterval(pollTimer);
+            window.clearTimeout(timeoutTimer);
+          };
+          const finishOk = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          const finishErr = (err: Error) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          };
+
+          const tryCompleteSession = async (silentIfMissing: boolean) => {
+            try {
+              await completeGoogleOAuthSession();
+              finishOk();
+            } catch (err) {
+              if (silentIfMissing) {
+                finishErr(
+                  new Error(
+                    lang === "ar"
+                      ? "تم إغلاق نافذة تسجيل الدخول بجوجل قبل الإكمال."
+                      : "Google sign-in window was closed before completing.",
+                  ),
+                );
+              } else {
+                finishErr(err instanceof Error ? err : new Error("Google sign-in failed."));
+              }
+            }
+          };
+
+          const onMessage = (event: MessageEvent) => {
+            if (event.origin !== window.location.origin) return;
+            if (popup && event.source && event.source !== popup) return;
+            const payload = event.data as { type?: string; error?: string } | null;
+            if (payload?.type === "OAUTH_AUTH_SUCCESS") {
+              void tryCompleteSession(false);
+            } else if (payload?.type === "OAUTH_AUTH_ERROR") {
+              finishErr(new Error(payload.error || "Google sign-in failed."));
+            }
+          };
+
+          window.addEventListener("message", onMessage);
+
+          const pollTimer = window.setInterval(() => {
+            if (popup.closed) {
+              // If COOP severed window.opener, attempt handoff exchange once on close.
+              void tryCompleteSession(true);
+            }
+          }, 400);
+
+          const timeoutTimer = window.setTimeout(
+            () => {
+              finishErr(
+                new Error(
+                  lang === "ar"
+                    ? "انتهت مهلة تسجيل الدخول بجوجل. يرجى المحاولة مرة أخرى."
+                    : "Google sign-in timed out. Please try again.",
+                ),
+              );
+            },
+            5 * 60 * 1000,
+          );
+        });
+
+        notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
+        await loadIdentity();
+        return;
+      }
+
+      if (oauthInit.mode === "supabase") {
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: {
+            redirectTo: window.location.origin,
+            skipBrowserRedirect: true,
+          },
+        });
+        if (error) throw error;
+        if (data?.url) {
+          const popup = window.open(data.url, "playpause_google_oauth", "width=560,height=680");
+          if (!popup) {
+            if (window.top === window.self) window.location.assign(data.url);
+            else
+              throw new Error(
+                "Pop-up window was blocked. Please allow pop-ups and click Google again.",
+              );
+          }
+        }
+        return;
+      }
+
+      throw new Error(
+        oauthInit.message ||
+          "Google Sign-In is not configured yet. Please sign in with your username and password.",
+      );
     } catch (error: unknown) {
-      setAuthError(error instanceof Error ? error.message : text("error"));
+      const msg = error instanceof Error ? error.message : text("error");
+      setAuthError(msg);
+      notify(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -1201,6 +1333,7 @@ export function App() {
           onIdentityLoaded={loadIdentity}
           notify={notify}
         />
+        <OfflineIndicator lang={lang} />
       </>
     );
   }
@@ -1428,6 +1561,7 @@ export function App() {
   return (
     <>
       {splashOverlay}
+      <OfflineIndicator lang={lang} />
       <div className="app-shell" dir={lang === "ar" ? "rtl" : "ltr"}>
         <header className="pp-topbar">
           <div className="topbar-main">
@@ -1565,6 +1699,8 @@ export function App() {
                     </span>
                   </span>
                 </button>
+
+                <PWAInstallButton lang={lang} variant="topbar" />
 
                 <button
                   type="button"

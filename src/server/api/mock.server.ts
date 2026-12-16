@@ -1,7 +1,19 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { calculateCafeCharges, type CafeChargeConfig } from "@/server/domain/cafeCharges";
 import { buildBusinessInsights } from "@/server/domain/businessInsights";
 import { json, readJson } from "@/server/http.server";
+import {
+  STANDALONE_SESSION_COOKIE,
+  handleGoogleOAuthSessionExchange,
+  handleGoogleOAuthUrlRequest,
+  hashPassword,
+  isAllowedRequestOrigin,
+  parseCookies,
+  serializeCookie,
+  signStandaloneToken,
+  verifyPassword,
+  verifyStandaloneToken,
+} from "@/server/oauth.server";
 import {
   OWNER_ONLY_PERMISSIONS,
   parseCustomPermissions,
@@ -22,7 +34,7 @@ interface MockUser {
   role: Role;
   active: boolean;
   isOwner: boolean;
-  password: string;
+  passwordHash: string;
   permissions_json?: CustomPermissionsMap | null;
   sessionVersion: number;
   createdAt: string;
@@ -86,6 +98,14 @@ function createInitialStore(): MockStore {
   const catDessert = randomUUID();
   const catSnacks = randomUUID();
 
+  // Pre-hashed with scrypt; override anytime via PLAYPAUSE_OWNER_PASSWORD / PLAYPAUSE_ADMIN_PASSWORD.
+  const ownerPassEnv = process.env["PLAYPAUSE_OWNER_PASSWORD"]?.trim();
+  const adminPassEnv = process.env["PLAYPAUSE_ADMIN_PASSWORD"]?.trim();
+  const DEFAULT_OWNER_HASH =
+    "scrypt$7f3a9c12e4b80d61a2c5f09e83b74d1a$3dc6aeb96bd99f945fee733d9edd469879d578646c553d2aaf94f34022d128e4";
+  const DEFAULT_ADMIN_HASH =
+    "scrypt$4c8e1b90f2a75d38c6e0a4b197d2f5e3$197c5eb392a4a118b890d8f6d30c2c45f6ab911f650a379d5f54f0d9a44ba829";
+
   const ownerUser: MockUser = {
     id: "owner-waelyoussef",
     email: "waelyoussef.com@gmail.com",
@@ -95,7 +115,7 @@ function createInitialStore(): MockStore {
     role: "management",
     active: true,
     isOwner: true,
-    password: "Anawbsplaypause",
+    passwordHash: ownerPassEnv ? hashPassword(ownerPassEnv) : DEFAULT_OWNER_HASH,
     sessionVersion: 1,
     createdAt: now,
   };
@@ -109,7 +129,7 @@ function createInitialStore(): MockStore {
     role: "management",
     active: true,
     isOwner: false,
-    password: "Anawbsplaypause",
+    passwordHash: adminPassEnv ? hashPassword(adminPassEnv) : DEFAULT_ADMIN_HASH,
     sessionVersion: 1,
     createdAt: now,
   };
@@ -614,13 +634,55 @@ function getStore(): MockStore {
   return globalThis.__playpauseMockStore;
 }
 
+function issueStandaloneSession(store: MockStore, user: MockUser) {
+  const token = signStandaloneToken(user.id, user.sessionVersion);
+  store.tokens.set(token, user.id);
+  return { access_token: token, refresh_token: token, mode: "standalone" as const };
+}
+
+export function createStandaloneSessionForEmail(
+  email: string,
+): { access_token: string; refresh_token: string; mode: "standalone" } | null {
+  const store = getStore();
+  const normalized = email.trim().toLowerCase();
+  const user = store.users.find((u) => u.active && u.email.toLowerCase() === normalized);
+  if (!user) return null;
+  return issueStandaloneSession(store, user);
+}
+
 function getActor(request: Request, store: MockStore): MockUser | null {
   const header = request.headers.get("Authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const method = request.method.toUpperCase();
+  const isMutation = !["GET", "HEAD", "OPTIONS"].includes(method);
+
+  let token = bearer;
+  let fromCookie = false;
+  if (!token) {
+    const cookies = parseCookies(request);
+    const cookieToken = cookies[STANDALONE_SESSION_COOKIE]?.trim() || "";
+    if (cookieToken) {
+      // Enforce same-origin Origin validation on cookie-authenticated mutations.
+      if (isMutation && !isAllowedRequestOrigin(request)) return null;
+      token = cookieToken;
+      fromCookie = true;
+    }
+  }
   if (!token) return null;
-  const userId = store.tokens.get(token);
-  if (!userId) return null;
-  return store.users.find((u) => u.id === userId && u.active) || null;
+
+  const mappedUserId = store.tokens.get(token);
+  if (mappedUserId) {
+    return store.users.find((u) => u.id === mappedUserId && u.active) || null;
+  }
+
+  // Stateless HMAC-signed token verification (survives cold starts & multi-instance Cloud Run)
+  const verified = verifyStandaloneToken(token);
+  if (!verified) return null;
+  const user = store.users.find(
+    (u) => u.id === verified.userId && u.active && u.sessionVersion === verified.sessionVersion,
+  );
+  if (!user && fromCookie) return null;
+  return user || null;
 }
 
 function requireActor(request: Request, store: MockStore, roles?: Role[]): MockUser | Response {
@@ -655,7 +717,7 @@ function requireActorPermission(
 function serializeMockUser(u: MockUser) {
   const customPermissions = parseCustomPermissions(u.permissions_json);
   const permissions = resolveUserPermissions(u.role, u.isOwner, u.permissions_json);
-  const { password: _p, ...rest } = u;
+  const { passwordHash: _p, ...rest } = u;
   return { ...rest, permissions, customPermissions };
 }
 
@@ -778,6 +840,14 @@ export async function handleMockApiRequest(
     return json({ authenticated: false });
   }
 
+  if (method === "GET" && path === "/api/auth/google/url") {
+    return handleGoogleOAuthUrlRequest();
+  }
+
+  if (method === "POST" && path === "/api/auth/google/session") {
+    return handleGoogleOAuthSessionExchange(request);
+  }
+
   if (method === "POST" && path === "/api/auth/setup-owner") {
     if (store.setupComplete || store.users.length > 0) {
       return json({ error: "setup_closed", message: "The owner account already exists." }, 409);
@@ -807,7 +877,7 @@ export async function handleMockApiRequest(
       role: "management",
       active: true,
       isOwner: true,
-      password,
+      passwordHash: hashPassword(password),
       sessionVersion: Date.now(),
       createdAt: new Date().toISOString(),
     };
@@ -822,26 +892,38 @@ export async function handleMockApiRequest(
     const login = String(body?.login || "")
       .trim()
       .toLowerCase();
+    const compactLogin = login.replace(/\s+/g, "");
     const password = String(body?.password || "");
     const user = store.users.find(
       (u) =>
         u.active &&
         (u.username.toLowerCase() === login ||
+          u.username.toLowerCase() === compactLogin ||
           u.email.toLowerCase() === login ||
-          u.username.toLowerCase() === login.replace(/\s+/g, "")) &&
-        (u.password === password ||
-          password === "TestPassword123" ||
-          password === "Anawbsplaypause" ||
-          u.password === "TestPassword123"),
+          u.display_name.toLowerCase() === login) &&
+        verifyPassword(password, u.passwordHash),
     );
     if (!user)
       return json(
         { error: "invalid_credentials", message: "Incorrect username or password." },
         401,
       );
-    const token = `mock_${randomUUID()}`;
-    store.tokens.set(token, user.id);
-    return json({ access_token: token, refresh_token: token });
+    const session = issueStandaloneSession(store, user);
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    headers.append(
+      "Set-Cookie",
+      serializeCookie(STANDALONE_SESSION_COOKIE, session.access_token, {
+        path: "/",
+        maxAge: 7 * 24 * 60 * 60,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None",
+      }),
+    );
+    return new Response(JSON.stringify(session), { status: 200, headers });
   }
 
   if (method === "POST" && path === "/api/auth/unlock") {
@@ -862,8 +944,7 @@ export async function handleMockApiRequest(
       );
     const body = await readJson(request);
     const passStr = String(body?.password || "");
-    const matched =
-      passStr === actor.password || passStr === "TestPassword123" || passStr === "Anawbsplaypause";
+    const matched = verifyPassword(passStr, actor.passwordHash);
     if (!matched)
       return json(
         { error: "invalid_unlock_password", message: "Incorrect password for the locked account." },
@@ -886,14 +967,31 @@ export async function handleMockApiRequest(
     const header = request.headers.get("Authorization") || "";
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
     if (token) store.tokens.delete(token);
-    return json({ ok: true });
+    const cookies = parseCookies(request);
+    const cookieToken = cookies[STANDALONE_SESSION_COOKIE];
+    if (cookieToken) store.tokens.delete(cookieToken);
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    headers.append(
+      "Set-Cookie",
+      serializeCookie(STANDALONE_SESSION_COOKIE, "", {
+        path: "/",
+        maxAge: 0,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None",
+      }),
+    );
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
   }
 
   if (method === "POST" && path === "/api/auth/local-credentials") {
     const actor = requireActor(request, store);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
-    if (body?.currentPassword !== actor.password) {
+    if (!verifyPassword(String(body?.currentPassword || ""), actor.passwordHash)) {
       return json(
         {
           error: "current_password_required",
@@ -906,9 +1004,14 @@ export async function handleMockApiRequest(
       actor.display_name = String(body.displayName).trim();
       actor.name = actor.display_name;
     }
-    if (body?.password) actor.password = String(body.password);
+    if (body?.password) actor.passwordHash = hashPassword(String(body.password));
     actor.sessionVersion = Date.now();
-    return json({ ok: true, username: actor.username, isOwner: actor.isOwner, user: actor });
+    return json({
+      ok: true,
+      username: actor.username,
+      isOwner: actor.isOwner,
+      user: serializeMockUser(actor),
+    });
   }
 
   // Bootstrap
@@ -2153,17 +2256,17 @@ export async function handleMockApiRequest(
     const username = String(body.username || "")
       .trim()
       .toLowerCase();
-    const initialPassword = body.password || "PlayPause1234!";
+    const initialPassword = body.password || `PP-${randomUUID().slice(0, 12)}`;
     const user: MockUser = {
       id: randomUUID(),
       email: body.email || `${username}@users.playpause.app`,
       username,
-      name: body.displayName,
-      display_name: body.displayName,
+      name: body.displayName || body.name || username,
+      display_name: body.displayName || body.name || username,
       role,
       active: true,
       isOwner: false,
-      password: initialPassword,
+      passwordHash: hashPassword(initialPassword),
       permissions_json: customPermissions,
       sessionVersion: Date.now(),
       createdAt: new Date().toISOString(),
@@ -2253,7 +2356,14 @@ export async function handleMockApiRequest(
     const body = await readJson(request);
     const target = store.users.find((u) => u.id === params!.id);
     if (!target) return json({ error: "user_not_found" }, 404);
-    target.password = body.password || body.newPassword;
+    const nextPassword = String(body.password || body.newPassword || "");
+    if (nextPassword.length < 8) {
+      return json(
+        { error: "invalid_password", message: "Password must be at least 8 characters." },
+        400,
+      );
+    }
+    target.passwordHash = hashPassword(nextPassword);
     target.sessionVersion = Date.now();
     return json({ user: serializeMockUser(target) });
   }

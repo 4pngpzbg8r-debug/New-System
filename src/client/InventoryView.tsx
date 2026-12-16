@@ -699,202 +699,6 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         }
       />
 
-      {/* Real-Data AI Inventory Insights & Replenishment Advisor */}
-      <Card className="inv-ai-insights-card pp-fade-up">
-        <SectionTitle
-          extra={
-            <div className="inv-movement-pills">
-              <span className="inv-mv-pill is-consume">
-                {txt(lang, "Consumed", "استهلاك")}: <b>{analytics.movementBreakdown.consumption}</b>
-              </span>
-              <span className="inv-mv-pill is-purchase">
-                {txt(lang, "Restocked", "توريد")}: <b>{analytics.movementBreakdown.purchase}</b>
-              </span>
-              <span className="inv-mv-pill is-waste">
-                {txt(lang, "Waste", "هالك")}: <b>{analytics.movementBreakdown.waste}</b>
-              </span>
-            </div>
-          }
-        >
-          <Sparkles size={17} />{" "}
-          {txt(
-            lang,
-            "AI Inventory Insights & Replenishment Advisor",
-            "توصيات المخزون الذكية واقتراحات إعادة الطلب",
-          )}
-        </SectionTitle>
-        {analytics.insights.length === 0 ? (
-          <EmptyState
-            title={txt(lang, "No inventory insights yet", "لا توجد توصيات مخزون بعد")}
-            detail={txt(
-              lang,
-              "Add stock items and reorder thresholds to receive live data-driven recommendations.",
-              "أضف أصناف المخزون وحدود إعادة الطلب لتفعيل التوصيات المبنية على البيانات الفعلية.",
-            )}
-          />
-        ) : (
-          <div className="inv-ai-grid">
-            {analytics.insights.map((insight) => (
-              <div key={insight.id} className={`inv-ai-item is-${insight.severity}`}>
-                <div className="inv-ai-item-head">
-                  <strong>{lang === "ar" ? insight.titleAr : insight.titleEn}</strong>
-                  <div className="inline-actions" style={{ gap: 6 }}>
-                    {insight.suggestedQty != null && insight.unit ? (
-                      <span className="inv-ai-suggest-chip">
-                        +{insight.suggestedQty} {insight.unit}
-                      </span>
-                    ) : null}
-                    <Badge
-                      kind={
-                        insight.severity === "critical"
-                          ? "danger"
-                          : insight.severity === "warning"
-                            ? "warning"
-                            : insight.severity === "positive"
-                              ? "success"
-                              : "info"
-                      }
-                    >
-                      {insight.severity === "critical"
-                        ? txt(lang, "Urgent", "عاجل")
-                        : insight.severity === "warning"
-                          ? txt(lang, "Watch", "انتباه")
-                          : insight.severity === "positive"
-                            ? txt(lang, "Healthy", "متوازن")
-                            : txt(lang, "Trend", "مؤشر")}
-                    </Badge>
-                  </div>
-                </div>
-                <p>{lang === "ar" ? insight.detailAr : insight.detailEn}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      {/* Visual Analytics: Top Consumed Ingredients + Stock Levels vs. Reorder Thresholds */}
-      <div className="inv-charts-row pp-fade-up">
-        <Card>
-          <SectionTitle
-            extra={<Badge kind="info">{txt(lang, "14-Day Window", "آخر 14 يوماً")}</Badge>}
-          >
-            <Activity size={17} />{" "}
-            {txt(lang, "Top Consumed Ingredients", "الأصناف الأكثر استهلاكاً")}
-          </SectionTitle>
-          {analytics.topConsumed.length === 0 ? (
-            <EmptyState
-              title={txt(
-                lang,
-                "No consumption movements recorded yet",
-                "لم تُسجل حركات استهلاك بعد",
-              )}
-              detail={txt(
-                lang,
-                "Recipe deductions and consumption logs will appear here automatically.",
-                "ستظهر خصومات الوصفات وسجلات الاستهلاك هنا تلقائياً.",
-              )}
-            />
-          ) : (
-            <div className="inv-consumption-bars">
-              {(() => {
-                const maxConsumed = Math.max(1, ...analytics.topConsumed.map((x) => x.consumedQty));
-                return analytics.topConsumed.map((entry, idx) => {
-                  const widthPct = Math.max(8, Math.round((entry.consumedQty / maxConsumed) * 100));
-                  return (
-                    <div
-                      key={entry.itemId}
-                      className="inv-bar-row"
-                      style={{ animationDelay: `${idx * 40}ms` }}
-                    >
-                      <div className="inv-bar-row-meta">
-                        <span className="inv-bar-row-name">{entry.name}</span>
-                        <span className="inv-bar-row-nums">
-                          <b>
-                            {entry.consumedQty} {entry.unit}
-                          </b>
-                          <small>
-                            {entry.dailyAverage}/{txt(lang, "d", "ي")}
-                            {entry.daysOfCover !== null
-                              ? ` · ${entry.daysOfCover}${txt(lang, "d cover", "ي كفاية")}`
-                              : ""}
-                          </small>
-                        </span>
-                      </div>
-                      <div className="inv-bar-track">
-                        <div
-                          className="inv-bar-fill is-consume"
-                          style={{ width: `${widthPct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                });
-              })()}
-            </div>
-          )}
-        </Card>
-
-        <Card>
-          <SectionTitle
-            extra={
-              <Badge kind="warning">
-                {analytics.stockVsReorder.length} {txt(lang, "Tracked", "مراقب")}
-              </Badge>
-            }
-          >
-            <BarChart3 size={17} />{" "}
-            {txt(
-              lang,
-              "Stock Levels vs. Reorder Threshold",
-              "مستويات المخزون مقارنة بحد إعادة الطلب",
-            )}
-          </SectionTitle>
-          {analytics.stockVsReorder.length === 0 ? (
-            <EmptyState
-              title={txt(lang, "No reorder levels configured", "لم يتم تعيين حدود إعادة طلب بعد")}
-              detail={txt(
-                lang,
-                "Set reorder thresholds on stock items to monitor coverage visually.",
-                "حدد حد إعادة الطلب للأصناف لمراقبة التغطية بصرياً.",
-              )}
-            />
-          ) : (
-            <div className="inv-reorder-bars">
-              {analytics.stockVsReorder.map((bar, idx) => {
-                const fillPct = Math.max(
-                  bar.currentQty > 0 ? 5 : 0,
-                  Math.min(100, Math.round(bar.ratioPct / 2)),
-                );
-                return (
-                  <div
-                    key={bar.itemId}
-                    className="inv-bar-row"
-                    style={{ animationDelay: `${idx * 40}ms` }}
-                  >
-                    <div className="inv-bar-row-meta">
-                      <span className="inv-bar-row-name">{bar.name}</span>
-                      <span className="inv-bar-row-nums">
-                        <b>{bar.currentQty}</b> / {bar.reorderLevel} {bar.unit}
-                        <small className={`inv-ratio-chip is-${bar.status}`}>{bar.ratioPct}%</small>
-                      </span>
-                    </div>
-                    <div className="inv-bar-track has-threshold">
-                      <span
-                        className="inv-reorder-threshold-mark"
-                        title={txt(lang, "Reorder Threshold (100%)", "حد إعادة الطلب (100%)")}
-                      />
-                      <div
-                        className={`inv-bar-fill is-${bar.status}`}
-                        style={{ width: `${fillPct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Card>
-      </div>
       {loadError && <Alert kind="warning">{loadError}</Alert>}
 
       {/* Reference 5 — Top Row of 6 Prominent Colored 3D Inventory KPI Cards */}
@@ -2021,6 +1825,203 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
               })}
             </svg>
           </div>
+        </Card>
+      </div>
+
+      {/* Real-Data AI Inventory Insights & Replenishment Advisor */}
+      <Card className="inv-ai-insights-card pp-fade-up">
+        <SectionTitle
+          extra={
+            <div className="inv-movement-pills">
+              <span className="inv-mv-pill is-consume">
+                {txt(lang, "Consumed", "استهلاك")}: <b>{analytics.movementBreakdown.consumption}</b>
+              </span>
+              <span className="inv-mv-pill is-purchase">
+                {txt(lang, "Restocked", "توريد")}: <b>{analytics.movementBreakdown.purchase}</b>
+              </span>
+              <span className="inv-mv-pill is-waste">
+                {txt(lang, "Waste", "هالك")}: <b>{analytics.movementBreakdown.waste}</b>
+              </span>
+            </div>
+          }
+        >
+          <Sparkles size={17} />{" "}
+          {txt(
+            lang,
+            "AI Inventory Insights & Replenishment Advisor",
+            "توصيات المخزون الذكية واقتراحات إعادة الطلب",
+          )}
+        </SectionTitle>
+        {analytics.insights.length === 0 ? (
+          <EmptyState
+            title={txt(lang, "No inventory insights yet", "لا توجد توصيات مخزون بعد")}
+            detail={txt(
+              lang,
+              "Add stock items and reorder thresholds to receive live data-driven recommendations.",
+              "أضف أصناف المخزون وحدود إعادة الطلب لتفعيل التوصيات المبنية على البيانات الفعلية.",
+            )}
+          />
+        ) : (
+          <div className="inv-ai-grid">
+            {analytics.insights.map((insight) => (
+              <div key={insight.id} className={`inv-ai-item is-${insight.severity}`}>
+                <div className="inv-ai-item-head">
+                  <strong>{lang === "ar" ? insight.titleAr : insight.titleEn}</strong>
+                  <div className="inline-actions" style={{ gap: 6 }}>
+                    {insight.suggestedQty != null && insight.unit ? (
+                      <span className="inv-ai-suggest-chip">
+                        +{insight.suggestedQty} {insight.unit}
+                      </span>
+                    ) : null}
+                    <Badge
+                      kind={
+                        insight.severity === "critical"
+                          ? "danger"
+                          : insight.severity === "warning"
+                            ? "warning"
+                            : insight.severity === "positive"
+                              ? "success"
+                              : "info"
+                      }
+                    >
+                      {insight.severity === "critical"
+                        ? txt(lang, "Urgent", "عاجل")
+                        : insight.severity === "warning"
+                          ? txt(lang, "Watch", "انتباه")
+                          : insight.severity === "positive"
+                            ? txt(lang, "Healthy", "متوازن")
+                            : txt(lang, "Trend", "مؤشر")}
+                    </Badge>
+                  </div>
+                </div>
+                <p>{lang === "ar" ? insight.detailAr : insight.detailEn}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Visual Analytics: Top Consumed Ingredients + Stock Levels vs. Reorder Thresholds */}
+      <div className="inv-charts-row pp-fade-up">
+        <Card>
+          <SectionTitle
+            extra={<Badge kind="info">{txt(lang, "14-Day Window", "آخر 14 يوماً")}</Badge>}
+          >
+            <Activity size={17} />{" "}
+            {txt(lang, "Top Consumed Ingredients", "الأصناف الأكثر استهلاكاً")}
+          </SectionTitle>
+          {analytics.topConsumed.length === 0 ? (
+            <EmptyState
+              title={txt(
+                lang,
+                "No consumption movements recorded yet",
+                "لم تُسجل حركات استهلاك بعد",
+              )}
+              detail={txt(
+                lang,
+                "Recipe deductions and consumption logs will appear here automatically.",
+                "ستظهر خصومات الوصفات وسجلات الاستهلاك هنا تلقائياً.",
+              )}
+            />
+          ) : (
+            <div className="inv-consumption-bars">
+              {(() => {
+                const maxConsumed = Math.max(1, ...analytics.topConsumed.map((x) => x.consumedQty));
+                return analytics.topConsumed.map((entry, idx) => {
+                  const widthPct = Math.max(8, Math.round((entry.consumedQty / maxConsumed) * 100));
+                  return (
+                    <div
+                      key={entry.itemId}
+                      className="inv-bar-row"
+                      style={{ animationDelay: `${idx * 40}ms` }}
+                    >
+                      <div className="inv-bar-row-meta">
+                        <span className="inv-bar-row-name">{entry.name}</span>
+                        <span className="inv-bar-row-nums">
+                          <b>
+                            {entry.consumedQty} {entry.unit}
+                          </b>
+                          <small>
+                            {entry.dailyAverage}/{txt(lang, "d", "ي")}
+                            {entry.daysOfCover !== null
+                              ? ` · ${entry.daysOfCover}${txt(lang, "d cover", "ي كفاية")}`
+                              : ""}
+                          </small>
+                        </span>
+                      </div>
+                      <div className="inv-bar-track">
+                        <div
+                          className="inv-bar-fill is-consume"
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <SectionTitle
+            extra={
+              <Badge kind="warning">
+                {analytics.stockVsReorder.length} {txt(lang, "Tracked", "مراقب")}
+              </Badge>
+            }
+          >
+            <BarChart3 size={17} />{" "}
+            {txt(
+              lang,
+              "Stock Levels vs. Reorder Threshold",
+              "مستويات المخزون مقارنة بحد إعادة الطلب",
+            )}
+          </SectionTitle>
+          {analytics.stockVsReorder.length === 0 ? (
+            <EmptyState
+              title={txt(lang, "No reorder levels configured", "لم يتم تعيين حدود إعادة طلب بعد")}
+              detail={txt(
+                lang,
+                "Set reorder thresholds on stock items to monitor coverage visually.",
+                "حدد حد إعادة الطلب للأصناف لمراقبة التغطية بصرياً.",
+              )}
+            />
+          ) : (
+            <div className="inv-reorder-bars">
+              {analytics.stockVsReorder.map((bar, idx) => {
+                const fillPct = Math.max(
+                  bar.currentQty > 0 ? 5 : 0,
+                  Math.min(100, Math.round(bar.ratioPct / 2)),
+                );
+                return (
+                  <div
+                    key={bar.itemId}
+                    className="inv-bar-row"
+                    style={{ animationDelay: `${idx * 40}ms` }}
+                  >
+                    <div className="inv-bar-row-meta">
+                      <span className="inv-bar-row-name">{bar.name}</span>
+                      <span className="inv-bar-row-nums">
+                        <b>{bar.currentQty}</b> / {bar.reorderLevel} {bar.unit}
+                        <small className={`inv-ratio-chip is-${bar.status}`}>{bar.ratioPct}%</small>
+                      </span>
+                    </div>
+                    <div className="inv-bar-track has-threshold">
+                      <span
+                        className="inv-reorder-threshold-mark"
+                        title={txt(lang, "Reorder Threshold (100%)", "حد إعادة الطلب (100%)")}
+                      />
+                      <div
+                        className={`inv-bar-fill is-${bar.status}`}
+                        style={{ width: `${fillPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </Card>
       </div>
 

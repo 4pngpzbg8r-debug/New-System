@@ -58,11 +58,27 @@ function publicAuthClient() {
 
 export const routes: ApiRoute[] = [
   {
+    method: "GET",
+    pattern: "/api/auth/google/url",
+    handler: async () => {
+      const { handleGoogleOAuthUrlRequest } = await import("../oauth.server");
+      return handleGoogleOAuthUrlRequest();
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/auth/google/session",
+    handler: async ({ request }) => {
+      const { handleGoogleOAuthSessionExchange } = await import("../oauth.server");
+      return handleGoogleOAuthSessionExchange(request);
+    },
+  },
+  {
     method: "POST",
     pattern: "/api/auth/login",
     handler: async ({ request }) => {
-      // Username (or email) + password sign-in. The username→email lookup stays
-      // on the server so account emails are never exposed to anonymous callers.
+      // Username, display name, or email + password sign-in. The lookup stays
+      // on the server so internal account emails are never exposed to anonymous callers.
       const parsed = loginSchema.safeParse(await readJson(request));
       const denied = () =>
         Response.json(
@@ -71,23 +87,61 @@ export const routes: ApiRoute[] = [
         );
       if (!parsed.success) return denied();
       const { login, password } = parsed.data;
-      let email = login.toLowerCase();
-      if (!email.includes("@")) {
-        const { first } = await import("../db.server");
-        const found = await first<{ email: string | null }>(
-          "SELECT email FROM app_users WHERE lower(username) = ? AND active = TRUE LIMIT 1",
-          [email],
+      const normalized = login.trim().toLowerCase();
+      const compact = normalized.replace(/\s+/g, "");
+      const { first } = await import("../db.server");
+
+      const candidateEmails: string[] = [];
+      const addCandidate = (value: string | null | undefined) => {
+        const clean = String(value || "")
+          .trim()
+          .toLowerCase();
+        if (clean && !candidateEmails.includes(clean)) candidateEmails.push(clean);
+      };
+
+      const found = await first<{ email: string | null }>(
+        "SELECT email FROM app_users WHERE active = TRUE AND (" +
+          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ?" +
+          ") LIMIT 1",
+        [normalized, compact, normalized, normalized],
+      );
+      if (found?.email) addCandidate(found.email);
+
+      // If the user typed their linked contact/Google email (stored in owner auth
+      // metadata full_name while app_users uses a synthetic login email), resolve it.
+      if (!found?.email && normalized.includes("@")) {
+        const owner = await first<{ id: string; email: string | null }>(
+          "SELECT id, email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
         );
-        if (!found?.email) return denied();
-        email = found.email;
+        if (owner?.id && owner.email) {
+          try {
+            const { getSupabaseAdmin } = await import("../supabase.server");
+            const ownerAuth = await getSupabaseAdmin().auth.admin.getUserById(owner.id);
+            const metaFullName = String(ownerAuth.data?.user?.user_metadata?.full_name || "")
+              .trim()
+              .toLowerCase();
+            if (metaFullName === normalized) addCandidate(owner.email);
+          } catch {
+            /* ignore metadata lookup errors */
+          }
+        }
+        addCandidate(normalized);
       }
+
+      if (candidateEmails.length === 0) return denied();
+
       const client = await publicAuthClient();
-      const { data, error } = await client.auth.signInWithPassword({ email, password });
-      if (error || !data.session) return denied();
-      return Response.json({
-        access_token: data.session.access_token,
-        refresh_token: data.session.refresh_token,
-      });
+      for (const email of candidateEmails) {
+        const { data, error } = await client.auth.signInWithPassword({ email, password });
+        if (!error && data.session) {
+          return Response.json({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+            mode: "supabase",
+          });
+        }
+      }
+      return denied();
     },
   },
   {

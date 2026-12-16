@@ -60,31 +60,14 @@ type MockSession = {
   user: { id: string; email?: string };
 };
 
-const MOCK_STORAGE_KEY = "playpause.mock.supabase.session";
 let memorySession: MockSession | null = null;
 
 function readMockSession(): MockSession | null {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
-      if (raw) return JSON.parse(raw) as MockSession;
-    }
-  } catch {
-    /* ignore storage errors */
-  }
   return memorySession;
 }
 
 function writeMockSession(session: MockSession | null) {
   memorySession = session;
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      if (session) window.localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(session));
-      else window.localStorage.removeItem(MOCK_STORAGE_KEY);
-    }
-  } catch {
-    /* ignore storage errors */
-  }
 }
 
 function createMockSupabaseClient() {

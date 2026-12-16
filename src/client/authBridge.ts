@@ -1,6 +1,7 @@
 // Bridge between the PLAYPAUSE UI and the hosted authentication service.
-// The app keeps its own login screen; the session itself lives with the
-// platform auth service and is attached to every API request as a bearer token.
+// Supports both real Supabase JWT sessions and server-signed standalone sessions
+// (e.g. published containers running without Supabase server secrets).
+// Standalone bearer tokens are held strictly in JS memory (never localStorage/sessionStorage).
 import { supabase } from "@/integrations/supabase/client";
 
 const lovableOAuthHosts = [
@@ -11,6 +12,30 @@ const lovableOAuthHosts = [
   "gptengineer.run",
 ];
 
+let standaloneAccessToken: string | null = null;
+let standaloneModeActive = false;
+
+export function isSupabaseJwt(token: string | null | undefined): boolean {
+  if (!token || typeof token !== "string") return false;
+  if (token.startsWith("pp1.") || token.startsWith("mock_")) return false;
+  const parts = token.split(".");
+  return parts.length === 3 && parts.every((p) => p.length > 0);
+}
+
+export function isStandaloneSession(): boolean {
+  return standaloneModeActive || Boolean(standaloneAccessToken);
+}
+
+export function setStandaloneMode(active: boolean) {
+  standaloneModeActive = active;
+  if (!active) standaloneAccessToken = null;
+}
+
+export function clearStandaloneSession() {
+  standaloneAccessToken = null;
+  standaloneModeActive = false;
+}
+
 export function usesLovableOAuthBroker(hostname: string) {
   const host = hostname.toLowerCase();
   return (
@@ -20,11 +45,13 @@ export function usesLovableOAuthBroker(hostname: string) {
 }
 
 export async function getAccessToken(): Promise<string | null> {
+  if (standaloneAccessToken) return standaloneAccessToken;
   const { data } = await supabase.auth.getSession();
   return data.session?.access_token ?? null;
 }
 
 export async function authUserId(): Promise<string | null> {
+  if (standaloneAccessToken) return null;
   const { data } = await supabase.auth.getSession();
   return data.session?.user?.id ?? null;
 }
@@ -37,6 +64,7 @@ async function postJson(path: string, body: unknown) {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify(body),
   });
   const payload = await response.json().catch(() => ({}));
@@ -44,14 +72,56 @@ async function postJson(path: string, body: unknown) {
   return payload;
 }
 
-// Username (or email) + password sign-in; the server resolves the username.
-export async function signInWithUsername(login: string, password: string) {
-  const tokens = await postJson("/api/public/auth/login", { login, password });
+export async function applyAuthTokens(tokens: {
+  access_token: string;
+  refresh_token: string;
+  mode?: string;
+}): Promise<"supabase" | "standalone"> {
+  if (!tokens?.access_token) {
+    throw new Error("Authentication response did not include a session token.");
+  }
+  if (tokens.mode === "standalone" || !isSupabaseJwt(tokens.access_token)) {
+    standaloneAccessToken = tokens.access_token;
+    standaloneModeActive = true;
+    return "standalone";
+  }
+  standaloneAccessToken = null;
+  standaloneModeActive = false;
   const { error } = await supabase.auth.setSession({
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
   });
   if (error) throw new Error(error.message);
+  return "supabase";
+}
+
+// Username, display name, or email + password sign-in; resolved on the server.
+export async function signInWithUsername(login: string, password: string) {
+  const tokens = await postJson("/api/public/auth/login", { login, password });
+  return applyAuthTokens(tokens);
+}
+
+export interface GoogleOAuthUrlResponse {
+  mode: "oauth_popup" | "supabase" | "unconfigured";
+  url?: string;
+  redirectUri?: string;
+  message?: string;
+}
+
+export async function requestGoogleOAuthUrl(): Promise<GoogleOAuthUrlResponse> {
+  const response = await fetch("/api/public/auth/google/url", {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload?.message || "Could not start Google Sign-In.");
+  return payload as GoogleOAuthUrlResponse;
+}
+
+export async function completeGoogleOAuthSession(): Promise<"supabase" | "standalone"> {
+  const tokens = await postJson("/api/public/auth/google/session", {});
+  return applyAuthTokens(tokens);
 }
 
 export async function setupOwnerAccount(username: string, displayName: string, password: string) {
@@ -87,5 +157,12 @@ export async function updateOwnEmail(email: string) {
 }
 
 export async function signOutEverywhere() {
-  await supabase.auth.signOut();
+  const token = standaloneAccessToken;
+  clearStandaloneSession();
+  await fetch("/api/public/logout", {
+    method: "POST",
+    credentials: "include",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  }).catch(() => {});
+  await supabase.auth.signOut().catch(() => {});
 }
