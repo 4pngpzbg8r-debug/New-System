@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
@@ -17,9 +17,9 @@ import {
   X,
   ZoomIn,
   ZoomOut,
-} from 'lucide-react';
+} from "lucide-react";
 
-export type TableStatus = 'available' | 'occupied' | 'reserved';
+export type TableStatus = "available" | "occupied" | "reserved";
 
 export interface CafeTable {
   id: string;
@@ -47,9 +47,9 @@ export interface Cafe3DFloorPlanProps {
   selectedTableId?: string;
   onSelectTable?: (table: CafeTable) => void;
   onUpdateTables?: (tables: CafeTable[]) => void;
-  lang?: 'ar' | 'en';
+  lang?: "ar" | "en";
   /** Optional POS integration callbacks & permissions */
-  statusFilter?: 'all' | 'free' | 'occupied' | 'reserved';
+  statusFilter?: "all" | "free" | "occupied" | "reserved";
   canEditLayout?: boolean;
   editLayoutMode?: boolean;
   onToggleEditLayout?: (next: boolean) => void;
@@ -102,24 +102,24 @@ const INITIAL_TABLES: CafeTable[] = DEFAULT_3D_TABLE_SLOTS.map((slot, idx) => ({
   yPercent: slot.yPercent,
   seats: 4,
   rotation: 0,
-  status: 'available',
+  status: "available",
   active: true,
 }));
 
-const ACTIVE_ORDER_STATES = ['open', 'sent', 'preparing', 'ready', 'served'];
+const ACTIVE_ORDER_STATES = ["open", "sent", "preparing", "ready", "served"];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
 function tableNumericOrder(table: any, fallbackIndex: number): number {
-  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? '').trim();
+  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? "").trim();
   const match = raw.match(/(\d+)/);
   return match ? Number(match[1]) : fallbackIndex + 1;
 }
 
 function tableShortLabel(table: any, fallbackIndex: number): string {
-  const raw = String(table?.label ?? table?.tableNumber ?? table?.id ?? '').trim();
+  const raw = String(table?.label ?? table?.tableNumber ?? table?.id ?? "").trim();
   if (/^\d+$/.test(raw)) return `T${raw}`;
   const match = raw.match(/^(?:table|طاولة|t)\s*#?\s*(\d+)$/i);
   if (match) return `T${match[1]}`;
@@ -134,7 +134,7 @@ export function mapPosTablesTo3DFloor(params: {
   tables: any[];
   orderMap: Map<number, any>;
   reservedSet: Set<number>;
-  statusFilter?: 'all' | 'free' | 'occupied' | 'reserved';
+  statusFilter?: "all" | "free" | "occupied" | "reserved";
   currency: string;
   editLayoutMode?: boolean;
   draftPositions?: Record<number, { posX: number; posY: number }>;
@@ -144,7 +144,7 @@ export function mapPosTablesTo3DFloor(params: {
     tables,
     orderMap,
     reservedSet,
-    statusFilter = 'all',
+    statusFilter = "all",
     currency,
     editLayoutMode = false,
     draftPositions,
@@ -172,32 +172,37 @@ export function mapPosTablesTo3DFloor(params: {
       Number.isFinite(Number(savedY)) &&
       Number(savedY) > 0;
 
-    const xPercent = draft && Number.isFinite(draft.posX)
-      ? clamp(draft.posX, 8, 92)
-      : hasSavedPos
-        ? clamp(Number(savedX), 8, 92)
-        : slot.xPercent;
-    const yPercent = draft && Number.isFinite(draft.posY)
-      ? clamp(draft.posY, 34, 84)
-      : hasSavedPos
-        ? clamp(Number(savedY), 34, 84)
-        : slot.yPercent;
+    const xPercent =
+      draft && Number.isFinite(draft.posX)
+        ? clamp(draft.posX, 8, 92)
+        : hasSavedPos
+          ? clamp(Number(savedX), 8, 92)
+          : slot.xPercent;
+    const yPercent =
+      draft && Number.isFinite(draft.posY)
+        ? clamp(draft.posY, 34, 84)
+        : hasSavedPos
+          ? clamp(Number(savedY), 34, 84)
+          : slot.yPercent;
 
     const optOrder = orderMap.get(tid);
     const occupied = optOrder
       ? Boolean(ACTIVE_ORDER_STATES.includes(optOrder.status) && (optOrder.items?.length || 0) > 0)
-      : Boolean(table.status === 'occupied' || table.occupied);
+      : Boolean(table.status === "occupied" || table.occupied);
     const isActive = table.active !== false;
     const isReserved = !occupied && isActive && (reservedSet.has(tid) || Boolean(table.reserved));
-    const status: TableStatus = occupied ? 'occupied' : isReserved ? 'reserved' : 'available';
-    const filterKey = status === 'available' ? 'free' : status;
-    const matchesFilter = statusFilter === 'all' || statusFilter === filterKey;
+    const status: TableStatus = occupied ? "occupied" : isReserved ? "reserved" : "available";
+    const filterKey = status === "available" ? "free" : status;
+    const matchesFilter = statusFilter === "all" || statusFilter === filterKey;
 
     const orderTotal = optOrder
       ? Number(optOrder.totalMinor || 0)
       : Number(table.orderTotalMinor ?? table.activeOrderTotalMinor ?? table.orderDueMinor ?? 0);
     const itemCount = optOrder
-      ? (optOrder.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0)
+      ? (optOrder.items || []).reduce(
+          (sum: number, item: any) => sum + Number(item.quantity || 0),
+          0,
+        )
       : Number(table.activeOrderItemCount || 0);
 
     return {
@@ -220,12 +225,12 @@ export function mapPosTablesTo3DFloor(params: {
 }
 
 export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
-  floorImageSrc = '/cafe-3d-floorplan.jpg',
+  floorImageSrc = "/cafe-3d-floorplan.jpg",
   tables: externalTables,
   selectedTableId: externalSelectedId,
   onSelectTable,
   onUpdateTables,
-  lang = 'ar',
+  lang = "ar",
   canEditLayout = true,
   editLayoutMode: externalEditMode,
   onToggleEditLayout,
@@ -237,12 +242,12 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   onResetLayout,
   onOpenTableManager,
   fmt,
-  currency = 'EGP',
+  currency = "EGP",
   layoutBusy = false,
 }) => {
   const isControlledTables = Array.isArray(externalTables);
   const [internalTables, setInternalTables] = useState<CafeTable[]>(INITIAL_TABLES);
-  const [internalSelectedId, setInternalSelectedId] = useState<string>('T1');
+  const [internalSelectedId, setInternalSelectedId] = useState<string>("T1");
   const [internalCustomizeMode, setInternalCustomizeMode] = useState<boolean>(false);
   const [rotationsById, setRotationsById] = useState<Record<string, number>>({});
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -252,7 +257,9 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState<boolean>(false);
-  const panStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
+  const panStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(
+    null,
+  );
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const dragMovedRef = useRef<boolean>(false);
@@ -287,11 +294,11 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
   const activeTables = useMemo(() => tables.filter((t) => t.active !== false), [tables]);
   const totalCount = activeTables.length;
-  const occupiedCount = activeTables.filter((t) => t.status === 'occupied').length;
-  const availableCount = activeTables.filter((t) => t.status === 'available').length;
-  const reservedCount = activeTables.filter((t) => t.status === 'reserved').length;
+  const occupiedCount = activeTables.filter((t) => t.status === "occupied").length;
+  const availableCount = activeTables.filter((t) => t.status === "available").length;
+  const reservedCount = activeTables.filter((t) => t.status === "reserved").length;
 
-  const isAr = lang === 'ar';
+  const isAr = lang === "ar";
 
   const syncTables = (next: CafeTable[]) => {
     if (!isControlledTables) setInternalTables(next);
@@ -307,10 +314,10 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const handleCycleStatus = (table: CafeTable) => {
     if (table.active === false) return;
     if (onToggleReserve) {
-      if (table.status !== 'occupied') onToggleReserve(table);
+      if (table.status !== "occupied") onToggleReserve(table);
       return;
     }
-    const order: TableStatus[] = ['available', 'occupied', 'reserved'];
+    const order: TableStatus[] = ["available", "occupied", "reserved"];
     const nextStatus = order[(order.indexOf(table.status) + 1) % order.length]!;
     syncTables(tables.map((t) => (t.id === table.id ? { ...t, status: nextStatus } : t)));
   };
@@ -349,7 +356,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       yPercent: 58,
       seats: 4,
       rotation: 0,
-      status: 'available',
+      status: "available",
       active: true,
     };
     const next = [...tables, newTable];
@@ -376,7 +383,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       return;
     }
     syncTables(INITIAL_TABLES);
-    setInternalSelectedId('T1');
+    setInternalSelectedId("T1");
   };
 
   const handleSaveLayout = () => {
@@ -406,7 +413,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   // Drag table in Customize Mode OR pan canvas when zoomed in
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (draggingId || zoom <= 1 || isCustomizeMode) return;
-    if ((e.target as HTMLElement).closest('button, .pp-3d-node, .pp-3d-popover')) return;
+    if ((e.target as HTMLElement).closest("button, .pp-3d-node, .pp-3d-popover")) return;
     setIsPanning(true);
     panStartRef.current = { x: e.clientX, y: e.clientY, originX: pan.x, originY: pan.y };
     try {
@@ -424,7 +431,9 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       const y = clamp(((e.clientY - rect.top) / rect.height) * 100, 34, 84);
       dragMovedRef.current = true;
       const next = tables.map((t) =>
-        t.id === draggingId ? { ...t, xPercent: Number(x.toFixed(1)), yPercent: Number(y.toFixed(1)) } : t,
+        t.id === draggingId
+          ? { ...t, xPercent: Number(x.toFixed(1)), yPercent: Number(y.toFixed(1)) }
+          : t,
       );
       syncTables(next);
       return;
@@ -464,16 +473,16 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
   const getStatusLabel = (status: TableStatus) => {
     if (!isAr) {
-      return status === 'available' ? 'Available' : status === 'occupied' ? 'Occupied' : 'Reserved';
+      return status === "available" ? "Available" : status === "occupied" ? "Occupied" : "Reserved";
     }
-    return status === 'available' ? 'متاح' : status === 'occupied' ? 'مشغول' : 'محجوز';
+    return status === "available" ? "متاح" : status === "occupied" ? "مشغول" : "محجوز";
   };
 
   return (
     <section
-      dir={isAr ? 'rtl' : 'ltr'}
+      dir={isAr ? "rtl" : "ltr"}
       className="pp-3d-floor-section"
-      aria-label={isAr ? 'مخطط المقهى ثلاثي الأبعاد التفاعلي' : 'Interactive 3D Café Floor Plan'}
+      aria-label={isAr ? "مخطط المقهى ثلاثي الأبعاد التفاعلي" : "Interactive 3D Café Floor Plan"}
     >
       {/* Top Liquid-Glass Status & Customization Bar */}
       <div className="pp-3d-topbar">
@@ -482,26 +491,26 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           <span className="pp-3d-counter tone-total">
             <LayoutGrid size={13} />
             <b className="tabular-nums">{totalCount}</b>
-            <span>{isAr ? 'طاولة إجمالاً' : 'Tables Total'}</span>
+            <span>{isAr ? "طاولة إجمالاً" : "Tables Total"}</span>
           </span>
 
           <span className="pp-3d-counter tone-occupied">
             <i className="pp-3d-dot is-pulse" aria-hidden="true" />
             <b className="tabular-nums">{occupiedCount}</b>
-            <span>{isAr ? 'مشغولة' : 'Occupied'}</span>
+            <span>{isAr ? "مشغولة" : "Occupied"}</span>
           </span>
 
           <span className="pp-3d-counter tone-available">
             <i className="pp-3d-dot" aria-hidden="true" />
             <b className="tabular-nums">{availableCount}</b>
-            <span>{isAr ? 'متاحة' : 'Available'}</span>
+            <span>{isAr ? "متاحة" : "Available"}</span>
           </span>
 
           {reservedCount > 0 && (
             <span className="pp-3d-counter tone-reserved">
               <i className="pp-3d-dot" aria-hidden="true" />
               <b className="tabular-nums">{reservedCount}</b>
-              <span>{isAr ? 'محجوزة' : 'Reserved'}</span>
+              <span>{isAr ? "محجوزة" : "Reserved"}</span>
             </span>
           )}
         </div>
@@ -511,9 +520,9 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           {canEditLayout && (
             <>
               <div className="pp-3d-title-hint">
-                <span>{isAr ? 'تخصيص الطاولات' : 'Customize Layout'}</span>
+                <span>{isAr ? "تخصيص الطاولات" : "Customize Layout"}</span>
                 <span aria-hidden="true">•</span>
-                <small>{isAr ? 'Customize Layout' : 'تخصيص الطاولات'}</small>
+                <small>{isAr ? "Customize Layout" : "تخصيص الطاولات"}</small>
               </div>
 
               <button
@@ -523,20 +532,24 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 onClick={handleAddTable}
               >
                 <Plus size={14} className="pp-3d-ic-blue" />
-                <span>{isAr ? 'إضافة طاولة' : 'Add Table'}</span>
+                <span>{isAr ? "إضافة طاولة" : "Add Table"}</span>
               </button>
 
               <button
                 type="button"
-                className={`pp-3d-btn${isCustomizeMode ? ' is-active' : ''}`}
+                className={`pp-3d-btn${isCustomizeMode ? " is-active" : ""}`}
                 disabled={layoutBusy}
                 onClick={() => setCustomizeMode(!isCustomizeMode)}
               >
                 <Pencil size={13} />
                 <span>
                   {isCustomizeMode
-                    ? (isAr ? 'وضع التعديل مفعل' : 'Editing On')
-                    : (isAr ? 'تعديل المخطط' : 'Edit Layout')}
+                    ? isAr
+                      ? "وضع التعديل مفعل"
+                      : "Editing On"
+                    : isAr
+                      ? "تعديل المخطط"
+                      : "Edit Layout"}
                 </span>
               </button>
 
@@ -547,10 +560,10 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                     className="pp-3d-btn"
                     disabled={layoutBusy}
                     onClick={handleResetLayout}
-                    title={isAr ? 'إعادة ضبط التوزيع الافتراضي' : 'Reset default layout'}
+                    title={isAr ? "إعادة ضبط التوزيع الافتراضي" : "Reset default layout"}
                   >
                     <RotateCcw size={13} />
-                    <span>{isAr ? 'ضبط' : 'Reset'}</span>
+                    <span>{isAr ? "ضبط" : "Reset"}</span>
                   </button>
 
                   <button
@@ -560,7 +573,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                     onClick={handleSaveLayout}
                   >
                     <Check size={14} />
-                    <span>{isAr ? 'حفظ' : 'Save'}</span>
+                    <span>{isAr ? "حفظ" : "Save"}</span>
                   </button>
                 </>
               )}
@@ -571,24 +584,28 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   className="pp-3d-btn"
                   disabled={layoutBusy}
                   onClick={onOpenTableManager}
-                  title={isAr ? 'إعداد الطاولات' : 'Manage Tables'}
+                  title={isAr ? "إعداد الطاولات" : "Manage Tables"}
                 >
                   <Settings2 size={14} />
-                  <span>{isAr ? 'إدارة' : 'Manage'}</span>
+                  <span>{isAr ? "إدارة" : "Manage"}</span>
                 </button>
               )}
             </>
           )}
 
           {/* Compact Zoom Controls for Touchscreens (never blocks mouse wheel) */}
-          <div className="pp-3d-zoom-group" role="group" aria-label={isAr ? 'تكبير وتصغير المخطط' : 'Floor plan zoom'}>
+          <div
+            className="pp-3d-zoom-group"
+            role="group"
+            aria-label={isAr ? "تكبير وتصغير المخطط" : "Floor plan zoom"}
+          >
             <button
               type="button"
               className="pp-3d-icon-btn"
               onClick={() => adjustZoom(-0.2)}
               disabled={zoom <= 1}
-              aria-label={isAr ? 'تصغير' : 'Zoom out'}
-              title={isAr ? 'تصغير' : 'Zoom out'}
+              aria-label={isAr ? "تصغير" : "Zoom out"}
+              title={isAr ? "تصغير" : "Zoom out"}
             >
               <ZoomOut size={14} />
             </button>
@@ -598,8 +615,8 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               className="pp-3d-icon-btn"
               onClick={() => adjustZoom(0.2)}
               disabled={zoom >= 1.85}
-              aria-label={isAr ? 'تكبير' : 'Zoom in'}
-              title={isAr ? 'تكبير' : 'Zoom in'}
+              aria-label={isAr ? "تكبير" : "Zoom in"}
+              title={isAr ? "تكبير" : "Zoom in"}
             >
               <ZoomIn size={14} />
             </button>
@@ -608,8 +625,8 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 type="button"
                 className="pp-3d-icon-btn"
                 onClick={resetView}
-                aria-label={isAr ? 'إعادة ضبط العرض' : 'Reset zoom'}
-                title={isAr ? 'إعادة ضبط العرض' : 'Reset zoom'}
+                aria-label={isAr ? "إعادة ضبط العرض" : "Reset zoom"}
+                title={isAr ? "إعادة ضبط العرض" : "Reset zoom"}
               >
                 <Maximize2 size={13} />
               </button>
@@ -626,7 +643,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
         onPointerLeave={handleStagePointerUp}
-        className={`pp-3d-stage${zoom > 1 && !isCustomizeMode ? (isPanning ? ' is-panning' : ' is-pannable') : ''}${isCustomizeMode ? ' is-customizing' : ''}`}
+        className={`pp-3d-stage${zoom > 1 && !isCustomizeMode ? (isPanning ? " is-panning" : " is-pannable") : ""}${isCustomizeMode ? " is-customizing" : ""}`}
       >
         <div
           ref={canvasRef}
@@ -657,9 +674,9 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
             const isDraggingThis = draggingId === table.id;
             const showPopoverBelow = table.yPercent < 42;
             const popoverAlignClass =
-              table.xPercent < 20 ? ' align-start' : table.xPercent > 80 ? ' align-end' : '';
+              table.xPercent < 20 ? " align-start" : table.xPercent > 80 ? " align-end" : "";
             const statusText = getStatusLabel(table.status);
-            const hasTotal = table.status === 'occupied' && Number(table.orderTotal || 0) > 0;
+            const hasTotal = table.status === "occupied" && Number(table.orderTotal || 0) > 0;
 
             return (
               <div
@@ -690,32 +707,34 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 tabIndex={table.active === false ? -1 : 0}
                 aria-pressed={isSelected}
                 aria-disabled={table.active === false}
-                aria-label={`${isAr ? 'طاولة' : 'Table'} ${table.label} — ${statusText}${hasTotal && fmt ? ` · ${fmt(table.orderTotal!, table.currency || currency)}` : ''}`}
+                aria-label={`${isAr ? "طاولة" : "Table"} ${table.label} — ${statusText}${hasTotal && fmt ? ` · ${fmt(table.orderTotal!, table.currency || currency)}` : ""}`}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     handleSelect(table);
                   }
                 }}
-                className={`pp-3d-node status-${table.status}${isSelected ? ' is-selected' : ''}${table.dimmed ? ' is-dimmed' : ''}${isCustomizeMode ? ' is-draggable' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
+                className={`pp-3d-node status-${table.status}${isSelected ? " is-selected" : ""}${table.dimmed ? " is-dimmed" : ""}${isCustomizeMode ? " is-draggable" : ""}${isDraggingThis ? " is-dragging" : ""}`}
               >
                 {/* Floating Liquid-Glass Quick-Edit Popover in Customize Mode */}
                 {isSelected && isCustomizeMode && (
                   <div
-                    dir={isAr ? 'rtl' : 'ltr'}
+                    dir={isAr ? "rtl" : "ltr"}
                     onPointerDown={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => e.stopPropagation()}
-                    className={`pp-3d-popover${showPopoverBelow ? ' is-below' : ''}${popoverAlignClass}`}
+                    className={`pp-3d-popover${showPopoverBelow ? " is-below" : ""}${popoverAlignClass}`}
                   >
                     <div className="pp-3d-popover-head">
                       <span className="tabular-nums">
-                        {isAr ? `${table.seats} كراسي • ${table.seats} Seats` : `${table.seats} Seats`}
+                        {isAr
+                          ? `${table.seats} كراسي • ${table.seats} Seats`
+                          : `${table.seats} Seats`}
                       </span>
                       <button
                         type="button"
                         className="pp-3d-pop-close"
                         onClick={() => setCustomizeMode(false)}
-                        aria-label={isAr ? 'إغلاق' : 'Close'}
+                        aria-label={isAr ? "إغلاق" : "Close"}
                       >
                         <X size={13} />
                       </button>
@@ -726,8 +745,8 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                         type="button"
                         className="pp-3d-pop-icon"
                         onClick={() => handleRotateTable(table)}
-                        title={isAr ? 'تدوير الطاولة 45°' : 'Rotate table 45°'}
-                        aria-label={isAr ? 'تدوير الطاولة' : 'Rotate table'}
+                        title={isAr ? "تدوير الطاولة 45°" : "Rotate table 45°"}
+                        aria-label={isAr ? "تدوير الطاولة" : "Rotate table"}
                       >
                         <RotateCw size={13} />
                       </button>
@@ -735,7 +754,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                       <button
                         type="button"
                         className="pp-3d-pop-status"
-                        disabled={table.status === 'occupied' && Boolean(onToggleReserve)}
+                        disabled={table.status === "occupied" && Boolean(onToggleReserve)}
                         onClick={() => handleCycleStatus(table)}
                       >
                         {statusText}
@@ -744,10 +763,10 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                       <button
                         type="button"
                         className="pp-3d-pop-del"
-                        disabled={tables.length <= 1 || table.status === 'occupied'}
+                        disabled={tables.length <= 1 || table.status === "occupied"}
                         onClick={() => handleDeleteSelected(table)}
-                        title={isAr ? 'حذف الطاولة' : 'Delete table'}
-                        aria-label={isAr ? 'حذف الطاولة' : 'Delete table'}
+                        title={isAr ? "حذف الطاولة" : "Delete table"}
+                        aria-label={isAr ? "حذف الطاولة" : "Delete table"}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -760,7 +779,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                         onClick={() => handleSeatsDelta(table, 1)}
                       >
                         <Plus size={12} />
-                        <span>{isAr ? 'إضافة كرسي' : 'Add Seat'}</span>
+                        <span>{isAr ? "إضافة كرسي" : "Add Seat"}</span>
                       </button>
                       <button
                         type="button"
@@ -774,14 +793,18 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 )}
 
                 {/* Floating Status Pill Tag */}
-                <div className={`pp-3d-pill status-${table.status}${isSelected ? ' is-selected' : ''}`}>
+                <div
+                  className={`pp-3d-pill status-${table.status}${isSelected ? " is-selected" : ""}`}
+                >
                   {isCustomizeMode && <Move size={11} className="pp-3d-pill-drag-ic" />}
-                  <span className="pp-3d-pill-code" dir="ltr">{table.label}</span>
-                  <span className="pp-3d-pill-sep" aria-hidden="true">•</span>
+                  <span className="pp-3d-pill-code" dir="ltr">
+                    {table.label}
+                  </span>
+                  <span className="pp-3d-pill-sep" aria-hidden="true">
+                    •
+                  </span>
                   <span className="pp-3d-pill-state">
-                    {isSelected
-                      ? (isAr ? 'محددة' : 'SELECTED')
-                      : statusText}
+                    {isSelected ? (isAr ? "محددة" : "SELECTED") : statusText}
                   </span>
                   {hasTotal && fmt && (
                     <span className="pp-3d-pill-total tabular-nums">
@@ -792,7 +815,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
                 {/* Interactive Glowing Selection Ring Over 3D Table */}
                 <div
-                  className={`pp-3d-ring${isSelected ? ' is-selected' : ''}`}
+                  className={`pp-3d-ring${isSelected ? " is-selected" : ""}`}
                   style={{ transform: `rotate(${table.rotation}deg)` }}
                 >
                   {isSelected && (
@@ -810,17 +833,17 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         </div>
 
         {/* Bottom Subtle Integration Helper Bar */}
-        <div className="pp-3d-helper-bar" dir={isAr ? 'rtl' : 'ltr'}>
+        <div className="pp-3d-helper-bar" dir={isAr ? "rtl" : "ltr"}>
           <div className="pp-3d-helper-pill">
             <Sparkles size={13} className="pp-3d-ic-blue" />
             <span>
               {isCustomizeMode
-                ? (isAr
-                  ? 'اسحب أي طاولة لتعديل موقعها • اضغط حفظ لاعتماد التخطيط'
-                  : 'Drag any table to reposition • Click Save to persist layout')
-                : (isAr
-                  ? 'اضغط على أي طاولة لفتح فاتورتها • اضغط مرتين لتبديل الحجز'
-                  : 'Tap any table to open its invoice • Double-click to toggle reservation')}
+                ? isAr
+                  ? "اسحب أي طاولة لتعديل موقعها • اضغط حفظ لاعتماد التخطيط"
+                  : "Drag any table to reposition • Click Save to persist layout"
+                : isAr
+                  ? "اضغط على أي طاولة لفتح فاتورتها • اضغط مرتين لتبديل الحجز"
+                  : "Tap any table to open its invoice • Double-click to toggle reservation"}
             </span>
           </div>
 
@@ -829,7 +852,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               <Users size={13} className="pp-3d-ic-green" />
               <strong dir="ltr">{selectedTable.label}</strong>
               <span className="tabular-nums">
-                ({selectedTable.seats} {isAr ? 'مقاعد' : 'seats'})
+                ({selectedTable.seats} {isAr ? "مقاعد" : "seats"})
               </span>
             </div>
           )}
@@ -842,38 +865,46 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           <div className="inline-actions" style={{ gap: 10 }}>
             <span
               className={`badge badge-${
-                selectedTable.status === 'occupied'
-                  ? 'danger'
-                  : selectedTable.status === 'reserved'
-                    ? 'warning'
-                    : 'success'
+                selectedTable.status === "occupied"
+                  ? "danger"
+                  : selectedTable.status === "reserved"
+                    ? "warning"
+                    : "success"
               }`}
             >
               <Coffee size={13} />
               {isAr ? `طاولة ${selectedTable.label}` : `Table ${selectedTable.label}`}
             </span>
             <span className="pp-3d-sel-desc tabular-nums">
-              {selectedTable.status === 'occupied'
-                ? (isAr
-                  ? `فاتورة مفتوحة · ${selectedTable.itemCount || 0} أصناف${fmt && selectedTable.orderTotal ? ` · ${fmt(selectedTable.orderTotal, selectedTable.currency || currency)}` : ''}`
-                  : `Open invoice · ${selectedTable.itemCount || 0} items${fmt && selectedTable.orderTotal ? ` · ${fmt(selectedTable.orderTotal, selectedTable.currency || currency)}` : ''}`)
-                : selectedTable.status === 'reserved'
-                  ? (isAr ? 'طاولة محجوزة حالياً' : 'Currently reserved')
-                  : (isAr ? 'طاولة متاحة لطلب جديد' : 'Available for a new order')}
+              {selectedTable.status === "occupied"
+                ? isAr
+                  ? `فاتورة مفتوحة · ${selectedTable.itemCount || 0} أصناف${fmt && selectedTable.orderTotal ? ` · ${fmt(selectedTable.orderTotal, selectedTable.currency || currency)}` : ""}`
+                  : `Open invoice · ${selectedTable.itemCount || 0} items${fmt && selectedTable.orderTotal ? ` · ${fmt(selectedTable.orderTotal, selectedTable.currency || currency)}` : ""}`
+                : selectedTable.status === "reserved"
+                  ? isAr
+                    ? "طاولة محجوزة حالياً"
+                    : "Currently reserved"
+                  : isAr
+                    ? "طاولة متاحة لطلب جديد"
+                    : "Available for a new order"}
             </span>
           </div>
 
-          {selectedTable.status !== 'occupied' && (
+          {selectedTable.status !== "occupied" && (
             <button
               type="button"
-              className={`btn ${selectedTable.status === 'reserved' ? 'btn-secondary' : 'btn-quiet'}`}
-              style={{ minHeight: 36, padding: '6px 14px', fontSize: '0.78rem' }}
+              className={`btn ${selectedTable.status === "reserved" ? "btn-secondary" : "btn-quiet"}`}
+              style={{ minHeight: 36, padding: "6px 14px", fontSize: "0.78rem" }}
               onClick={() => handleCycleStatus(selectedTable)}
             >
               <Bookmark size={14} />
-              {selectedTable.status === 'reserved'
-                ? (isAr ? 'إلغاء الحجز' : 'Release Reservation')
-                : (isAr ? 'حجز الطاولة' : 'Reserve Table')}
+              {selectedTable.status === "reserved"
+                ? isAr
+                  ? "إلغاء الحجز"
+                  : "Release Reservation"
+                : isAr
+                  ? "حجز الطاولة"
+                  : "Reserve Table"}
             </button>
           )}
         </div>

@@ -94,7 +94,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { property: "og:title", content: "PLAYPAUSE — Business Operating System" },
       {
         property: "og:description",
-        content: "WHERE KIDS PLAY AND PARENTS PAUSE — tickets, café POS, memberships, inventory and shifts in one system.",
+        content:
+          "WHERE KIDS PLAY AND PARENTS PAUSE — tickets, café POS, memberships, inventory and shifts in one system.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

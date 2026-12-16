@@ -1,14 +1,14 @@
-import { api, ApiError, idempotencyKey } from './api.js';
+import { api, ApiError, idempotencyKey } from "./api.js";
 
-const STORAGE_KEY = 'PLAYPAUSE_OFFLINE_QUEUE_V1';
+const STORAGE_KEY = "PLAYPAUSE_OFFLINE_QUEUE_V1";
 
-export type SafeQueuedKind = 'ticket_notes' | 'team_message' | 'cafe_tables';
+export type SafeQueuedKind = "ticket_notes" | "team_message" | "cafe_tables";
 
 export interface QueuedOperation {
   id: string;
   kind: SafeQueuedKind;
   endpoint: string;
-  method: 'POST' | 'PATCH' | 'PUT';
+  method: "POST" | "PATCH" | "PUT";
   body: unknown;
   idempotencyKey: string;
   createdAt: string;
@@ -16,7 +16,7 @@ export interface QueuedOperation {
 }
 
 export function readOfflineQueue(): QueuedOperation[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -28,7 +28,7 @@ export function readOfflineQueue(): QueuedOperation[] {
 }
 
 function writeOfflineQueue(items: QueuedOperation[]) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
   } catch {
@@ -36,7 +36,9 @@ function writeOfflineQueue(items: QueuedOperation[]) {
   }
 }
 
-export function enqueueSafeOperation(op: Omit<QueuedOperation, 'id' | 'idempotencyKey' | 'createdAt'>): QueuedOperation {
+export function enqueueSafeOperation(
+  op: Omit<QueuedOperation, "id" | "idempotencyKey" | "createdAt">,
+): QueuedOperation {
   const entry: QueuedOperation = {
     ...op,
     id: idempotencyKey(),
@@ -50,13 +52,23 @@ export function enqueueSafeOperation(op: Omit<QueuedOperation, 'id' | 'idempoten
 }
 
 export function isOfflineTransportError(error: unknown): boolean {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
-  if (error instanceof ApiError) return error.status >= 500 || error.status === 0 || error.code === 'database_unavailable' || error.code === 'upstream_unavailable';
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (error instanceof ApiError)
+    return (
+      error.status >= 500 ||
+      error.status === 0 ||
+      error.code === "database_unavailable" ||
+      error.code === "upstream_unavailable"
+    );
   if (error instanceof TypeError) return true;
   return false;
 }
 
-export async function flushOfflineQueue(): Promise<{ flushed: number; remaining: number; droppedConflicts: number }> {
+export async function flushOfflineQueue(): Promise<{
+  flushed: number;
+  remaining: number;
+  droppedConflicts: number;
+}> {
   const queue = readOfflineQueue();
   if (!queue.length) return { flushed: 0, remaining: 0, droppedConflicts: 0 };
   const remaining: QueuedOperation[] = [];
@@ -68,7 +80,7 @@ export async function flushOfflineQueue(): Promise<{ flushed: number; remaining:
     try {
       await api(op.endpoint, {
         method: op.method,
-        headers: { 'Idempotency-Key': op.idempotencyKey },
+        headers: { "Idempotency-Key": op.idempotencyKey },
         body: JSON.stringify(op.body),
       });
       flushed++;

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef } from "react";
 import {
   Plus,
   Pencil,
@@ -11,9 +11,9 @@ import {
   LayoutGrid,
   Sparkles,
   X,
-} from 'lucide-react';
+} from "lucide-react";
 
-export type TableStatus = 'available' | 'occupied' | 'reserved';
+export type TableStatus = "available" | "occupied" | "reserved";
 
 export interface CafeTable {
   id: string;
@@ -33,40 +33,200 @@ interface Cafe3DFloorPlanProps {
   selectedTableId?: string;
   onSelectTable?: (table: CafeTable) => void;
   onUpdateTables?: (tables: CafeTable[]) => void;
-  lang?: 'ar' | 'en';
+  lang?: "ar" | "en";
 }
 
 const INITIAL_TABLES: CafeTable[] = [
   // Row 1: T1 - T8
-  { id: 'T1', label: 'T1', row: 1, xPercent: 16.0, yPercent: 45.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T2', label: 'T2', row: 1, xPercent: 25.8, yPercent: 45.5, seats: 4, rotation: 0, status: 'reserved' },
-  { id: 'T3', label: 'T3', row: 1, xPercent: 35.6, yPercent: 45.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 3, orderTotal: 295 },
-  { id: 'T4', label: 'T4', row: 1, xPercent: 45.4, yPercent: 45.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 4, orderTotal: 780.9 },
-  { id: 'T5', label: 'T5', row: 1, xPercent: 55.2, yPercent: 45.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T6', label: 'T6', row: 1, xPercent: 65.0, yPercent: 45.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 2, orderTotal: 190 },
-  { id: 'T7', label: 'T7', row: 1, xPercent: 74.8, yPercent: 45.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T8', label: 'T8', row: 1, xPercent: 84.2, yPercent: 45.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 4, orderTotal: 420 },
+  {
+    id: "T1",
+    label: "T1",
+    row: 1,
+    xPercent: 16.0,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T2",
+    label: "T2",
+    row: 1,
+    xPercent: 25.8,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "reserved",
+  },
+  {
+    id: "T3",
+    label: "T3",
+    row: 1,
+    xPercent: 35.6,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 3,
+    orderTotal: 295,
+  },
+  {
+    id: "T4",
+    label: "T4",
+    row: 1,
+    xPercent: 45.4,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 4,
+    orderTotal: 780.9,
+  },
+  {
+    id: "T5",
+    label: "T5",
+    row: 1,
+    xPercent: 55.2,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T6",
+    label: "T6",
+    row: 1,
+    xPercent: 65.0,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 2,
+    orderTotal: 190,
+  },
+  {
+    id: "T7",
+    label: "T7",
+    row: 1,
+    xPercent: 74.8,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T8",
+    label: "T8",
+    row: 1,
+    xPercent: 84.2,
+    yPercent: 45.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 4,
+    orderTotal: 420,
+  },
 
   // Row 2: T9 - T16
-  { id: 'T9', label: 'T9', row: 2, xPercent: 14.8, yPercent: 68.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T10', label: 'T10', row: 2, xPercent: 24.8, yPercent: 68.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 2, orderTotal: 210 },
-  { id: 'T11', label: 'T11', row: 2, xPercent: 35.0, yPercent: 68.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T12', label: 'T12', row: 2, xPercent: 45.0, yPercent: 68.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 3, orderTotal: 340 },
-  { id: 'T13', label: 'T13', row: 2, xPercent: 55.2, yPercent: 68.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T14', label: 'T14', row: 2, xPercent: 65.4, yPercent: 68.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 4, orderTotal: 510 },
-  { id: 'T15', label: 'T15', row: 2, xPercent: 75.6, yPercent: 68.5, seats: 4, rotation: 0, status: 'available' },
-  { id: 'T16', label: 'T16', row: 2, xPercent: 85.8, yPercent: 68.5, seats: 4, rotation: 0, status: 'occupied', guestCount: 2, orderTotal: 165 },
+  {
+    id: "T9",
+    label: "T9",
+    row: 2,
+    xPercent: 14.8,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T10",
+    label: "T10",
+    row: 2,
+    xPercent: 24.8,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 2,
+    orderTotal: 210,
+  },
+  {
+    id: "T11",
+    label: "T11",
+    row: 2,
+    xPercent: 35.0,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T12",
+    label: "T12",
+    row: 2,
+    xPercent: 45.0,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 3,
+    orderTotal: 340,
+  },
+  {
+    id: "T13",
+    label: "T13",
+    row: 2,
+    xPercent: 55.2,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T14",
+    label: "T14",
+    row: 2,
+    xPercent: 65.4,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 4,
+    orderTotal: 510,
+  },
+  {
+    id: "T15",
+    label: "T15",
+    row: 2,
+    xPercent: 75.6,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "available",
+  },
+  {
+    id: "T16",
+    label: "T16",
+    row: 2,
+    xPercent: 85.8,
+    yPercent: 68.5,
+    seats: 4,
+    rotation: 0,
+    status: "occupied",
+    guestCount: 2,
+    orderTotal: 165,
+  },
 ];
 
 export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
-  floorImageSrc = '/cafe-3d-floorplan.jpg',
+  floorImageSrc = "/cafe-3d-floorplan.jpg",
   selectedTableId: externalSelectedId,
   onSelectTable,
   onUpdateTables,
-  lang = 'ar',
+  lang = "ar",
 }) => {
   const [tables, setTables] = useState<CafeTable[]>(INITIAL_TABLES);
-  const [internalSelectedId, setInternalSelectedId] = useState<string>('T4');
+  const [internalSelectedId, setInternalSelectedId] = useState<string>("T4");
   const [isCustomizeMode, setIsCustomizeMode] = useState<boolean>(true);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -75,9 +235,9 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const selectedTable = tables.find((t) => t.id === selectedId) || null;
 
   const totalCount = tables.length;
-  const occupiedCount = tables.filter((t) => t.status === 'occupied').length;
-  const availableCount = tables.filter((t) => t.status === 'available').length;
-  const reservedCount = tables.filter((t) => t.status === 'reserved').length;
+  const occupiedCount = tables.filter((t) => t.status === "occupied").length;
+  const availableCount = tables.filter((t) => t.status === "available").length;
+  const reservedCount = tables.filter((t) => t.status === "reserved").length;
 
   const syncTables = (next: CafeTable[]) => {
     setTables(next);
@@ -96,7 +256,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   };
 
   const handleCycleStatus = (table: CafeTable) => {
-    const order: TableStatus[] = ['available', 'occupied', 'reserved'];
+    const order: TableStatus[] = ["available", "occupied", "reserved"];
     const nextStatus = order[(order.indexOf(table.status) + 1) % order.length];
     const next = tables.map((t) => (t.id === table.id ? { ...t, status: nextStatus } : t));
     syncTables(next);
@@ -113,7 +273,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       yPercent: 57,
       seats: 4,
       rotation: 0,
-      status: 'available',
+      status: "available",
     };
     const next = [...tables, newTable];
     syncTables(next);
@@ -129,7 +289,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
   const handleResetLayout = () => {
     syncTables(INITIAL_TABLES);
-    setInternalSelectedId('T4');
+    setInternalSelectedId("T4");
   };
 
   // Drag-and-drop support in Customize Mode
@@ -139,35 +299,37 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     const x = Math.min(92, Math.max(8, ((e.clientX - rect.left) / rect.width) * 100));
     const y = Math.min(82, Math.max(36, ((e.clientY - rect.top) / rect.height) * 100));
     const next = tables.map((t) =>
-      t.id === draggingId ? { ...t, xPercent: Number(x.toFixed(1)), yPercent: Number(y.toFixed(1)) } : t
+      t.id === draggingId
+        ? { ...t, xPercent: Number(x.toFixed(1)), yPercent: Number(y.toFixed(1)) }
+        : t,
     );
     syncTables(next);
   };
 
   const getStatusBadgeStyle = (status: TableStatus, isSelected: boolean) => {
     if (isSelected) {
-      return 'bg-gradient-to-r from-sky-500 to-blue-600 text-white ring-2 ring-cyan-300 shadow-lg shadow-sky-500/40';
+      return "bg-gradient-to-r from-sky-500 to-blue-600 text-white ring-2 ring-cyan-300 shadow-lg shadow-sky-500/40";
     }
     switch (status) {
-      case 'available':
-        return 'bg-emerald-500/95 text-white shadow-md shadow-emerald-600/25';
-      case 'occupied':
-        return 'bg-blue-600/95 text-white shadow-md shadow-blue-700/25';
-      case 'reserved':
-        return 'bg-orange-500/95 text-white shadow-md shadow-orange-600/25';
+      case "available":
+        return "bg-emerald-500/95 text-white shadow-md shadow-emerald-600/25";
+      case "occupied":
+        return "bg-blue-600/95 text-white shadow-md shadow-blue-700/25";
+      case "reserved":
+        return "bg-orange-500/95 text-white shadow-md shadow-orange-600/25";
     }
   };
 
   const getStatusLabel = (status: TableStatus) => {
-    if (lang === 'en') {
-      return status === 'available' ? 'Available' : status === 'occupied' ? 'Occupied' : 'Reserved';
+    if (lang === "en") {
+      return status === "available" ? "Available" : status === "occupied" ? "Occupied" : "Reserved";
     }
-    return status === 'available' ? 'متاح' : status === 'occupied' ? 'مشغول' : 'محجوز';
+    return status === "available" ? "متاح" : status === "occupied" ? "مشغول" : "محجوز";
   };
 
   return (
     <section
-      dir={lang === 'ar' ? 'rtl' : 'ltr'}
+      dir={lang === "ar" ? "rtl" : "ltr"}
       className="w-full rounded-3xl bg-[#F6F3EC] p-4 md:p-6 select-none font-sans"
     >
       {/* Top Liquid-Glass Status & Customization Bar */}
@@ -219,12 +381,12 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
             onClick={() => setIsCustomizeMode((prev) => !prev)}
             className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold shadow-sm transition active:scale-95 ${
               isCustomizeMode
-                ? 'border-blue-300 bg-blue-50 text-blue-700'
-                : 'border-slate-200/90 bg-white/90 text-slate-700 hover:bg-white'
+                ? "border-blue-300 bg-blue-50 text-blue-700"
+                : "border-slate-200/90 bg-white/90 text-slate-700 hover:bg-white"
             }`}
           >
             <Pencil className="h-3.5 w-3.5" />
-            <span>{isCustomizeMode ? 'وضع التعديل مفعل' : 'تعديل المخطط'}</span>
+            <span>{isCustomizeMode ? "وضع التعديل مفعل" : "تعديل المخطط"}</span>
           </button>
 
           <button
@@ -273,7 +435,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               style={{
                 left: `${table.xPercent}%`,
                 top: `${table.yPercent}%`,
-                transform: 'translate(-50%, -50%)',
+                transform: "translate(-50%, -50%)",
               }}
               onPointerDown={() => {
                 handleSelect(table);
@@ -281,7 +443,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               }}
               onDoubleClick={() => handleCycleStatus(table)}
               className={`group absolute z-10 flex flex-col items-center transition-transform duration-150 ${
-                isCustomizeMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                isCustomizeMode ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
               }`}
             >
               {/* Floating Liquid-Glass Quick-Edit Popover above Selected Table */}
@@ -307,9 +469,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   <div className="flex items-center justify-between gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        updateSelectedTable({ rotation: (table.rotation + 45) % 360 })
-                      }
+                      onClick={() => updateSelectedTable({ rotation: (table.rotation + 45) % 360 })}
                       title="تدوير الطاولة"
                       className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     >
@@ -338,9 +498,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        updateSelectedTable({ seats: Math.min(8, table.seats + 1) })
-                      }
+                      onClick={() => updateSelectedTable({ seats: Math.min(8, table.seats + 1) })}
                       className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-blue-600 px-2 py-1 text-[11px] font-bold text-white shadow-sm hover:bg-blue-700"
                     >
                       <Plus className="h-3 w-3" />
@@ -348,9 +506,7 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        updateSelectedTable({ seats: Math.max(2, table.seats - 1) })
-                      }
+                      onClick={() => updateSelectedTable({ seats: Math.max(2, table.seats - 1) })}
                       className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
                     >
                       -1
@@ -363,13 +519,13 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               <div
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold tracking-wide transition-all ${getStatusBadgeStyle(
                   table.status,
-                  isSelected
+                  isSelected,
                 )}`}
               >
                 {isCustomizeMode && <Move className="h-3 w-3 opacity-80" />}
                 <span dir="ltr">{table.label}</span>
                 <span>•</span>
-                <span>{isSelected ? 'SELECTED' : getStatusLabel(table.status)}</span>
+                <span>{isSelected ? "SELECTED" : getStatusLabel(table.status)}</span>
               </div>
 
               {/* Interactive Glowing Selection Ring Over 3D Table */}
@@ -377,8 +533,8 @@ export const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 style={{ transform: `rotate(${table.rotation}deg)` }}
                 className={`mt-1.5 flex h-12 w-12 md:h-14 md:w-14 items-center justify-center rounded-full transition-all ${
                   isSelected
-                    ? 'border-2 border-cyan-400 bg-cyan-400/20 ring-4 ring-sky-400/35 shadow-[0_0_25px_rgba(56,189,248,0.65)]'
-                    : 'border border-transparent bg-transparent group-hover:border-white/80 group-hover:bg-white/20'
+                    ? "border-2 border-cyan-400 bg-cyan-400/20 ring-4 ring-sky-400/35 shadow-[0_0_25px_rgba(56,189,248,0.65)]"
+                    : "border border-transparent bg-transparent group-hover:border-white/80 group-hover:bg-white/20"
                 }`}
               >
                 {isSelected && (

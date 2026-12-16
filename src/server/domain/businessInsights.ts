@@ -9,9 +9,9 @@ export interface BusinessPayment {
 
 export interface BusinessInsight {
   key: string;
-  kind: 'observation' | 'recommendation';
+  kind: "observation" | "recommendation";
   values: Record<string, string | number>;
-  epistemicType?: 'verified_record' | 'calculated_metric' | 'recommendation';
+  epistemicType?: "verified_record" | "calculated_metric" | "recommendation";
 }
 
 export interface ExpandedInsightsInput {
@@ -48,7 +48,7 @@ export function buildBusinessInsights(
   const byCurrency = new Map<string, number>();
 
   for (const payment of payments) {
-    const sign = payment.kind === 'refund' ? -1 : payment.kind === 'payment' ? 1 : 0;
+    const sign = payment.kind === "refund" ? -1 : payment.kind === "payment" ? 1 : 0;
     if (sign === 0) continue;
     const net = payment.totalMinor * sign;
     byCurrency.set(payment.currency, (byCurrency.get(payment.currency) ?? 0) + net);
@@ -58,13 +58,13 @@ export function buildBusinessInsights(
   }
 
   for (const [currency, totalMinor] of byCurrency) {
-    const kids = byDivision.get('kids_ticket')?.get(currency) ?? 0;
-    const cafe = byDivision.get('cafe_order')?.get(currency) ?? 0;
+    const kids = byDivision.get("kids_ticket")?.get(currency) ?? 0;
+    const cafe = byDivision.get("cafe_order")?.get(currency) ?? 0;
     if (kids + cafe > 0) {
       insights.push({
-        key: 'divisionRevenue',
-        kind: 'observation',
-        epistemicType: 'verified_record',
+        key: "divisionRevenue",
+        kind: "observation",
+        epistemicType: "verified_record",
         values: { currency, kidsMinor: kids, cafeMinor: cafe, totalMinor },
       });
     }
@@ -72,36 +72,41 @@ export function buildBusinessInsights(
 
   if (inventory.outOfStock > 0) {
     insights.push({
-      key: 'outOfStock',
-      kind: 'recommendation',
-      epistemicType: 'recommendation',
+      key: "outOfStock",
+      kind: "recommendation",
+      epistemicType: "recommendation",
       values: { count: inventory.outOfStock },
     });
   } else if (inventory.lowStock > 0) {
     insights.push({
-      key: 'lowStock',
-      kind: 'recommendation',
-      epistemicType: 'recommendation',
+      key: "lowStock",
+      kind: "recommendation",
+      epistemicType: "recommendation",
       values: { count: inventory.lowStock },
     });
   }
 
   if (!insights.length) {
-    insights.push({ key: 'noRecordedSignals', kind: 'observation', epistemicType: 'verified_record', values: {} });
+    insights.push({
+      key: "noRecordedSignals",
+      kind: "observation",
+      epistemicType: "verified_record",
+      values: {},
+    });
   }
   return insights;
 }
 
 export function buildExpandedInsights(input: ExpandedInsightsInput): BusinessInsight[] {
   const base = buildBusinessInsights(input.payments, input.inventory);
-  const items: BusinessInsight[] = base.filter((x) => x.key !== 'noRecordedSignals');
+  const items: BusinessInsight[] = base.filter((x) => x.key !== "noRecordedSignals");
 
   const currentTotal = input.payments.reduce((sum, row) => {
-    const sign = row.kind === 'refund' ? -1 : row.kind === 'payment' ? 1 : 0;
+    const sign = row.kind === "refund" ? -1 : row.kind === "payment" ? 1 : 0;
     return sum + Number(row.totalMinor || 0) * sign;
   }, 0);
   const prevTotal = (input.previousPayments || []).reduce((sum, row) => {
-    const sign = row.kind === 'refund' ? -1 : row.kind === 'payment' ? 1 : 0;
+    const sign = row.kind === "refund" ? -1 : row.kind === "payment" ? 1 : 0;
     return sum + Number(row.totalMinor || 0) * sign;
   }, 0);
 
@@ -109,19 +114,24 @@ export function buildExpandedInsights(input: ExpandedInsightsInput): BusinessIns
     const deltaPct = Math.round(((currentTotal - prevTotal) / prevTotal) * 100);
     if (Math.abs(deltaPct) >= 10) {
       items.push({
-        key: deltaPct > 0 ? 'revenueUp' : 'revenueDown',
-        kind: deltaPct > 0 ? 'observation' : 'recommendation',
-        epistemicType: 'calculated_metric',
-        values: { deltaPercent: deltaPct, currentMinor: currentTotal, previousMinor: prevTotal, currency: input.currency },
+        key: deltaPct > 0 ? "revenueUp" : "revenueDown",
+        kind: deltaPct > 0 ? "observation" : "recommendation",
+        epistemicType: "calculated_metric",
+        values: {
+          deltaPercent: deltaPct,
+          currentMinor: currentTotal,
+          previousMinor: prevTotal,
+          currency: input.currency,
+        },
       });
     }
   }
 
   if (input.kidsMetrics.insideChildren > 0 || input.kidsMetrics.activeTickets > 0) {
     items.push({
-      key: 'kidsOccupancy',
-      kind: input.kidsMetrics.expiredCount > 0 ? 'recommendation' : 'observation',
-      epistemicType: 'calculated_metric',
+      key: "kidsOccupancy",
+      kind: input.kidsMetrics.expiredCount > 0 ? "recommendation" : "observation",
+      epistemicType: "calculated_metric",
       values: {
         insideChildren: input.kidsMetrics.insideChildren,
         activeTickets: input.kidsMetrics.activeTickets,
@@ -135,9 +145,9 @@ export function buildExpandedInsights(input: ExpandedInsightsInput): BusinessIns
 
   if (input.kidsMetrics.avgDurationMinutes > 0) {
     items.push({
-      key: 'kidsAvgDuration',
-      kind: 'observation',
-      epistemicType: 'calculated_metric',
+      key: "kidsAvgDuration",
+      kind: "observation",
+      epistemicType: "calculated_metric",
       values: { avgMinutes: Math.round(input.kidsMetrics.avgDurationMinutes) },
     });
   }
@@ -145,34 +155,51 @@ export function buildExpandedInsights(input: ExpandedInsightsInput): BusinessIns
   if (input.cafeMetrics.topItems.length > 0) {
     const top = input.cafeMetrics.topItems[0]!;
     items.push({
-      key: 'topCafeItem',
-      kind: 'observation',
-      epistemicType: 'verified_record',
-      values: { name: top.name, quantity: top.quantity, revenueMinor: top.revenueMinor, currency: input.currency },
+      key: "topCafeItem",
+      kind: "observation",
+      epistemicType: "verified_record",
+      values: {
+        name: top.name,
+        quantity: top.quantity,
+        revenueMinor: top.revenueMinor,
+        currency: input.currency,
+      },
     });
   }
 
   if (input.wasteSignals.length > 0) {
     const worst = input.wasteSignals[0]!;
     items.push({
-      key: 'wasteAlert',
-      kind: 'recommendation',
-      epistemicType: 'recommendation',
-      values: { itemName: worst.itemName, unit: worst.unit, wasteQty: Number(worst.wasteQty.toFixed(2)) },
+      key: "wasteAlert",
+      kind: "recommendation",
+      epistemicType: "recommendation",
+      values: {
+        itemName: worst.itemName,
+        unit: worst.unit,
+        wasteQty: Number(worst.wasteQty.toFixed(2)),
+      },
     });
   }
 
   if (input.membershipMetrics.expiringSoonCount > 0) {
     items.push({
-      key: 'membershipsExpiringSoon',
-      kind: 'recommendation',
-      epistemicType: 'recommendation',
-      values: { count: input.membershipMetrics.expiringSoonCount, activeCount: input.membershipMetrics.activeCount },
+      key: "membershipsExpiringSoon",
+      kind: "recommendation",
+      epistemicType: "recommendation",
+      values: {
+        count: input.membershipMetrics.expiringSoonCount,
+        activeCount: input.membershipMetrics.activeCount,
+      },
     });
   }
 
   if (!items.length) {
-    items.push({ key: 'noRecordedSignals', kind: 'observation', epistemicType: 'verified_record', values: {} });
+    items.push({
+      key: "noRecordedSignals",
+      kind: "observation",
+      epistemicType: "verified_record",
+      values: {},
+    });
   }
   return items;
 }

@@ -1,26 +1,49 @@
-import { rows, fromJson } from '@/server/db.server';
-import { json, requirePermission, requireUser, type Role } from '@/server/http.server';
-import { publicImageUrl } from '@/server/api/storage.server';
-import { buildBusinessInsights, buildExpandedInsights } from '@/server/domain/businessInsights';
-import type { ApiRoute } from '@/server/api/router.server';
+import { rows, fromJson } from "@/server/db.server";
+import { json, requirePermission, requireUser, type Role } from "@/server/http.server";
+import { publicImageUrl } from "@/server/api/storage.server";
+import { buildBusinessInsights, buildExpandedInsights } from "@/server/domain/businessInsights";
+import type { ApiRoute } from "@/server/api/router.server";
 
-function jsonValue(value: unknown, fallback: any = []) { return fromJson(value, fallback); }
+function jsonValue(value: unknown, fallback: any = []) {
+  return fromJson(value, fallback);
+}
 function businessDayWindow(timezone: string, at = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);
-  const get = (k: string) => parts.find((x) => x.type === k)?.value || '';
-  const date = `${get('year')}-${get('month')}-${get('day')}`;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(at);
+  const get = (k: string) => parts.find((x) => x.type === k)?.value || "";
+  const date = `${get("year")}-${get("month")}-${get("day")}`;
   return businessDateWindow(date, timezone);
 }
 
 function businessDateWindow(date: string, timezone: string) {
-  const [y, m, d] = date.split('-').map(Number);
+  const [y, m, d] = date.split("-").map(Number);
   const toUtc = (year: number, month: number, day: number) => {
     const target = Date.UTC(year, month - 1, day, 0, 0, 0);
     let guess = target;
     for (let i = 0; i < 4; i++) {
-      const p = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(guess));
+      const p = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(new Date(guess));
       const g = (k: string) => Number(p.find((x) => x.type === k)?.value || 0);
-      const represented = Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second'));
+      const represented = Date.UTC(
+        g("year"),
+        g("month") - 1,
+        g("day"),
+        g("hour"),
+        g("minute"),
+        g("second"),
+      );
       guess += target - represented;
     }
     return new Date(guess);
@@ -33,9 +56,11 @@ function businessDateWindow(date: string, timezone: string) {
 
 function isIsoBusinessDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
+  const [year, month, day] = value.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day;
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day
+  );
 }
 
 const formatQty = (milli: number) => (milli / 1000).toFixed(3);
@@ -50,8 +75,11 @@ function computeReservedByItem(openLines: any[]) {
       const perServing = Number(ing.amountMilli || 0);
       const waste = Number(ing.wastePercent || 0);
       if (!ing.inventoryItemId || perServing <= 0) continue;
-      const milli = Math.round(perServing * qty * (100 + waste) / 100);
-      reserved.set(String(ing.inventoryItemId), (reserved.get(String(ing.inventoryItemId)) || 0) + milli);
+      const milli = Math.round((perServing * qty * (100 + waste)) / 100);
+      reserved.set(
+        String(ing.inventoryItemId),
+        (reserved.get(String(ing.inventoryItemId)) || 0) + milli,
+      );
     }
   }
   return reserved;
@@ -69,7 +97,7 @@ function computeKidsLiveMetrics(activeTickets: any[], completedTodayTickets: any
   for (const t of activeTickets) {
     const kidsCount = 1 + Number(t.siblings || 0);
     insideChildren += kidsCount;
-    const endMs = Date.parse(String(t.expected_end_at || ''));
+    const endMs = Date.parse(String(t.expected_end_at || ""));
     if (Number.isFinite(endMs)) {
       const remMin = (endMs - now) / 60_000;
       if (remMin <= 0) expiredCount += 1;
@@ -104,10 +132,10 @@ async function bootstrap(request: Request): Promise<Response> {
   const user = actor;
   const role = user.role as Role;
   const [state] = await rows(
-    'SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1',
+    "SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1",
   );
   const [pr] = await rows(
-    'SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1',
+    "SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1",
   );
   const shiftRows = await rows(
     `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
@@ -115,9 +143,9 @@ async function bootstrap(request: Request): Promise<Response> {
      FROM shifts s
      LEFT JOIN app_users uo ON uo.id = s.opened_by
      LEFT JOIN app_users uc ON uc.id = s.closed_by
-     ${role === 'management' ? '' : 'WHERE s.area = ?'}
-     ORDER BY s.opened_at DESC LIMIT ${role === 'management' ? 30 : 20}`,
-    role === 'management' ? [] : [role === 'kids_cashier' ? 'kids' : 'cafe'],
+     ${role === "management" ? "" : "WHERE s.area = ?"}
+     ORDER BY s.opened_at DESC LIMIT ${role === "management" ? 30 : 20}`,
+    role === "management" ? [] : [role === "kids_cashier" ? "kids" : "cafe"],
   );
   const shifts = (shiftRows as any[]).map((s) => ({
     id: s.id,
@@ -136,7 +164,8 @@ async function bootstrap(request: Request): Promise<Response> {
     varianceMinor: s.variance_minor === null ? null : Number(s.variance_minor),
     expectedInstapayMinor: Number(s.expected_instapay_minor || 0),
     actualInstapayMinor: s.actual_instapay_minor == null ? null : Number(s.actual_instapay_minor),
-    instapayVarianceMinor: s.instapay_variance_minor == null ? null : Number(s.instapay_variance_minor),
+    instapayVarianceMinor:
+      s.instapay_variance_minor == null ? null : Number(s.instapay_variance_minor),
     openedAt: s.opened_at,
     closedAt: s.closed_at,
   }));
@@ -164,32 +193,35 @@ async function bootstrap(request: Request): Promise<Response> {
     },
     membershipEnabled: Boolean(state?.memberships_enabled),
     cafeCharges,
-    pricing: pr ? {
-      currency: pr.currency,
-      timezone: pr.timezone,
-      intervalMinutes: Number(pr.interval_minutes),
-      intervalRates: jsonValue(pr.interval_rates),
-      promotions: jsonValue(pr.promotions),
-      membershipEnabled: Boolean(pr.membership_enabled),
-      membershipDiscountPercent: Number(pr.membership_discount_percent),
-      siblingDiscountPercent: Number(pr.sibling_discount_percent ?? 10),
-      companionFreeCount: Number(pr.companion_free_count ?? 1),
-      companionFeeMinor: Number(pr.companion_fee_minor ?? 5000),
-      overtimeGraceMinutes: Number(pr.overtime_grace_minutes ?? 15),
-      overtimeHalfHourMinor: pr.overtime_half_hour_minor == null ? null : Number(pr.overtime_half_hour_minor),
-      kidsVatEnabled: Boolean(pr.kids_vat_enabled ?? false),
-      kidsVatPercent: Number(pr.kids_vat_percent ?? 14),
-      version: Number(pr.version),
-    } : null,
+    pricing: pr
+      ? {
+          currency: pr.currency,
+          timezone: pr.timezone,
+          intervalMinutes: Number(pr.interval_minutes),
+          intervalRates: jsonValue(pr.interval_rates),
+          promotions: jsonValue(pr.promotions),
+          membershipEnabled: Boolean(pr.membership_enabled),
+          membershipDiscountPercent: Number(pr.membership_discount_percent),
+          siblingDiscountPercent: Number(pr.sibling_discount_percent ?? 10),
+          companionFreeCount: Number(pr.companion_free_count ?? 1),
+          companionFeeMinor: Number(pr.companion_fee_minor ?? 5000),
+          overtimeGraceMinutes: Number(pr.overtime_grace_minutes ?? 15),
+          overtimeHalfHourMinor:
+            pr.overtime_half_hour_minor == null ? null : Number(pr.overtime_half_hour_minor),
+          kidsVatEnabled: Boolean(pr.kids_vat_enabled ?? false),
+          kidsVatPercent: Number(pr.kids_vat_percent ?? 14),
+          version: Number(pr.version),
+        }
+      : null,
     shifts,
   };
 
   let activeTicketsRaw: any[] = [];
   let activeMembershipsRaw: any[] = [];
 
-  if (role === 'management' || role === 'kids_cashier') {
+  if (role === "management" || role === "kids_cashier") {
     activeTicketsRaw = await rows(
-      'SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, vat_enabled, vat_percent, vat_minor, total_minor, paid_minor, currency, membership_id, shift_id, notes FROM kids_tickets WHERE status = \'active\' ORDER BY started_at DESC LIMIT 250',
+      "SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, vat_enabled, vat_percent, vat_minor, total_minor, paid_minor, currency, membership_id, shift_id, notes FROM kids_tickets WHERE status = 'active' ORDER BY started_at DESC LIMIT 250",
     );
     result.tickets = activeTicketsRaw.map((x: any) => ({
       id: x.id,
@@ -226,14 +258,24 @@ async function bootstrap(request: Request): Promise<Response> {
       shiftId: x.shift_id,
       notes: x.notes ?? null,
     }));
-    const customers = await rows('SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200');
+    const customers = await rows(
+      "SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200",
+    );
     result.customers = customers;
     if (state?.memberships_enabled) {
-      const plans = await rows('SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100');
-      activeMembershipsRaw = await rows(
-        'SELECT m.id, m.customer_id, c.name AS customer_name, c.phone AS customer_phone, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot, m.child_name, m.child_age, m.member_code, m.photo_key FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200',
+      const plans = await rows(
+        "SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100",
       );
-      result.membershipPlans = plans.map((x: any) => ({ ...x, priceMinor: Number(x.price_minor), validityDays: Number(x.validity_days), discountPercent: Number(x.discount_percent), usageLimit: x.usage_limit === null ? null : Number(x.usage_limit) }));
+      activeMembershipsRaw = await rows(
+        "SELECT m.id, m.customer_id, c.name AS customer_name, c.phone AS customer_phone, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot, m.child_name, m.child_age, m.member_code, m.photo_key FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200",
+      );
+      result.membershipPlans = plans.map((x: any) => ({
+        ...x,
+        priceMinor: Number(x.price_minor),
+        validityDays: Number(x.validity_days),
+        discountPercent: Number(x.discount_percent),
+        usageLimit: x.usage_limit === null ? null : Number(x.usage_limit),
+      }));
       result.memberships = activeMembershipsRaw.map((x: any) => ({
         id: x.id,
         customerId: x.customer_id,
@@ -257,9 +299,13 @@ async function bootstrap(request: Request): Promise<Response> {
   }
 
   let openOrdersRaw: any[] = [];
-  if (role === 'management' || role === 'cafe_cashier') {
-    const categories = await rows('SELECT id, name, name_ar, sort_order FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name');
-    const items = await rows('SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name');
+  if (role === "management" || role === "cafe_cashier") {
+    const categories = await rows(
+      "SELECT id, name, name_ar, sort_order FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
+    );
+    const items = await rows(
+      "SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name",
+    );
     result.menu = {
       categories,
       items: items.map((x: any) => ({
@@ -278,13 +324,13 @@ async function bootstrap(request: Request): Promise<Response> {
       })),
     };
     openOrdersRaw = await rows(
-      'SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN (\'paid\',\'cancelled\',\'refunded\') ORDER BY o.created_at DESC LIMIT 200',
+      "SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN ('paid','cancelled','refunded') ORDER BY o.created_at DESC LIMIT 200",
     );
     const openOrderIds = openOrdersRaw.map((o: any) => String(o.id));
     const itemsByOrder = new Map<string, any[]>();
     if (openOrderIds.length) {
       const orderLines = await rows(
-        `SELECT * FROM cafe_order_items WHERE order_id IN (${openOrderIds.map(() => '?').join(',')}) ORDER BY created_at, id`,
+        `SELECT * FROM cafe_order_items WHERE order_id IN (${openOrderIds.map(() => "?").join(",")}) ORDER BY created_at, id`,
         openOrderIds,
       );
       for (const line of orderLines as any[]) {
@@ -331,7 +377,7 @@ async function bootstrap(request: Request): Promise<Response> {
       createdAt: x.created_at,
     }));
     const tableRows = await rows(
-      `SELECT id, label, sort_order, active, version, created_at, updated_at FROM cafe_tables ${role === 'management' ? '' : 'WHERE active=TRUE'} ORDER BY sort_order, id LIMIT 500`,
+      `SELECT id, label, sort_order, active, version, created_at, updated_at FROM cafe_tables ${role === "management" ? "" : "WHERE active=TRUE"} ORDER BY sort_order, id LIMIT 500`,
     );
     const activeByTable = new Map<number, any>();
     for (const o of result.orders) {
@@ -355,10 +401,12 @@ async function bootstrap(request: Request): Promise<Response> {
     });
   }
 
-  if (role === 'management') {
-    const users = await rows('SELECT id, email, username, display_name, role, active, is_owner, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name');
+  if (role === "management") {
+    const users = await rows(
+      "SELECT id, email, username, display_name, role, active, is_owner, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name",
+    );
     const inventoryRows = await rows(
-      'SELECT id, name, unit, quantity, reorder_level, active, version, category, sku, supplier, low_stock_acknowledged_at, low_stock_acknowledged_by, low_stock_acknowledged_version, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300',
+      "SELECT id, name, unit, quantity, reorder_level, active, version, category, sku, supplier, low_stock_acknowledged_at, low_stock_acknowledged_by, low_stock_acknowledged_version, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300",
     );
     const openRecipeLines = await rows(
       `SELECT oi.quantity, oi.recipe_snapshot_json
@@ -400,7 +448,7 @@ async function bootstrap(request: Request): Promise<Response> {
     });
 
     const messages = await rows(
-      'SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100',
+      "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100",
     );
     result.users = users;
     result.inventory = enrichedInventory;
@@ -408,19 +456,25 @@ async function bootstrap(request: Request): Promise<Response> {
     result.messages = messages.map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
 
     // Live Dashboard Control Center Summary
-    const timezone = String(pr?.timezone || 'Africa/Cairo');
-    const currency = String(pr?.currency || 'EGP');
+    const timezone = String(pr?.timezone || "Africa/Cairo");
+    const currency = String(pr?.currency || "EGP");
     const todayWin = businessDayWindow(timezone);
     const sevenDaysAgoIso = new Date(todayWin.start.getTime() - 6 * 86_400_000).toISOString();
-    const sevenDaysStart = businessDayWindow(timezone, new Date(todayWin.start.getTime() - 6 * 86_400_000)).start;
-    const yesterdayStart = businessDayWindow(timezone, new Date(todayWin.start.getTime() - 86_400_000)).start;
+    const sevenDaysStart = businessDayWindow(
+      timezone,
+      new Date(todayWin.start.getTime() - 6 * 86_400_000),
+    ).start;
+    const yesterdayStart = businessDayWindow(
+      timezone,
+      new Date(todayWin.start.getTime() - 86_400_000),
+    ).start;
 
     const todayPaymentsRaw = await rows(
-      'SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, method, currency',
+      "SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, method, currency",
       [todayWin.start, todayWin.end],
     );
     const prevDayPaymentsRaw = await rows(
-      'SELECT business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, currency',
+      "SELECT business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, currency",
       [yesterdayStart, todayWin.start],
     );
     const recentDailyRaw = await rows(
@@ -430,7 +484,7 @@ async function bootstrap(request: Request): Promise<Response> {
       [timezone, sevenDaysStart, todayWin.end],
     );
     const completedKidsToday = await rows(
-      'SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ? AND status <> \'active\'',
+      "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ? AND status <> 'active'",
       [todayWin.start, todayWin.end],
     );
     const topCafeRaw = await rows(
@@ -474,19 +528,23 @@ async function bootstrap(request: Request): Promise<Response> {
       unit: String(x.unit),
       wasteQty: Number(x.waste_milli || 0) / 1000,
     }));
-    const lowStockCount = enrichedInventory.filter((x) => x.belowReorder && Number(x.quantity) > 0).length;
-    const outOfStockCount = enrichedInventory.filter((x) => x.active && Number(x.quantity) <= 0).length;
+    const lowStockCount = enrichedInventory.filter(
+      (x) => x.belowReorder && Number(x.quantity) > 0,
+    ).length;
+    const outOfStockCount = enrichedInventory.filter(
+      (x) => x.active && Number(x.quantity) <= 0,
+    ).length;
     const unackLowStockCount = enrichedInventory.filter((x) => x.alertUnacknowledged).length;
 
     const nowMs = Date.now();
     const soonThresholdMs = nowMs + 7 * 86_400_000;
-    const activeMembersCount = activeMembershipsRaw.filter((m) => m.status === 'active').length;
+    const activeMembersCount = activeMembershipsRaw.filter((m) => m.status === "active").length;
     const expiringSoonCount = activeMembershipsRaw.filter((m) => {
-      if (m.status !== 'active' || !m.expires_at) return false;
+      if (m.status !== "active" || !m.expires_at) return false;
       const exp = Date.parse(String(m.expires_at));
       return Number.isFinite(exp) && exp > nowMs && exp <= soonThresholdMs;
     }).length;
-    const openShiftsCount = (shifts as any[]).filter((s) => s.status === 'open').length;
+    const openShiftsCount = (shifts as any[]).filter((s) => s.status === "open").length;
     const activeStaffCount = (users as any[]).filter((u) => u.active).length;
 
     const cafeOverview = {
@@ -499,9 +557,17 @@ async function bootstrap(request: Request): Promise<Response> {
     const expandedInsights = buildExpandedInsights({
       payments: todayPayments,
       previousPayments: prevDayPayments,
-      inventory: { lowStock: lowStockCount, outOfStock: outOfStockCount, unacknowledgedLowStock: unackLowStockCount },
+      inventory: {
+        lowStock: lowStockCount,
+        outOfStock: outOfStockCount,
+        unacknowledgedLowStock: unackLowStockCount,
+      },
       kidsMetrics: kidsOverview,
-      cafeMetrics: { openOrders: cafeOverview.openOrders, openRevenueMinor: cafeOverview.openRevenueMinor, topItems: topMenuItems },
+      cafeMetrics: {
+        openOrders: cafeOverview.openOrders,
+        openRevenueMinor: cafeOverview.openRevenueMinor,
+        topItems: topMenuItems,
+      },
       wasteSignals,
       membershipMetrics: { activeCount: activeMembersCount, expiringSoonCount },
       staffActivity: { activeStaffCount, openShiftsCount },
@@ -525,19 +591,28 @@ async function bootstrap(request: Request): Promise<Response> {
       cafeOverview,
       topMenuItems,
       wasteSignals,
-      lowStock: { totalLow: lowStockCount, outOfStock: outOfStockCount, unacknowledged: unackLowStockCount },
+      lowStock: {
+        totalLow: lowStockCount,
+        outOfStock: outOfStockCount,
+        unacknowledged: unackLowStockCount,
+      },
       membershipStats: { activeCount: activeMembersCount, expiringSoonCount },
       staffActivity: { activeStaffCount, openShiftsCount },
       expandedInsights,
     };
   } else {
-    const channel = role === 'kids_cashier' ? 'kids' : 'cafe';
+    const channel = role === "kids_cashier" ? "kids" : "cafe";
     const messages = await rows(
-      'SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE (m.channel IN (\'team\', ?) OR m.recipient_id = ? OR m.sender_id = ?) ORDER BY m.created_at DESC LIMIT 100',
+      "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE (m.channel IN ('team', ?) OR m.recipient_id = ? OR m.sender_id = ?) ORDER BY m.created_at DESC LIMIT 100",
       [channel, user.id, user.id],
     );
     result.messages = messages
-      .filter((x: any) => x.sender_id === user.id || x.recipient_id === user.id || jsonValue(x.audience_json, []).includes(role))
+      .filter(
+        (x: any) =>
+          x.sender_id === user.id ||
+          x.recipient_id === user.id ||
+          jsonValue(x.audience_json, []).includes(role),
+      )
       .map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
   }
 
@@ -545,44 +620,69 @@ async function bootstrap(request: Request): Promise<Response> {
 }
 
 async function audit(request: Request): Promise<Response> {
-  await requirePermission(request, ['view_employees', 'view_financial_reports']);
-  const values = new URL(request.url).searchParams.getAll('limit');
+  await requirePermission(request, ["view_employees", "view_financial_reports"]);
+  const values = new URL(request.url).searchParams.getAll("limit");
   const limit = values.length === 1 ? Number(values[0]) : 100;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return json({ error: 'invalid_audit_limit' }, 400);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+    return json({ error: "invalid_audit_limit" }, 400);
   const entries = await rows(
-    'SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,u.display_name AS actor_name,u.email AS actor_email FROM audit_log a LEFT JOIN app_users u ON u.id=a.actor_id ORDER BY a.created_at DESC,a.id DESC LIMIT ?',
+    "SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,u.display_name AS actor_name,u.email AS actor_email FROM audit_log a LEFT JOIN app_users u ON u.id=a.actor_id ORDER BY a.created_at DESC,a.id DESC LIMIT ?",
     [limit],
   );
-  return json({ entries: entries.map((row: any) => ({ id: row.id, actorId: row.actor_id, actorName: row.actor_name, actorEmail: row.actor_email, action: row.action, entity: row.entity, entityId: row.entity_id, before: jsonValue(row.before_json, null), after: jsonValue(row.after_json, null), createdAt: row.created_at })) });
+  return json({
+    entries: entries.map((row: any) => ({
+      id: row.id,
+      actorId: row.actor_id,
+      actorName: row.actor_name,
+      actorEmail: row.actor_email,
+      action: row.action,
+      entity: row.entity,
+      entityId: row.entity_id,
+      before: jsonValue(row.before_json, null),
+      after: jsonValue(row.after_json, null),
+      createdAt: row.created_at,
+    })),
+  });
 }
 
 async function dailyReport(request: Request): Promise<Response> {
-  await requirePermission(request, ['view_financial_reports']);
-  const [config] = await rows('SELECT timezone, currency FROM pricing_config WHERE id=1');
-  const timezone = String(config?.timezone || 'Africa/Cairo');
-  const currency = String(config?.currency || 'EGP');
+  await requirePermission(request, ["view_financial_reports"]);
+  const [config] = await rows("SELECT timezone, currency FROM pricing_config WHERE id=1");
+  const timezone = String(config?.timezone || "Africa/Cairo");
+  const currency = String(config?.currency || "EGP");
   const search = new URL(request.url).searchParams;
   const today = businessDayWindow(timezone).date;
-  const from = search.get('from') || today;
-  const to = search.get('to') || from;
-  const businessType = search.get('businessType') || 'all';
+  const from = search.get("from") || today;
+  const to = search.get("to") || from;
+  const businessType = search.get("businessType") || "all";
   if (!isIsoBusinessDate(from) || !isIsoBusinessDate(to) || from > to) {
-    return json({ error: 'invalid_report_dates', message: 'Use valid from/to business dates in YYYY-MM-DD format, with from no later than to.' }, 400);
+    return json(
+      {
+        error: "invalid_report_dates",
+        message:
+          "Use valid from/to business dates in YYYY-MM-DD format, with from no later than to.",
+      },
+      400,
+    );
   }
-  const requestedDays = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
+  const requestedDays =
+    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
   if (requestedDays > 366) {
-    return json({ error: 'report_range_too_large', message: 'Report date ranges cannot exceed 366 days.' }, 400);
+    return json(
+      { error: "report_range_too_large", message: "Report date ranges cannot exceed 366 days." },
+      400,
+    );
   }
-  if (!['all', 'kids_ticket', 'cafe_order'].includes(businessType)) {
-    return json({ error: 'invalid_report_division' }, 400);
+  if (!["all", "kids_ticket", "cafe_order"].includes(businessType)) {
+    return json({ error: "invalid_report_division" }, 400);
   }
 
   const window = businessDateWindow(from, timezone);
   const endWindow = businessDateWindow(to, timezone);
   const start = window.start;
   const end = endWindow.end;
-  const divisionFilter = businessType === 'all' ? '' : ' AND business_type=?';
-  const paymentParams = businessType === 'all' ? [start, end] : [start, end, businessType];
+  const divisionFilter = businessType === "all" ? "" : " AND business_type=?";
+  const paymentParams = businessType === "all" ? [start, end] : [start, end, businessType];
   const payments = await rows(
     `SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
      FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
@@ -596,20 +696,28 @@ async function dailyReport(request: Request): Promise<Response> {
      GROUP BY day,business_type,kind,currency ORDER BY day,business_type,kind,currency`,
     [timezone, ...paymentParams],
   );
-  const tickets = businessType === 'cafe_order' ? [] : await rows(
-    'SELECT status, COUNT(*) AS count FROM kids_tickets WHERE started_at >= ? AND started_at < ? GROUP BY status',
-    [start, end],
-  );
-  const orders = businessType === 'kids_ticket' ? [] : await rows(
-    'SELECT status, COUNT(*) AS count FROM cafe_orders WHERE created_at >= ? AND created_at < ? GROUP BY status',
-    [start, end],
-  );
+  const tickets =
+    businessType === "cafe_order"
+      ? []
+      : await rows(
+          "SELECT status, COUNT(*) AS count FROM kids_tickets WHERE started_at >= ? AND started_at < ? GROUP BY status",
+          [start, end],
+        );
+  const orders =
+    businessType === "kids_ticket"
+      ? []
+      : await rows(
+          "SELECT status, COUNT(*) AS count FROM cafe_orders WHERE created_at >= ? AND created_at < ? GROUP BY status",
+          [start, end],
+        );
   const cashMovements = await rows(
     `SELECT s.area,m.direction,m.currency,SUM(m.amount_minor) AS total_minor,COUNT(*) AS count
      FROM cash_movements m JOIN shifts s ON s.id=m.shift_id
-     WHERE m.created_at >= ? AND m.created_at < ?${businessType === 'all' ? '' : ' AND s.area=?'}
+     WHERE m.created_at >= ? AND m.created_at < ?${businessType === "all" ? "" : " AND s.area=?"}
      GROUP BY s.area,m.direction,m.currency ORDER BY s.area,m.direction,m.currency`,
-    businessType === 'all' ? [start, end] : [start, end, businessType === 'kids_ticket' ? 'kids' : 'cafe'],
+    businessType === "all"
+      ? [start, end]
+      : [start, end, businessType === "kids_ticket" ? "kids" : "cafe"],
   );
   const inventoryMovements = await rows(
     `SELECT i.name AS item_name,i.unit,m.movement_type,SUM(m.delta_milli) AS delta_milli,COUNT(*) AS count
@@ -619,33 +727,38 @@ async function dailyReport(request: Request): Promise<Response> {
     [start, end],
   );
   const stockRows = await rows(
-    'SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock, COUNT(*) FILTER (WHERE low_stock_acknowledged_at IS NULL) AS unack_low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level',
+    "SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock, COUNT(*) FILTER (WHERE low_stock_acknowledged_at IS NULL) AS unack_low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level",
   );
   const stock = stockRows[0] || {};
 
-  const dayCount = Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
-  const priorToDate = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-  const priorFromDate = new Date(Date.parse(`${from}T00:00:00Z`) - dayCount * 86_400_000).toISOString().slice(0, 10);
+  const dayCount =
+    Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+  const priorToDate = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const priorFromDate = new Date(Date.parse(`${from}T00:00:00Z`) - dayCount * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
   const priorStart = businessDateWindow(priorFromDate, timezone).start;
   const priorEnd = businessDateWindow(priorToDate, timezone).end;
   const previousPayments = await rows(
     `SELECT business_type,kind,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
      FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
      GROUP BY business_type,kind,currency ORDER BY kind,currency`,
-    businessType === 'all' ? [priorStart, priorEnd] : [priorStart, priorEnd, businessType],
+    businessType === "all" ? [priorStart, priorEnd] : [priorStart, priorEnd, businessType],
   );
 
   // Expanded operational & analytical slices
   const activeTickets = await rows(
-    'SELECT siblings, expected_end_at, duration_minutes, total_minor, paid_minor FROM kids_tickets WHERE status=\'active\'',
+    "SELECT siblings, expected_end_at, duration_minutes, total_minor, paid_minor FROM kids_tickets WHERE status='active'",
   );
   const rangeTickets = await rows(
-    'SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ?',
+    "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ?",
     [start, end],
   );
   const kidsOverview = computeKidsLiveMetrics(activeTickets as any[], rangeTickets as any[]);
   const openOrdersSummary = await rows(
-    'SELECT COUNT(*) AS count, COALESCE(SUM(total_minor), 0) AS open_revenue_minor FROM cafe_orders WHERE status IN (\'open\',\'sent\',\'preparing\',\'ready\',\'served\')',
+    "SELECT COUNT(*) AS count, COALESCE(SUM(total_minor), 0) AS open_revenue_minor FROM cafe_orders WHERE status IN ('open','sent','preparing','ready','served')",
   );
   const topCafeRaw = await rows(
     `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
@@ -661,23 +774,47 @@ async function dailyReport(request: Request): Promise<Response> {
      GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 8`,
     [start, end],
   );
-  const membershipRow = (await rows(
-    `SELECT COUNT(*) FILTER (WHERE status='active') AS active_count,
+  const membershipRow =
+    (
+      await rows(
+        `SELECT COUNT(*) FILTER (WHERE status='active') AS active_count,
             COUNT(*) FILTER (WHERE status='active' AND expires_at > NOW() AND expires_at <= NOW() + INTERVAL '7 days') AS expiring_soon_count
      FROM memberships`,
-  ))[0] || {};
-  const staffRow = (await rows(
-    `SELECT (SELECT COUNT(*) FROM app_users WHERE active=TRUE) AS active_staff,
+      )
+    )[0] || {};
+  const staffRow =
+    (
+      await rows(
+        `SELECT (SELECT COUNT(*) FROM app_users WHERE active=TRUE) AS active_staff,
             (SELECT COUNT(*) FROM shifts WHERE status='open') AS open_shifts`,
-  ))[0] || {};
+      )
+    )[0] || {};
 
-  const paymentResult = payments.map((x: any) => ({ ...x, totalMinor: Number(x.total_minor), count: Number(x.count) }));
-  const previousPaymentResult = previousPayments.map((x: any) => ({ business_type: x.business_type, kind: x.kind, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) }));
+  const paymentResult = payments.map((x: any) => ({
+    ...x,
+    totalMinor: Number(x.total_minor),
+    count: Number(x.count),
+  }));
+  const previousPaymentResult = previousPayments.map((x: any) => ({
+    business_type: x.business_type,
+    kind: x.kind,
+    currency: x.currency,
+    totalMinor: Number(x.total_minor),
+    count: Number(x.count),
+  }));
   const lowStock = Number(stock.low_stock || 0);
   const outOfStock = Number(stock.out_of_stock || 0);
   const unacknowledgedLowStock = Number(stock.unack_low_stock || 0);
-  const topMenuItems = (topCafeRaw as any[]).map((x) => ({ name: String(x.name), quantity: Number(x.qty || 0), revenueMinor: Number(x.revenue_minor || 0) }));
-  const wasteSignals = (wasteRaw as any[]).map((x) => ({ itemName: String(x.item_name), unit: String(x.unit), wasteQty: Number(x.waste_milli || 0) / 1000 }));
+  const topMenuItems = (topCafeRaw as any[]).map((x) => ({
+    name: String(x.name),
+    quantity: Number(x.qty || 0),
+    revenueMinor: Number(x.revenue_minor || 0),
+  }));
+  const wasteSignals = (wasteRaw as any[]).map((x) => ({
+    itemName: String(x.item_name),
+    unit: String(x.unit),
+    wasteQty: Number(x.waste_milli || 0) / 1000,
+  }));
   const cafeOverview = {
     openOrders: Number(openOrdersSummary[0]?.count || 0),
     openRevenueMinor: Number(openOrdersSummary[0]?.open_revenue_minor || 0),
@@ -694,8 +831,11 @@ async function dailyReport(request: Request): Promise<Response> {
 
   const netSales = new Map<string, number>();
   for (const payment of paymentResult) {
-    const sign = payment.kind === 'refund' ? -1 : payment.kind === 'payment' ? 1 : 0;
-    netSales.set(payment.currency, (netSales.get(payment.currency) || 0) + sign * payment.totalMinor);
+    const sign = payment.kind === "refund" ? -1 : payment.kind === "payment" ? 1 : 0;
+    netSales.set(
+      payment.currency,
+      (netSales.get(payment.currency) || 0) + sign * payment.totalMinor,
+    );
   }
 
   return json({
@@ -706,17 +846,40 @@ async function dailyReport(request: Request): Promise<Response> {
     currency,
     businessType,
     payments: paymentResult,
-    dailyPayments: dailyPayments.map((x: any) => ({ day: x.day, businessType: x.business_type, kind: x.kind, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) })),
+    dailyPayments: dailyPayments.map((x: any) => ({
+      day: x.day,
+      businessType: x.business_type,
+      kind: x.kind,
+      currency: x.currency,
+      totalMinor: Number(x.total_minor),
+      count: Number(x.count),
+    })),
     previousPayments: previousPaymentResult,
     previousFrom: priorFromDate,
     previousTo: priorToDate,
     tickets: tickets.map((x: any) => ({ status: x.status, count: Number(x.count) })),
     orders: orders.map((x: any) => ({ status: x.status, count: Number(x.count) })),
-    cashMovements: cashMovements.map((x: any) => ({ area: x.area, direction: x.direction, currency: x.currency, totalMinor: Number(x.total_minor), count: Number(x.count) })),
-    inventoryMovements: inventoryMovements.map((x: any) => ({ itemName: x.item_name, unit: x.unit, type: x.movement_type, delta: Number(x.delta_milli) / 1000, count: Number(x.count) })),
+    cashMovements: cashMovements.map((x: any) => ({
+      area: x.area,
+      direction: x.direction,
+      currency: x.currency,
+      totalMinor: Number(x.total_minor),
+      count: Number(x.count),
+    })),
+    inventoryMovements: inventoryMovements.map((x: any) => ({
+      itemName: x.item_name,
+      unit: x.unit,
+      type: x.movement_type,
+      delta: Number(x.delta_milli) / 1000,
+      count: Number(x.count),
+    })),
     inventory: { lowStock, outOfStock, unacknowledgedLowStock },
     netSales: [...netSales].map(([c, totalMinor]) => ({ currency: c, totalMinor })),
-    profit: { available: false, reason: 'Recorded expenses and a complete cost basis for every sale are not available; net profit is not calculated.' },
+    profit: {
+      available: false,
+      reason:
+        "Recorded expenses and a complete cost basis for every sale are not available; net profit is not calculated.",
+    },
     kidsOverview,
     cafeOverview,
     topMenuItems,
@@ -739,7 +902,7 @@ async function dailyReport(request: Request): Promise<Response> {
 }
 
 export const routes: ApiRoute[] = [
-  { method: 'GET', pattern: '/api/bootstrap', handler: ({ request }) => bootstrap(request) },
-  { method: 'GET', pattern: '/api/audit', handler: ({ request }) => audit(request) },
-  { method: 'GET', pattern: '/api/reports/daily', handler: ({ request }) => dailyReport(request) },
+  { method: "GET", pattern: "/api/bootstrap", handler: ({ request }) => bootstrap(request) },
+  { method: "GET", pattern: "/api/audit", handler: ({ request }) => audit(request) },
+  { method: "GET", pattern: "/api/reports/daily", handler: ({ request }) => dailyReport(request) },
 ];

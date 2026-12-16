@@ -16,7 +16,8 @@ export const Route = createFileRoute("/")({
       { property: "og:title", content: "PLAYPAUSE OS — Business Operating System" },
       {
         property: "og:description",
-        content: "WHERE KIDS PLAY AND PARENTS PAUSE — one system for tickets, café POS, memberships, inventory and shifts.",
+        content:
+          "WHERE KIDS PLAY AND PARENTS PAUSE — one system for tickets, café POS, memberships, inventory and shifts.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

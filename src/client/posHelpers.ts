@@ -9,7 +9,7 @@ export interface TicketStatusInfo {
   remainingMs: number;
   elapsedMs: number;
   durationMs: number;
-  tone: 'safe' | 'warning' | 'expired';
+  tone: "safe" | "warning" | "expired";
   isExpired: boolean;
   isGrace: boolean;
   isOvertime: boolean;
@@ -28,7 +28,7 @@ export interface TimelineBlock {
   leftPercent: number;
   widthPercent: number;
   laneIndex: number;
-  tone: 'safe' | 'warning' | 'expired';
+  tone: "safe" | "warning" | "expired";
   remainingMs: number;
 }
 
@@ -42,13 +42,18 @@ export interface TimelineLayout {
   blocks: TimelineBlock[];
 }
 
-export function getTicketStatusInfo(ticket: any, nowMs: number, graceMinutes = 15): TicketStatusInfo {
-  const startMs = Date.parse(String(ticket?.startedAt || ''));
-  const endMs = Date.parse(String(ticket?.expectedEndAt || ''));
+export function getTicketStatusInfo(
+  ticket: any,
+  nowMs: number,
+  graceMinutes = 15,
+): TicketStatusInfo {
+  const startMs = Date.parse(String(ticket?.startedAt || ""));
+  const endMs = Date.parse(String(ticket?.expectedEndAt || ""));
   const durationMinutes = Number(ticket?.durationMinutes || 60);
-  const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
-    ? endMs - startMs
-    : Math.max(1, durationMinutes) * 60_000;
+  const durationMs =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? endMs - startMs
+      : Math.max(1, durationMinutes) * 60_000;
 
   const remainingMs = Number.isFinite(endMs) ? endMs - nowMs : durationMs;
   const elapsedMs = Number.isFinite(startMs) ? Math.max(0, nowMs - startMs) : 0;
@@ -59,15 +64,14 @@ export function getTicketStatusInfo(ticket: any, nowMs: number, graceMinutes = 1
   const isGrace = isExpired && graceLeftMs > 0;
   const overtimeMs = isExpired ? Math.max(0, overdueTotalMs - graceWindowMs) : 0;
   const isOvertime = isExpired && overtimeMs > 0;
-  const tone: 'safe' | 'warning' | 'expired' = isExpired
-    ? 'expired'
+  const tone: "safe" | "warning" | "expired" = isExpired
+    ? "expired"
     : remainingMs <= 30 * 60_000
-      ? 'warning'
-      : 'safe';
+      ? "warning"
+      : "safe";
 
-  const progressPercent = durationMs > 0
-    ? Math.min(100, Math.max(0, (elapsedMs / durationMs) * 100))
-    : 0;
+  const progressPercent =
+    durationMs > 0 ? Math.min(100, Math.max(0, (elapsedMs / durationMs) * 100)) : 0;
   const remainingPercent = isExpired
     ? 0
     : durationMs > 0
@@ -97,8 +101,8 @@ export function buildTimelineLayout(
   const stepMs = 15 * 60_000;
   const parsed = tickets
     .map((ticket) => {
-      const startMs = Date.parse(String(ticket?.startedAt || ''));
-      const endMs = Date.parse(String(ticket?.expectedEndAt || ''));
+      const startMs = Date.parse(String(ticket?.startedAt || ""));
+      const endMs = Date.parse(String(ticket?.expectedEndAt || ""));
       if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
       const status = getTicketStatusInfo(ticket, nowMs, graceMinutes);
       const visualEndMs = Math.max(endMs, status.isExpired ? nowMs : endMs);
@@ -115,8 +119,12 @@ export function buildTimelineLayout(
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
     .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 
-  const earliestStart = parsed.length ? Math.min(...parsed.map((x) => x.startMs), nowMs - 60 * 60_000) : nowMs - 90 * 60_000;
-  const latestEnd = parsed.length ? Math.max(...parsed.map((x) => x.visualEndMs), nowMs + 90 * 60_000) : nowMs + 120 * 60_000;
+  const earliestStart = parsed.length
+    ? Math.min(...parsed.map((x) => x.startMs), nowMs - 60 * 60_000)
+    : nowMs - 90 * 60_000;
+  const latestEnd = parsed.length
+    ? Math.max(...parsed.map((x) => x.visualEndMs), nowMs + 90 * 60_000)
+    : nowMs + 120 * 60_000;
 
   const windowStartMs = Math.floor(earliestStart / stepMs) * stepMs;
   const rawEndMs = Math.ceil(latestEnd / stepMs) * stepMs;
@@ -137,7 +145,10 @@ export function buildTimelineLayout(
     }
 
     const clampedStart = Math.max(windowStartMs, item.startMs);
-    const clampedEnd = Math.min(windowEndMs, Math.max(clampedStart + 10 * 60_000, item.visualEndMs));
+    const clampedEnd = Math.min(
+      windowEndMs,
+      Math.max(clampedStart + 10 * 60_000, item.visualEndMs),
+    );
     const leftPercent = ((clampedStart - windowStartMs) / totalDurationMs) * 100;
     const widthPercent = Math.max(4.5, ((clampedEnd - clampedStart) / totalDurationMs) * 100);
 
@@ -174,18 +185,23 @@ export function buildTimelineLayout(
 
 export const DEFAULT_KIDS_CAPACITY = 75;
 
-export function computeKidsTodayStats(allTickets: any[], nowMs: number, graceMinutes = 15, capacity = DEFAULT_KIDS_CAPACITY) {
-  const active = allTickets.filter((t) => t?.status === 'active');
+export function computeKidsTodayStats(
+  allTickets: any[],
+  nowMs: number,
+  graceMinutes = 15,
+  capacity = DEFAULT_KIDS_CAPACITY,
+) {
+  const active = allTickets.filter((t) => t?.status === "active");
   const todayStr = new Date(nowMs).toISOString().slice(0, 10);
   const completedToday = allTickets.filter((t) => {
-    if (t?.status !== 'checked_out') return false;
-    const ref = String(t.checkedOutAt || t.startedAt || '');
-    return ref.slice(0, 10) === todayStr || String(t.businessDate || '') === todayStr;
+    if (t?.status !== "checked_out") return false;
+    const ref = String(t.checkedOutAt || t.startedAt || "");
+    return ref.slice(0, 10) === todayStr || String(t.businessDate || "") === todayStr;
   });
   const todayAll = allTickets.filter((t) => {
-    if (t?.status === 'refunded') return false;
-    const ref = String(t.startedAt || '');
-    return ref.slice(0, 10) === todayStr || String(t.businessDate || '') === todayStr;
+    if (t?.status === "refunded") return false;
+    const ref = String(t.startedAt || "");
+    return ref.slice(0, 10) === todayStr || String(t.businessDate || "") === todayStr;
   });
 
   let insideChildren = 0;
@@ -194,12 +210,13 @@ export function computeKidsTodayStats(allTickets: any[], nowMs: number, graceMin
   for (const t of active) {
     insideChildren += 1 + Number(t.siblings || 0);
     const info = getTicketStatusInfo(t, nowMs, graceMinutes);
-    if (info.tone === 'expired') expiredCount += 1;
-    else if (info.tone === 'warning') approachingCount += 1;
+    if (info.tone === "expired") expiredCount += 1;
+    else if (info.tone === "warning") approachingCount += 1;
   }
 
   const todaySalesMinor = todayAll.reduce((sum, t) => sum + Number(t.paidMinor || 0), 0);
-  const occupancyPct = capacity > 0 ? Math.min(100, Math.round((insideChildren / capacity) * 100)) : 0;
+  const occupancyPct =
+    capacity > 0 ? Math.min(100, Math.round((insideChildren / capacity) * 100)) : 0;
 
   return {
     activeCount: active.length,
@@ -261,13 +278,14 @@ export function buildOptimisticOrderWithLine(
   const { table, product, quantity, variant, addons, notes, currency, shiftId, charges } = params;
   const variantExtra = product.variants?.find((v: any) => v.name === variant)?.priceMinor || 0;
   const addonsExtra = addons.reduce(
-    (sum: number, name: string) => sum + (product.addons?.find((a: any) => a.name === name)?.priceMinor || 0),
+    (sum: number, name: string) =>
+      sum + (product.addons?.find((a: any) => a.name === name)?.priceMinor || 0),
     0,
   );
   const unitMinor = Number(product.priceMinor || 0) + Number(variantExtra) + Number(addonsExtra);
   const modifiers = [
-    variant ? { type: 'variant', name: variant } : null,
-    ...addons.map((name) => ({ type: 'addon', name })),
+    variant ? { type: "variant", name: variant } : null,
+    ...addons.map((name) => ({ type: "addon", name })),
   ].filter(Boolean);
 
   const isSimple = !variant && addons.length === 0 && !notes;
@@ -300,7 +318,7 @@ export function buildOptimisticOrderWithLine(
       menuItemId: product.id,
       name: product.nameAr ? product.name : product.name,
       nameAr: product.nameAr || null,
-      category: product.category || 'Menu',
+      category: product.category || "Menu",
       quantity,
       unitMinor,
       lineMinor: unitMinor * quantity,
@@ -315,7 +333,7 @@ export function buildOptimisticOrderWithLine(
     id: params.tempOrderId || `opt-order-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     tableId: table.id,
     stationLabel: /^\d+$/.test(String(table.label)) ? `Table ${table.label}` : table.label,
-    status: 'open',
+    status: "open",
     notes: existingOrder?.notes ?? null,
     discountMinor: 0,
     serviceChargeEnabled: charges.serviceEnabled,
@@ -418,8 +436,12 @@ export class KeyedMutationQueue {
   }
 }
 
-export function getCategoryPriorityRank(category: { name?: string; nameAr?: string | null; sortOrder?: number | null }): number {
-  const hay = `${category.name || ''} ${category.nameAr || ''}`.toLowerCase();
+export function getCategoryPriorityRank(category: {
+  name?: string;
+  nameAr?: string | null;
+  sortOrder?: number | null;
+}): number {
+  const hay = `${category.name || ""} ${category.nameAr || ""}`.toLowerCase();
   // 1: Primary frequent Coffee / Espresso category ALWAYS appears first
   if (/espresso|coffee\s*bar|hot\s*coffee|قهوة\s*مختصة|إسبريسو|اسبريسو/.test(hay)) return 1;
   // 2: Hot Drinks immediately second
@@ -428,14 +450,20 @@ export function getCategoryPriorityRank(category: { name?: string; nameAr?: stri
   if (/matcha|ماتشا/.test(hay)) return 3;
   if (/signature|special|سيجنتشر|سبيشال/.test(hay)) return 4;
   // 5: Iced Coffee
-  if (/iced|ice\s*coffee|cold\s*brew|مثلج|بارد/.test(hay) && /coffee|latte|قهوة/.test(hay)) return 5;
+  if (/iced|ice\s*coffee|cold\s*brew|مثلج|بارد/.test(hay) && /coffee|latte|قهوة/.test(hay))
+    return 5;
   if (/iced|cold\s*coffee/.test(hay)) return 5;
   // 6: Frappe & Blenders
   if (/frapp[eé]|frappuccino|blender|فرابيه/.test(hay)) return 6;
   // 7: Milkshakes
   if (/milk\s*shake|milkshake|ميلك\s*شيك/.test(hay)) return 7;
   // 8: Mojito / Sparkling / Fresh Juice / Bubble Soda / Cold Drinks
-  if (/mojito|sparkling|bubble|fresh\s*juice|juice|smoothie|cold\s*drink|باردة|موهيتو|عصير|سموزي|صودا/.test(hay)) return 8;
+  if (
+    /mojito|sparkling|bubble|fresh\s*juice|juice|smoothie|cold\s*drink|باردة|موهيتو|عصير|سموزي|صودا/.test(
+      hay,
+    )
+  )
+    return 8;
   // 9: Soft Drinks
   if (/soft\s*drink|water|soda|مياه|غازية/.test(hay)) return 9;
   // 10-13: Desserts & Snacks
@@ -449,16 +477,16 @@ export function getCategoryPriorityRank(category: { name?: string; nameAr?: stri
   return 50 + Math.max(0, Number(category.sortOrder || 0));
 }
 
-export function sortMenuCategories<T extends { id?: string; name?: string; nameAr?: string | null; sortOrder?: number | null }>(
-  categories: T[],
-): T[] {
+export function sortMenuCategories<
+  T extends { id?: string; name?: string; nameAr?: string | null; sortOrder?: number | null },
+>(categories: T[]): T[] {
   return [...categories].sort((a, b) => {
     const rankDiff = getCategoryPriorityRank(a) - getCategoryPriorityRank(b);
     if (rankDiff !== 0) return rankDiff;
     const orderA = Number(a.sortOrder || 0);
     const orderB = Number(b.sortOrder || 0);
     if (orderA > 0 && orderB > 0 && orderA !== orderB) return orderA - orderB;
-    return String(a.name || '').localeCompare(String(b.name || ''));
+    return String(a.name || "").localeCompare(String(b.name || ""));
   });
 }
 
@@ -473,9 +501,16 @@ function getPopularItemWeight(name: string): number {
   return 10;
 }
 
-export function sortMenuItems<T extends { id?: string; categoryId?: string; name?: string; nameAr?: string | null }>(
+export function sortMenuItems<
+  T extends { id?: string; categoryId?: string; name?: string; nameAr?: string | null },
+>(
   items: T[],
-  categories: Array<{ id?: string; name?: string; nameAr?: string | null; sortOrder?: number | null }>,
+  categories: Array<{
+    id?: string;
+    name?: string;
+    nameAr?: string | null;
+    sortOrder?: number | null;
+  }>,
   orders: any[] = [],
 ): T[] {
   const rankMap = new Map<string, number>();
@@ -485,27 +520,30 @@ export function sortMenuItems<T extends { id?: string; categoryId?: string; name
   const salesFreq = new Map<string, number>();
   for (const order of orders) {
     for (const line of order?.items || []) {
-      const id = String(line?.menuItemId || '');
+      const id = String(line?.menuItemId || "");
       if (id) salesFreq.set(id, (salesFreq.get(id) || 0) + Number(line?.quantity || 1));
     }
   }
 
   return [...items].sort((a, b) => {
-    const catRankDiff = (rankMap.get(String(a.categoryId)) ?? 50) - (rankMap.get(String(b.categoryId)) ?? 50);
+    const catRankDiff =
+      (rankMap.get(String(a.categoryId)) ?? 50) - (rankMap.get(String(b.categoryId)) ?? 50);
     if (catRankDiff !== 0) return catRankDiff;
     const freqDiff = (salesFreq.get(String(b.id)) || 0) - (salesFreq.get(String(a.id)) || 0);
     if (freqDiff !== 0) return freqDiff;
-    const popDiff = getPopularItemWeight(`${b.name || ''} ${b.nameAr || ''}`) - getPopularItemWeight(`${a.name || ''} ${a.nameAr || ''}`);
+    const popDiff =
+      getPopularItemWeight(`${b.name || ""} ${b.nameAr || ""}`) -
+      getPopularItemWeight(`${a.name || ""} ${a.nameAr || ""}`);
     if (popDiff !== 0) return popDiff;
-    return String(a.name || '').localeCompare(String(b.name || ''));
+    return String(a.name || "").localeCompare(String(b.name || ""));
   });
 }
 
-const ARABIC_INDIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
-const EASTERN_ARABIC_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
+const ARABIC_INDIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const EASTERN_ARABIC_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
 export function normalizeSearchDigits(raw: string): string {
-  return String(raw ?? '').replace(/[٠-٩۰-۹]/g, (ch) => {
+  return String(raw ?? "").replace(/[٠-٩۰-۹]/g, (ch) => {
     const idxA = ARABIC_INDIC_DIGITS.indexOf(ch);
     if (idxA >= 0) return String(idxA);
     const idxE = EASTERN_ARABIC_DIGITS.indexOf(ch);
@@ -517,42 +555,48 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
   const normalizedQuery = normalizeSearchDigits(rawQuery).trim().toLocaleLowerCase();
   if (!normalizedQuery) return true;
 
-  const hasTicketPrefix = /^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s])/i.test(normalizedQuery);
+  const hasTicketPrefix = /^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s])/i.test(
+    normalizedQuery,
+  );
   const strippedCodeQuery = normalizedQuery
-    .replace(/^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s]?)/i, '')
+    .replace(/^(?:ticket\s*#?\s*|تذكرة\s*#?\s*|رقم\s*#?\s*|#|t[-\s]?)/i, "")
     .trim();
   const isPureDigits = /^\d+$/.test(strippedCodeQuery);
-  const numericCanonical = isPureDigits ? String(Number(strippedCodeQuery)) : '';
+  const numericCanonical = isPureDigits ? String(Number(strippedCodeQuery)) : "";
 
-  const exactNumberFields = [
-    ticket?.dailyNumber,
-    ticket?.ticketNumber,
-    ticket?.code,
-  ];
+  const exactNumberFields = [ticket?.dailyNumber, ticket?.ticketNumber, ticket?.code];
 
   for (const field of exactNumberFields) {
-    if (field == null || field === '') continue;
+    if (field == null || field === "") continue;
     const rawVal = normalizeSearchDigits(String(field)).trim().toLocaleLowerCase();
     if (!rawVal) continue;
-    const strippedField = rawVal.replace(/^(?:#|t[-\s]?)/i, '').trim();
+    const strippedField = rawVal.replace(/^(?:#|t[-\s]?)/i, "").trim();
     if (numericCanonical) {
       if (/^\d+$/.test(strippedField) && String(Number(strippedField)) === numericCanonical) {
         return true;
       }
-    } else if (rawVal === normalizedQuery || `#${strippedField}` === normalizedQuery || strippedField === strippedCodeQuery) {
+    } else if (
+      rawVal === normalizedQuery ||
+      `#${strippedField}` === normalizedQuery ||
+      strippedField === strippedCodeQuery
+    ) {
       return true;
     }
   }
 
   // Invoice number matching (e.g. KIDS-20260420-0121 or trailing sequence 121)
-  if (ticket?.invoiceNumber != null && ticket.invoiceNumber !== '') {
+  if (ticket?.invoiceNumber != null && ticket.invoiceNumber !== "") {
     const inv = normalizeSearchDigits(String(ticket.invoiceNumber)).trim().toLocaleLowerCase();
     if (inv) {
       if (numericCanonical) {
         const trailingMatch = inv.match(/(\d+)$/);
         if (trailingMatch && String(Number(trailingMatch[1])) === numericCanonical) return true;
-        if (!hasTicketPrefix && strippedCodeQuery.length >= 4 && inv.includes(strippedCodeQuery)) return true;
-      } else if (inv.includes(normalizedQuery) || (strippedCodeQuery && inv.includes(strippedCodeQuery))) {
+        if (!hasTicketPrefix && strippedCodeQuery.length >= 4 && inv.includes(strippedCodeQuery))
+          return true;
+      } else if (
+        inv.includes(normalizedQuery) ||
+        (strippedCodeQuery && inv.includes(strippedCodeQuery))
+      ) {
         return true;
       }
     }
@@ -573,7 +617,7 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
   ];
 
   for (const field of textFields) {
-    if (field == null || field === '') continue;
+    if (field == null || field === "") continue;
     const normalizedText = normalizeSearchDigits(String(field)).toLocaleLowerCase();
     if (isPureDigits) {
       // For pure digits without "#", match phone numbers (at least 4 digits) or exact token in text
@@ -583,9 +627,12 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
     }
   }
 
-  const phoneQueryDigits = normalizedQuery.replace(/\D/g, '');
+  const phoneQueryDigits = normalizedQuery.replace(/\D/g, "");
   if (phoneQueryDigits.length >= 4) {
-    const ticketPhoneDigits = normalizeSearchDigits(String(ticket?.parentPhone ?? '')).replace(/\D/g, '');
+    const ticketPhoneDigits = normalizeSearchDigits(String(ticket?.parentPhone ?? "")).replace(
+      /\D/g,
+      "",
+    );
     if (ticketPhoneDigits.includes(phoneQueryDigits)) return true;
   }
 
@@ -595,7 +642,7 @@ export function matchesTicketSearch(ticket: any, rawQuery: string): boolean {
 export function extractNumericTableOrder(table: any): number {
   const num = Number(table?.tableNumber ?? table?.sortOrder);
   if (Number.isFinite(num) && num > 0) return num;
-  const labelMatch = String(table?.label ?? '').match(/(\d+)/);
+  const labelMatch = String(table?.label ?? "").match(/(\d+)/);
   if (labelMatch) return Number(labelMatch[1]);
   return Number(table?.id || 0);
 }
@@ -624,9 +671,7 @@ export function getDefaultTableSlotPercent(index: number): { posX: number; posY:
   const row = Math.floor(index / 8);
   const colRtl = index % 8; // 0 = rightmost (table 1 / 9), 7 = leftmost (table 8 / 16)
   // Right wing (0..3) spans X 93 -> 59, Left wing (4..7) spans X 41 -> 7 across central aisle
-  const wingX = colRtl < 4
-    ? 92.5 - colRtl * 11.2
-    : 41.0 - (colRtl - 4) * 11.2;
+  const wingX = colRtl < 4 ? 92.5 - colRtl * 11.2 : 41.0 - (colRtl - 4) * 11.2;
   const rowY = row === 0 ? 31 : row === 1 ? 74 : Math.min(88, 74 + (row - 1) * 14);
   return {
     posX: Number(Math.max(4, Math.min(96, wingX)).toFixed(2)),
@@ -648,7 +693,7 @@ export function splitActiveAndOvertimeTickets<T extends Record<string, any>>(
   const overtime: Array<{ ticket: T; remainingMs: number }> = [];
 
   for (const ticket of tickets) {
-    if (ticket?.status === 'checked_out' || ticket?.status === 'cancelled') continue;
+    if (ticket?.status === "checked_out" || ticket?.status === "cancelled") continue;
     const info = getTicketStatusInfo(ticket, nowMs, graceMinutes);
     if (info.isExpired) {
       overtime.push({ ticket, remainingMs: info.remainingMs });
@@ -676,12 +721,14 @@ export function findTicketForEnterSearch<T extends Record<string, any>>(
   tickets: T[],
   rawQuery: string,
 ): T | null {
-  const trimmed = normalizeSearchDigits(String(rawQuery || '')).trim().toLocaleLowerCase();
+  const trimmed = normalizeSearchDigits(String(rawQuery || ""))
+    .trim()
+    .toLocaleLowerCase();
   if (!trimmed) return null;
 
   const strippedCode = trimmed
-    .replace(/^(?:ticket|tkt|no\.?|#|رقم|تذكرة|كود)\s*/i, '')
-    .replace(/^#+/, '')
+    .replace(/^(?:ticket|tkt|no\.?|#|رقم|تذكرة|كود)\s*/i, "")
+    .replace(/^#+/, "")
     .trim();
 
   if (/^\d+$/.test(strippedCode)) {
@@ -689,8 +736,8 @@ export function findTicketForEnterSearch<T extends Record<string, any>>(
     const exactMatch = tickets.find((ticket) => {
       const candidates = [ticket?.dailyNumber, ticket?.ticketNumber, ticket?.code];
       return candidates.some((c) => {
-        if (c == null || c === '') return false;
-        const norm = normalizeSearchDigits(String(c)).trim().replace(/^#+/, '');
+        if (c == null || c === "") return false;
+        const norm = normalizeSearchDigits(String(c)).trim().replace(/^#+/, "");
         return /^\d+$/.test(norm) && String(Number(norm)) === canonical;
       });
     });
@@ -708,7 +755,11 @@ export function findTicketForEnterSearch<T extends Record<string, any>>(
 export function computeTicketOvertimeSummary(
   ticket: any,
   nowMs: number,
-  pricing: { overtimeGraceMinutes?: number; overtimeHalfHourMinor?: number | null; intervalRates?: Array<{ interval: number; priceMinor: number }> } = {},
+  pricing: {
+    overtimeGraceMinutes?: number;
+    overtimeHalfHourMinor?: number | null;
+    intervalRates?: Array<{ interval: number; priceMinor: number }>;
+  } = {},
 ) {
   const graceMinutes = Number(pricing.overtimeGraceMinutes ?? 15);
   const info = getTicketStatusInfo(ticket, nowMs, graceMinutes);
@@ -717,7 +768,10 @@ export function computeTicketOvertimeSummary(
 
   const snapshot = ticket?.pricingSnapshot || {};
   const billedCharges = Array.isArray(snapshot.overtimeCharges) ? snapshot.overtimeCharges : [];
-  const billedOvertimeMinor = billedCharges.reduce((sum: number, c: any) => sum + Number(c?.amountMinor || 0), 0);
+  const billedOvertimeMinor = billedCharges.reduce(
+    (sum: number, c: any) => sum + Number(c?.amountMinor || 0),
+    0,
+  );
   const billedIntervals = Number(ticket?.overtimeBilledIntervals || billedCharges.length || 0);
 
   const halfHourRate =
@@ -729,7 +783,9 @@ export function computeTicketOvertimeSummary(
   const pendingIntervals = Math.max(0, dueIntervals - billedIntervals);
   const pendingOvertimeMinor = pendingIntervals * halfHourRate;
   const totalOvertimeFeeMinor = billedOvertimeMinor + pendingOvertimeMinor;
-  const remainingBalanceMinor = Math.max(0, Number(ticket?.totalMinor || 0) - Number(ticket?.paidMinor || 0)) + pendingOvertimeMinor;
+  const remainingBalanceMinor =
+    Math.max(0, Number(ticket?.totalMinor || 0) - Number(ticket?.paidMinor || 0)) +
+    pendingOvertimeMinor;
 
   return {
     info,
@@ -742,5 +798,3 @@ export function computeTicketOvertimeSummary(
     remainingBalanceMinor,
   };
 }
-
-

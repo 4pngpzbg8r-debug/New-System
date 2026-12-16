@@ -2,12 +2,12 @@
 // row-level security after the caller has already been verified (employee
 // account creation, admin lookups). Loaded lazily so the secret never reaches
 // client bundles.
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 let cached: SupabaseClient | null = null;
 
 function isNewSupabaseApiKey(value: string): boolean {
-  return value.startsWith('sb_publishable_') || value.startsWith('sb_secret_');
+  return value.startsWith("sb_publishable_") || value.startsWith("sb_secret_");
 }
 
 function sleep(ms: number): Promise<void> {
@@ -16,7 +16,7 @@ function sleep(ms: number): Promise<void> {
 
 function summarizeHtmlError(html: string, status: number): string {
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  const cleanTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim();
+  const cleanTitle = titleMatch?.[1]?.replace(/\s+/g, " ").trim();
   if (cleanTitle) return `Upstream service temporarily unavailable (${cleanTitle.slice(0, 140)}).`;
   return `Upstream service temporarily unavailable (HTTP ${status}).`;
 }
@@ -25,50 +25,73 @@ export function createOpaqueKeyFetch(supabaseKey: string): typeof fetch {
   return async (input, init) => {
     const buildInit = (): RequestInit => {
       const headers = new Headers(
-        typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined,
+        typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined,
       );
       if (init?.headers) {
         new Headers(init.headers).forEach((value, key) => headers.set(key, value));
       }
-      if (isNewSupabaseApiKey(supabaseKey) && headers.get('Authorization') === `Bearer ${supabaseKey}`) {
-        headers.delete('Authorization');
+      if (
+        isNewSupabaseApiKey(supabaseKey) &&
+        headers.get("Authorization") === `Bearer ${supabaseKey}`
+      ) {
+        headers.delete("Authorization");
       }
-      headers.set('apikey', supabaseKey);
+      headers.set("apikey", supabaseKey);
       return { ...init, headers };
     };
 
-    const method = (init?.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const method = (
+      init?.method ||
+      (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
     const retryDelays = [250, 650];
 
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-      const reqInput = typeof Request !== 'undefined' && input instanceof Request && attempt < retryDelays.length
-        ? input.clone()
-        : input;
+      const reqInput =
+        typeof Request !== "undefined" && input instanceof Request && attempt < retryDelays.length
+          ? input.clone()
+          : input;
       try {
         const response = await fetch(reqInput, buildInit());
-        const contentType = (response.headers.get('content-type') || '').toLowerCase();
-        const isHtmlError = response.status >= 400 && contentType.includes('text/html');
-        const isTransientGateway = response.status === 502 || response.status === 503 || response.status === 504 || (response.status >= 520 && response.status <= 530);
+        const contentType = (response.headers.get("content-type") || "").toLowerCase();
+        const isHtmlError = response.status >= 400 && contentType.includes("text/html");
+        const isTransientGateway =
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504 ||
+          (response.status >= 520 && response.status <= 530);
 
-        if ((isHtmlError || (isTransientGateway && (method === 'GET' || method === 'HEAD'))) && attempt < retryDelays.length) {
+        if (
+          (isHtmlError || (isTransientGateway && (method === "GET" || method === "HEAD"))) &&
+          attempt < retryDelays.length
+        ) {
           await response.body?.cancel().catch(() => {});
           await sleep(retryDelays[attempt]!);
           continue;
         }
 
         if (isHtmlError) {
-          const html = await response.text().catch(() => '');
+          const html = await response.text().catch(() => "");
           return Response.json(
-            { error: 'upstream_unavailable', code: 'upstream_unavailable', message: summarizeHtmlError(html, response.status) },
+            {
+              error: "upstream_unavailable",
+              code: "upstream_unavailable",
+              message: summarizeHtmlError(html, response.status),
+            },
             { status: 503 },
           );
         }
 
         return response;
       } catch (error) {
-        const errCode = (error as { cause?: { code?: string }; code?: string } | null)?.cause?.code ?? (error as { code?: string } | null)?.code;
-        const isPreConnectDns = errCode === 'ENOTFOUND' || errCode === 'EAI_AGAIN';
-        if ((method === 'GET' || method === 'HEAD' || isPreConnectDns) && attempt < retryDelays.length) {
+        const errCode =
+          (error as { cause?: { code?: string }; code?: string } | null)?.cause?.code ??
+          (error as { code?: string } | null)?.code;
+        const isPreConnectDns = errCode === "ENOTFOUND" || errCode === "EAI_AGAIN";
+        if (
+          (method === "GET" || method === "HEAD" || isPreConnectDns) &&
+          attempt < retryDelays.length
+        ) {
           await sleep(retryDelays[attempt]!);
           continue;
         }
@@ -81,27 +104,36 @@ export function createOpaqueKeyFetch(supabaseKey: string): typeof fetch {
 }
 
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env['SUPABASE_URL'] && process.env['SUPABASE_SERVICE_ROLE_KEY']);
+  return Boolean(process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"]);
 }
 
 export function getSupabaseAdmin(): SupabaseClient {
   if (cached) return cached;
-  const url = process.env['SUPABASE_URL'];
-  const key = process.env['SUPABASE_SERVICE_ROLE_KEY'];
+  const url = process.env["SUPABASE_URL"];
+  const key = process.env["SUPABASE_SERVICE_ROLE_KEY"];
   if (!url || !key) {
-    console.warn('[AI Studio] Supabase admin env vars not set — returning mock admin client.');
+    console.warn("[AI Studio] Supabase admin env vars not set — returning mock admin client.");
     return {
       auth: {
-        getUser: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
+        getUser: async () => ({
+          data: { user: null },
+          error: new Error("Supabase not configured"),
+        }),
         admin: {
-          createUser: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
-          updateUserById: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
+          createUser: async () => ({
+            data: { user: null },
+            error: new Error("Supabase not configured"),
+          }),
+          updateUserById: async () => ({
+            data: { user: null },
+            error: new Error("Supabase not configured"),
+          }),
         },
       },
       storage: {
         from: () => ({
-          upload: async () => ({ data: null, error: new Error('Storage not configured') }),
-          download: async () => ({ data: null, error: new Error('Storage not configured') }),
+          upload: async () => ({ data: null, error: new Error("Storage not configured") }),
+          download: async () => ({ data: null, error: new Error("Storage not configured") }),
         }),
       },
     } as unknown as SupabaseClient;

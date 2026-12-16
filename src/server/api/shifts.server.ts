@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { first, rows, withTransaction } from '../db.server';
-import type { ApiRoute } from './router.server';
+import { randomUUID } from "node:crypto";
+import { first, rows, withTransaction } from "../db.server";
+import type { ApiRoute } from "./router.server";
 import {
   findIdempotent,
   HttpError,
@@ -12,21 +12,21 @@ import {
   saveIdempotent,
   writeAudit,
   writeEvent,
-} from '../http.server';
-import type { Role } from '../http.server';
+} from "../http.server";
+import type { Role } from "../http.server";
 
-type Area = 'kids' | 'cafe';
+type Area = "kids" | "cafe";
 
 function roleArea(role: Role): Area | null {
-  return role === 'kids_cashier' ? 'kids' : role === 'cafe_cashier' ? 'cafe' : null;
+  return role === "kids_cashier" ? "kids" : role === "cafe_cashier" ? "cafe" : null;
 }
 
 function allowedArea(role: Role, area: unknown): area is Area {
-  return (area === 'kids' || area === 'cafe') && (!roleArea(role) || roleArea(role) === area);
+  return (area === "kids" || area === "cafe") && (!roleArea(role) || roleArea(role) === area);
 }
 
 function shiftAudience(area: Area): Role[] {
-  return area === 'kids' ? ['management', 'kids_cashier'] : ['management', 'cafe_cashier'];
+  return area === "kids" ? ["management", "kids_cashier"] : ["management", "cafe_cashier"];
 }
 
 function shiftPayload(row: Record<string, any>) {
@@ -46,8 +46,10 @@ function shiftPayload(row: Record<string, any>) {
     actualMinor: row.actual_minor === null ? null : Number(row.actual_minor),
     varianceMinor: row.variance_minor === null ? null : Number(row.variance_minor),
     expectedInstapayMinor: Number(row.expected_instapay_minor || 0),
-    actualInstapayMinor: row.actual_instapay_minor == null ? null : Number(row.actual_instapay_minor),
-    instapayVarianceMinor: row.instapay_variance_minor == null ? null : Number(row.instapay_variance_minor),
+    actualInstapayMinor:
+      row.actual_instapay_minor == null ? null : Number(row.actual_instapay_minor),
+    instapayVarianceMinor:
+      row.instapay_variance_minor == null ? null : Number(row.instapay_variance_minor),
     openedAt: row.opened_at,
     closedAt: row.closed_at,
   };
@@ -60,9 +62,10 @@ function calculateShiftTotals(input: {
   instapayNetMinor: number;
 }): { expectedCashMinor: number; expectedInstapayMinor: number } {
   if (!Object.values(input).every(Number.isSafeInteger) || input.openingFloatMinor < 0) {
-    throw new RangeError('Shift payment total is outside the supported integer range.');
+    throw new RangeError("Shift payment total is outside the supported integer range.");
   }
-  const expectedCashMinor = input.openingFloatMinor + input.cashNetMinor + input.cashMovementNetMinor;
+  const expectedCashMinor =
+    input.openingFloatMinor + input.cashNetMinor + input.cashMovementNetMinor;
   const expectedInstapayMinor = input.instapayNetMinor;
   if (
     !Number.isSafeInteger(expectedCashMinor) ||
@@ -70,18 +73,22 @@ function calculateShiftTotals(input: {
     expectedCashMinor < 0 ||
     expectedInstapayMinor < 0
   ) {
-    throw new RangeError('Shift expected balance is outside the supported range.');
+    throw new RangeError("Shift expected balance is outside the supported range.");
   }
   return { expectedCashMinor, expectedInstapayMinor };
 }
 
 function shiftVarianceMinor(expectedMinor: number, actualMinor: number): number {
-  if (![expectedMinor, actualMinor].every(Number.isSafeInteger) || expectedMinor < 0 || actualMinor < 0) {
-    throw new RangeError('Shift actual and expected values must be non-negative safe integers.');
+  if (
+    ![expectedMinor, actualMinor].every(Number.isSafeInteger) ||
+    expectedMinor < 0 ||
+    actualMinor < 0
+  ) {
+    throw new RangeError("Shift actual and expected values must be non-negative safe integers.");
   }
   const varianceMinor = actualMinor - expectedMinor;
   if (!Number.isSafeInteger(varianceMinor)) {
-    throw new RangeError('Shift variance is outside the supported range.');
+    throw new RangeError("Shift variance is outside the supported range.");
   }
   return varianceMinor;
 }
@@ -92,14 +99,14 @@ function validShiftId(id: string): boolean {
 
 export const routes: ApiRoute[] = [
   {
-    method: 'GET',
-    pattern: '/api/shifts',
+    method: "GET",
+    pattern: "/api/shifts",
     handler: async ({ request }) => {
       const actor = await requireUser(request);
       const role = actor.role;
-      const area = new URL(request.url).searchParams.get('area') || '';
+      const area = new URL(request.url).searchParams.get("area") || "";
       if (area && !allowedArea(role, area)) {
-        return json({ error: 'permission_denied' }, 403);
+        return json({ error: "permission_denied" }, 403);
       }
       const chosen = area || roleArea(role);
       const shifts = await rows(
@@ -108,7 +115,7 @@ export const routes: ApiRoute[] = [
          FROM shifts s
          LEFT JOIN app_users uo ON uo.id = s.opened_by
          LEFT JOIN app_users uc ON uc.id = s.closed_by
-         ${chosen ? 'WHERE s.area=?' : ''}
+         ${chosen ? "WHERE s.area=?" : ""}
          ORDER BY s.opened_at DESC LIMIT 100`,
         chosen ? [chosen] : [],
       );
@@ -116,20 +123,20 @@ export const routes: ApiRoute[] = [
     },
   },
   {
-    method: 'POST',
-    pattern: '/api/shifts/open',
+    method: "POST",
+    pattern: "/api/shifts/open",
     handler: async ({ request }) => {
       const actor = await requireUser(request);
       const body = await readJson<Record<string, any>>(request);
       const area = body?.area;
       const opening = body?.openingFloatMinor ?? 0;
       if (!allowedArea(actor.role, area) || !Number.isSafeInteger(opening) || opening < 0) {
-        return json({ error: 'invalid_shift_open' }, 400);
+        return json({ error: "invalid_shift_open" }, 400);
       }
       const key = requiredIdempotencyKey(request);
       const result = await withTransaction(async (tx) => {
         await lockAppState(tx);
-        const duplicate = await findIdempotent<any>(tx, key, actor.id, 'shift.open');
+        const duplicate = await findIdempotent<any>(tx, key, actor.id, "shift.open");
         if (duplicate) return { response: duplicate, created: false };
 
         const open = await tx.first<{ id: string }>(
@@ -137,20 +144,22 @@ export const routes: ApiRoute[] = [
           [area],
         );
         if (open) {
-          throw new HttpError(409, 'shift_already_open', 'This area already has an open shift.');
+          throw new HttpError(409, "shift_already_open", "This area already has an open shift.");
         }
 
-        const config = await tx.first<{ currency: string }>('SELECT currency FROM pricing_config WHERE id=1');
-        let currency = String(config?.currency || 'EGP');
-        if (area === 'cafe') {
+        const config = await tx.first<{ currency: string }>(
+          "SELECT currency FROM pricing_config WHERE id=1",
+        );
+        let currency = String(config?.currency || "EGP");
+        if (area === "cafe") {
           const menuCurrencies = await tx.rows<{ currency: string }>(
-            'SELECT DISTINCT currency FROM menu_items WHERE active=TRUE',
+            "SELECT DISTINCT currency FROM menu_items WHERE active=TRUE",
           );
           if (menuCurrencies.length > 1) {
             throw new HttpError(
               409,
-              'menu_currency_mismatch',
-              'Active Café menu items use multiple currencies. Resolve the menu currency before opening a shift.',
+              "menu_currency_mismatch",
+              "Active Café menu items use multiple currencies. Resolve the menu currency before opening a shift.",
             );
           }
           if (menuCurrencies[0]) currency = String(menuCurrencies[0].currency);
@@ -166,7 +175,7 @@ export const routes: ApiRoute[] = [
           shift: {
             id,
             area,
-            status: 'open',
+            status: "open",
             openedBy: actor.id,
             openedByUsername: actor.username || actor.display_name,
             openedByName: actor.display_name,
@@ -185,28 +194,28 @@ export const routes: ApiRoute[] = [
         await writeEvent(
           tx,
           actor.id,
-          'shift',
+          "shift",
           id,
-          'opened',
+          "opened",
           { id, area, currency, openingFloatMinor: opening },
           shiftAudience(area),
         );
-        await writeAudit(tx, actor.id, 'shift.opened', 'shift', id, null, {
+        await writeAudit(tx, actor.id, "shift.opened", "shift", id, null, {
           area,
           currency,
           openingFloatMinor: opening,
         });
-        await saveIdempotent(tx, key, actor.id, 'shift.open', response);
+        await saveIdempotent(tx, key, actor.id, "shift.open", response);
         return { response, created: true };
       });
       return json(result.response, result.created ? 201 : 200);
     },
   },
   {
-    method: 'POST',
-    pattern: '/api/shifts/:id/close',
+    method: "POST",
+    pattern: "/api/shifts/:id/close",
     handler: async ({ request, params }) => {
-      const shiftId = params.id || '';
+      const shiftId = params.id || "";
       const body = await readJson<Record<string, any>>(request);
       const actual = body?.actualMinor;
       const actualInstapay = body?.actualInstapayMinor;
@@ -216,25 +225,29 @@ export const routes: ApiRoute[] = [
         actual < 0 ||
         (actualInstapay != null && (!Number.isSafeInteger(actualInstapay) || actualInstapay < 0))
       ) {
-        return json({ error: 'invalid_shift_close' }, 400);
+        return json({ error: "invalid_shift_close" }, 400);
       }
 
       const key = requiredIdempotencyKey(request);
       const actor = await requireUser(request);
       const result = await withTransaction(async (tx) => {
         await lockAppState(tx);
-        const duplicate = await findIdempotent<any>(tx, key, actor.id, 'shift.close');
+        const duplicate = await findIdempotent<any>(tx, key, actor.id, "shift.close");
         if (duplicate) return { response: duplicate, updated: false };
 
         const shift = await tx.first<Record<string, any>>(
-          'SELECT * FROM shifts WHERE id=? FOR UPDATE',
+          "SELECT * FROM shifts WHERE id=? FOR UPDATE",
           [shiftId],
         );
-        if (!shift || shift.status !== 'open') {
-          throw new HttpError(409, 'shift_not_open', 'Shift is not open.');
+        if (!shift || shift.status !== "open") {
+          throw new HttpError(409, "shift_not_open", "Shift is not open.");
         }
         if (!allowedArea(actor.role, shift.area)) {
-          throw new HttpError(403, 'permission_denied', 'This role cannot close the selected area shift.');
+          throw new HttpError(
+            403,
+            "permission_denied",
+            "This role cannot close the selected area shift.",
+          );
         }
 
         const payments = await tx.first<Record<string, any>>(
@@ -255,7 +268,11 @@ export const routes: ApiRoute[] = [
             instapayNetMinor: Number(payments?.instapay_total || 0),
           });
         } catch {
-          throw new HttpError(409, 'cash_total_overflow', 'Shift payment total is outside the supported range.');
+          throw new HttpError(
+            409,
+            "cash_total_overflow",
+            "Shift payment total is outside the supported range.",
+          );
         }
 
         const expected = totals.expectedCashMinor;
@@ -280,9 +297,9 @@ export const routes: ApiRoute[] = [
         await writeEvent(
           tx,
           actor.id,
-          'shift',
+          "shift",
           shiftId,
-          'closed',
+          "closed",
           {
             id: shiftId,
             area: shift.area,
@@ -298,12 +315,12 @@ export const routes: ApiRoute[] = [
         await writeAudit(
           tx,
           actor.id,
-          'shift.closed',
-          'shift',
+          "shift.closed",
+          "shift",
           shiftId,
-          { status: 'open' },
+          { status: "open" },
           {
-            status: 'closed',
+            status: "closed",
             expectedMinor: expected,
             actualMinor: actual,
             varianceMinor: variance,
@@ -315,7 +332,7 @@ export const routes: ApiRoute[] = [
 
         const opener = shift.opened_by
           ? await tx.first<{ username: string | null; display_name: string | null }>(
-              'SELECT username, display_name FROM app_users WHERE id=? LIMIT 1',
+              "SELECT username, display_name FROM app_users WHERE id=? LIMIT 1",
               [shift.opened_by],
             )
           : null;
@@ -323,7 +340,7 @@ export const routes: ApiRoute[] = [
         const response = {
           shift: shiftPayload({
             ...shift,
-            status: 'closed',
+            status: "closed",
             opened_by_username: opener?.username ?? null,
             opened_by_name: opener?.display_name ?? null,
             closed_by: actor.id,
@@ -338,51 +355,55 @@ export const routes: ApiRoute[] = [
             closed_at: new Date(),
           }),
         };
-        await saveIdempotent(tx, key, actor.id, 'shift.close', response);
+        await saveIdempotent(tx, key, actor.id, "shift.close", response);
         return { response, updated: true };
       });
       return json(result.response);
     },
   },
   {
-    method: 'POST',
-    pattern: '/api/shifts/:id/cash-movements',
+    method: "POST",
+    pattern: "/api/shifts/:id/cash-movements",
     handler: async ({ request, params }) => {
-      const shiftId = params.id || '';
+      const shiftId = params.id || "";
       const body = await readJson<Record<string, any>>(request);
       const direction = body?.direction;
       const amount = body?.amountMinor;
-      const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
       if (
         !validShiftId(shiftId) ||
-        !['in', 'out'].includes(direction) ||
+        !["in", "out"].includes(direction) ||
         !Number.isSafeInteger(amount) ||
         amount <= 0 ||
         reason.length < 2 ||
         reason.length > 500
       ) {
-        return json({ error: 'invalid_cash_movement' }, 400);
+        return json({ error: "invalid_cash_movement" }, 400);
       }
 
       const key = requiredIdempotencyKey(request);
       const actor = await requireUser(request);
       const result = await withTransaction(async (tx) => {
         await lockAppState(tx);
-        const duplicate = await findIdempotent<any>(tx, key, actor.id, 'shift.cash_movement');
+        const duplicate = await findIdempotent<any>(tx, key, actor.id, "shift.cash_movement");
         if (duplicate) return { response: duplicate, created: false };
 
         const shift = await tx.first<Record<string, any>>(
-          'SELECT * FROM shifts WHERE id=? FOR UPDATE',
+          "SELECT * FROM shifts WHERE id=? FOR UPDATE",
           [shiftId],
         );
-        if (!shift || shift.status !== 'open') {
-          throw new HttpError(409, 'shift_not_open', 'Cash movement requires an open shift.');
+        if (!shift || shift.status !== "open") {
+          throw new HttpError(409, "shift_not_open", "Cash movement requires an open shift.");
         }
         if (!allowedArea(actor.role, shift.area)) {
-          throw new HttpError(403, 'permission_denied', 'This role cannot update the selected area shift.');
+          throw new HttpError(
+            403,
+            "permission_denied",
+            "This role cannot update the selected area shift.",
+          );
         }
 
-        if (direction === 'out') {
+        if (direction === "out") {
           const cashPayments = await tx.first<Record<string, any>>(
             "SELECT COALESCE(SUM(CASE WHEN kind='payment' THEN amount_minor ELSE -amount_minor END),0) AS total FROM payments WHERE shift_id=? AND method='cash'",
             [shiftId],
@@ -398,15 +419,15 @@ export const routes: ApiRoute[] = [
           if (!Number.isSafeInteger(cashOnHand) || amount > cashOnHand) {
             throw new HttpError(
               409,
-              'cash_out_exceeds_total',
-              'Cash paid out cannot exceed the current shift cash total.',
+              "cash_out_exceeds_total",
+              "Cash paid out cannot exceed the current shift cash total.",
             );
           }
         }
 
         const id = randomUUID();
         await tx.execute(
-          'INSERT INTO cash_movements (id,shift_id,direction,amount_minor,currency,reason,idempotency_key,created_by) VALUES (?,?,?,?,?,?,?,?)',
+          "INSERT INTO cash_movements (id,shift_id,direction,amount_minor,currency,reason,idempotency_key,created_by) VALUES (?,?,?,?,?,?,?,?)",
           [id, shiftId, direction, amount, shift.currency, reason, key, actor.id],
         );
         const response = {
@@ -424,39 +445,41 @@ export const routes: ApiRoute[] = [
         await writeEvent(
           tx,
           actor.id,
-          'shift',
+          "shift",
           shiftId,
-          'cash_movement',
+          "cash_movement",
           { id, direction, amountMinor: amount, reason },
           shiftAudience(shift.area),
         );
-        await writeAudit(tx, actor.id, 'cash_movement.created', 'cash_movement', id, null, {
+        await writeAudit(tx, actor.id, "cash_movement.created", "cash_movement", id, null, {
           shiftId,
           direction,
           amountMinor: amount,
           reason,
         });
-        await saveIdempotent(tx, key, actor.id, 'shift.cash_movement', response);
+        await saveIdempotent(tx, key, actor.id, "shift.cash_movement", response);
         return { response, created: true };
       });
       return json(result.response, result.created ? 201 : 200);
     },
   },
   {
-    method: 'GET',
-    pattern: '/api/shifts/:id/cash-movements',
+    method: "GET",
+    pattern: "/api/shifts/:id/cash-movements",
     handler: async ({ request, params }) => {
-      const shiftId = params.id || '';
-      if (!validShiftId(shiftId)) return json({ error: 'invalid_shift_id' }, 400);
+      const shiftId = params.id || "";
+      if (!validShiftId(shiftId)) return json({ error: "invalid_shift_id" }, 400);
 
-      const shift = await first<{ area: string }>('SELECT area FROM shifts WHERE id=? LIMIT 1', [shiftId]);
-      if (!shift) return json({ error: 'shift_not_found' }, 404);
+      const shift = await first<{ area: string }>("SELECT area FROM shifts WHERE id=? LIMIT 1", [
+        shiftId,
+      ]);
+      if (!shift) return json({ error: "shift_not_found" }, 404);
 
       const actor = await requireUser(request);
-      if (!allowedArea(actor.role, shift.area)) return json({ error: 'permission_denied' }, 403);
+      if (!allowedArea(actor.role, shift.area)) return json({ error: "permission_denied" }, 403);
 
       const movements = await rows<Record<string, any>>(
-        'SELECT m.id,m.direction,m.amount_minor,m.currency,m.reason,m.created_by,u.display_name AS actor_name,m.created_at FROM cash_movements m JOIN app_users u ON u.id=m.created_by WHERE m.shift_id=? ORDER BY m.created_at DESC LIMIT 500',
+        "SELECT m.id,m.direction,m.amount_minor,m.currency,m.reason,m.created_by,u.display_name AS actor_name,m.created_at FROM cash_movements m JOIN app_users u ON u.id=m.created_by WHERE m.shift_id=? ORDER BY m.created_at DESC LIMIT 500",
         [shiftId],
       );
       return json({
@@ -474,20 +497,20 @@ export const routes: ApiRoute[] = [
     },
   },
   {
-    method: 'GET',
-    pattern: '/api/shifts/:id/summary',
+    method: "GET",
+    pattern: "/api/shifts/:id/summary",
     handler: async ({ request, params }) => {
-      const shiftId = params.id || '';
-      if (!validShiftId(shiftId)) return json({ error: 'invalid_shift_id' }, 400);
+      const shiftId = params.id || "";
+      if (!validShiftId(shiftId)) return json({ error: "invalid_shift_id" }, 400);
 
       const shift = await first<Record<string, any>>(
-        'SELECT id,area,status,currency,opening_float_minor,expected_minor,actual_minor,expected_instapay_minor,actual_instapay_minor,instapay_variance_minor FROM shifts WHERE id=? LIMIT 1',
+        "SELECT id,area,status,currency,opening_float_minor,expected_minor,actual_minor,expected_instapay_minor,actual_instapay_minor,instapay_variance_minor FROM shifts WHERE id=? LIMIT 1",
         [shiftId],
       );
-      if (!shift) return json({ error: 'shift_not_found' }, 404);
+      if (!shift) return json({ error: "shift_not_found" }, 404);
 
       const actor = await requireUser(request);
-      if (!allowedArea(actor.role, shift.area)) return json({ error: 'permission_denied' }, 403);
+      if (!allowedArea(actor.role, shift.area)) return json({ error: "permission_denied" }, 403);
 
       const paymentRows = await first<Record<string, any>>(
         `SELECT
@@ -510,9 +533,10 @@ export const routes: ApiRoute[] = [
         "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount_minor ELSE 0 END),0) AS cash_in, COALESCE(SUM(CASE WHEN direction='out' THEN amount_minor ELSE 0 END),0) AS cash_out, COALESCE(SUM(CASE WHEN direction='in' THEN amount_minor ELSE -amount_minor END),0) AS net FROM cash_movements WHERE shift_id=?",
         [shiftId],
       );
-      const cafeOrderStats = shift.area === 'cafe'
-        ? await first<Record<string, any>>(
-          `SELECT
+      const cafeOrderStats =
+        shift.area === "cafe"
+          ? await first<Record<string, any>>(
+              `SELECT
             COUNT(*) FILTER (WHERE status IN ('paid','refunded') OR paid_minor > 0) AS invoice_count,
             COUNT(*) FILTER (WHERE status IN ('open','sent','preparing','ready','served')) AS open_order_count,
             COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN subtotal_minor ELSE 0 END),0) AS subtotal_total,
@@ -520,13 +544,13 @@ export const routes: ApiRoute[] = [
             COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN vat_minor ELSE 0 END),0) AS vat_total,
             COALESCE(SUM(CASE WHEN status IN ('paid','refunded') OR paid_minor > 0 THEN total_minor ELSE 0 END),0) AS gross_total
            FROM cafe_orders WHERE shift_id=?`,
-          [shiftId],
-        )
-        : null;
+              [shiftId],
+            )
+          : null;
 
       const opening = Number(shift.opening_float_minor);
       let computed: { expectedCashMinor: number; expectedInstapayMinor: number } | null = null;
-      if (shift.status === 'open') {
+      if (shift.status === "open") {
         try {
           computed = calculateShiftTotals({
             openingFloatMinor: opening,
@@ -535,12 +559,13 @@ export const routes: ApiRoute[] = [
             instapayNetMinor: Number(paymentRows?.instapay_net),
           });
         } catch {
-          return json({ error: 'cash_total_overflow' }, 409);
+          return json({ error: "cash_total_overflow" }, 409);
         }
       }
 
       const expected = computed?.expectedCashMinor ?? Number(shift.expected_minor);
-      const expectedInstapay = computed?.expectedInstapayMinor ?? Number(shift.expected_instapay_minor || 0);
+      const expectedInstapay =
+        computed?.expectedInstapayMinor ?? Number(shift.expected_instapay_minor || 0);
       const cashPaymentsMinor = Number(paymentRows?.paid);
       const cashRefundsMinor = Number(paymentRows?.refunded);
       const instapayPaymentsMinor = Number(paymentRows?.instapay_paid);
@@ -576,7 +601,7 @@ export const routes: ApiRoute[] = [
         expected < 0 ||
         expectedInstapay < 0
       ) {
-        return json({ error: 'cash_total_overflow' }, 409);
+        return json({ error: "cash_total_overflow" }, 409);
       }
 
       return json({

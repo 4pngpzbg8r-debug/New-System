@@ -1,17 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import {
-  Bookmark,
-  Coffee,
-  Move,
-  RotateCcw,
-  Save,
-  Settings2,
-  X,
-} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { Bookmark, Coffee, Move, RotateCcw, Save, Settings2, X } from "lucide-react";
 
-const ACTIVE_ORDER_STATES = ['open', 'sent', 'preparing', 'ready', 'served'];
+const ACTIVE_ORDER_STATES = ["open", "sent", "preparing", "ready", "served"];
 
 /**
  * Spatial coordinates for the 16 dining tables across the Café floor plan
@@ -52,7 +44,7 @@ export interface CafeFloor3DProps {
   currency: string;
   lang: string;
   text: (key: string) => string;
-  statusFilter?: 'all' | 'free' | 'occupied' | 'reserved';
+  statusFilter?: "all" | "free" | "occupied" | "reserved";
   canEditLayout?: boolean;
   editLayoutMode?: boolean;
   draftPositions?: Record<number, { posX: number; posY: number }>;
@@ -70,8 +62,8 @@ export type FloorTableHotspot = {
   labelNum: string;
   x: number;
   y: number;
-  shape: 'round' | 'square';
-  state: 'free' | 'occupied' | 'reserved';
+  shape: "round" | "square";
+  state: "free" | "occupied" | "reserved";
   selected: boolean;
   active: boolean;
   dimmed: boolean;
@@ -81,14 +73,14 @@ export type FloorTableHotspot = {
 };
 
 function tableNumericOrder(table: any, fallbackIndex: number): number {
-  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? '').trim();
+  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? "").trim();
   const match = raw.match(/(\d+)/);
   if (match) return Number(match[1]);
   return fallbackIndex + 1;
 }
 
 function tableNumberText(table: any, fallbackIndex: number): string {
-  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? '').trim();
+  const raw = String(table?.tableNumber ?? table?.label ?? table?.id ?? "").trim();
   if (/^\d+$/.test(raw)) return raw;
   const match = raw.match(/^(?:table|طاولة|t)\s*#?\s*(\d+)$/i);
   if (match) return match[1]!;
@@ -104,7 +96,7 @@ export function buildCafeFloorHotspots(params: {
   orderMap: Map<number, any>;
   reservedSet: Set<number>;
   selectedTableId: string;
-  statusFilter?: 'all' | 'free' | 'occupied' | 'reserved';
+  statusFilter?: "all" | "free" | "occupied" | "reserved";
   currency: string;
   editLayoutMode?: boolean;
   draftPositions?: Record<number, { posX: number; posY: number }>;
@@ -114,7 +106,7 @@ export function buildCafeFloorHotspots(params: {
     orderMap,
     reservedSet,
     selectedTableId,
-    statusFilter = 'all',
+    statusFilter = "all",
     currency,
     editLayoutMode = false,
     draftPositions,
@@ -130,32 +122,44 @@ export function buildCafeFloorHotspots(params: {
     const draft = editLayoutMode ? draftPositions?.[tid] : undefined;
     const savedX = table.posX ?? table.pos_x;
     const savedY = table.posY ?? table.pos_y;
-    const baseX = Number.isFinite(Number(savedX)) && Number(savedX) > 0 ? clamp(Number(savedX), 6, 94) : slot.x;
-    const baseY = Number.isFinite(Number(savedY)) && Number(savedY) > 0 ? clamp(Number(savedY), 14, 92) : slot.y;
+    const baseX =
+      Number.isFinite(Number(savedX)) && Number(savedX) > 0 ? clamp(Number(savedX), 6, 94) : slot.x;
+    const baseY =
+      Number.isFinite(Number(savedY)) && Number(savedY) > 0
+        ? clamp(Number(savedY), 14, 92)
+        : slot.y;
     const x = draft && Number.isFinite(draft.posX) ? clamp(draft.posX, 6, 94) : baseX;
     const y = draft && Number.isFinite(draft.posY) ? clamp(draft.posY, 14, 92) : baseY;
 
     const optOrder = orderMap.get(tid);
     const occupied = optOrder
       ? Boolean(ACTIVE_ORDER_STATES.includes(optOrder.status) && (optOrder.items?.length || 0) > 0)
-      : Boolean(table.status === 'occupied' || table.occupied);
-    const isReserved = !occupied && Boolean(table.active) && (reservedSet.has(tid) || Boolean(table.reserved));
-    const state: 'free' | 'occupied' | 'reserved' = occupied ? 'occupied' : isReserved ? 'reserved' : 'free';
-    const matchesFilter = statusFilter === 'all' || statusFilter === state;
+      : Boolean(table.status === "occupied" || table.occupied);
+    const isReserved =
+      !occupied && Boolean(table.active) && (reservedSet.has(tid) || Boolean(table.reserved));
+    const state: "free" | "occupied" | "reserved" = occupied
+      ? "occupied"
+      : isReserved
+        ? "reserved"
+        : "free";
+    const matchesFilter = statusFilter === "all" || statusFilter === state;
     const orderTotal = optOrder
       ? Number(optOrder.totalMinor || 0)
       : Number(table.orderTotalMinor ?? table.activeOrderTotalMinor ?? table.orderDueMinor ?? 0);
     const itemCount = optOrder
-      ? (optOrder.items || []).reduce((sum: number, item: any) => sum + Number(item.quantity || 0), 0)
+      ? (optOrder.items || []).reduce(
+          (sum: number, item: any) => sum + Number(item.quantity || 0),
+          0,
+        )
       : Number(table.activeOrderItemCount || 0);
-    const shape: 'round' | 'square' =
-      table.shape === 'round'
-        ? 'round'
-        : table.shape === 'square'
-          ? 'square'
+    const shape: "round" | "square" =
+      table.shape === "round"
+        ? "round"
+        : table.shape === "square"
+          ? "square"
           : DEFAULT_ROUND_INDICES.has(idx)
-            ? 'round'
-            : 'square';
+            ? "round"
+            : "square";
 
     return {
       slotIndex: idx,
@@ -200,12 +204,12 @@ function worldToPct(wx: number, wz: number): { posX: number; posY: number } {
 
 function detectSoftwareWebGL(): boolean {
   try {
-    const probe = document.createElement('canvas');
-    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    const probe = document.createElement("canvas");
+    const gl = probe.getContext("webgl2") || probe.getContext("webgl");
     if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
-    const lose = gl.getExtension('WEBGL_lose_context');
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "") : "";
+    const lose = gl.getExtension("WEBGL_lose_context");
     lose?.loseContext();
     return /SwiftShader|llvmpipe|Software|Basic Render Driver/i.test(renderer);
   } catch {
@@ -214,17 +218,17 @@ function detectSoftwareWebGL(): boolean {
 }
 
 function createOakPlankTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement("canvas");
   canvas.width = 1024;
   canvas.height = 512;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext("2d");
   if (ctx) {
-    ctx.fillStyle = '#E5CBA5';
+    ctx.fillStyle = "#E5CBA5";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const rows = 12;
     const rowH = canvas.height / rows;
-    const tones = ['#E6CCA6', '#DFC197', '#ECD3AF', '#D9BA8E', '#E3C79E'];
+    const tones = ["#E6CCA6", "#DFC197", "#ECD3AF", "#D9BA8E", "#E3C79E"];
     for (let r = 0; r < rows; r++) {
       const y = r * rowH;
       const offset = (r % 3) * 140;
@@ -235,21 +239,28 @@ function createOakPlankTexture(): THREE.CanvasTexture {
         ctx.fillRect(x, y, plankW - 2, rowH - 1.5);
 
         // Subtle wood grain fibers
-        ctx.strokeStyle = 'rgba(138, 98, 52, 0.08)';
+        ctx.strokeStyle = "rgba(138, 98, 52, 0.08)";
         ctx.lineWidth = 1;
         for (let g = 0; g < 4; g++) {
           const gy = y + ((g + 0.5) / 4) * rowH;
           ctx.beginPath();
           ctx.moveTo(x + 4, gy);
-          ctx.bezierCurveTo(x + plankW * 0.35, gy + 1.5, x + plankW * 0.65, gy - 1.5, x + plankW - 4, gy);
+          ctx.bezierCurveTo(
+            x + plankW * 0.35,
+            gy + 1.5,
+            x + plankW * 0.65,
+            gy - 1.5,
+            x + plankW - 4,
+            gy,
+          );
           ctx.stroke();
         }
         // Plank end joint
-        ctx.fillStyle = 'rgba(125, 92, 54, 0.16)';
+        ctx.fillStyle = "rgba(125, 92, 54, 0.16)";
         ctx.fillRect(x + plankW - 2, y, 2, rowH);
       }
       // Horizontal plank seam
-      ctx.fillStyle = 'rgba(120, 86, 48, 0.14)';
+      ctx.fillStyle = "rgba(120, 86, 48, 0.14)";
       ctx.fillRect(0, y + rowH - 1.5, canvas.width, 1.5);
     }
   }
@@ -263,16 +274,26 @@ function createOakPlankTexture(): THREE.CanvasTexture {
 
 function buildPottedPlant(scale = 1): THREE.Group {
   const g = new THREE.Group();
-  const potMat = new THREE.MeshStandardMaterial({ color: 0xc2986b, roughness: 0.72, metalness: 0.04 });
+  const potMat = new THREE.MeshStandardMaterial({
+    color: 0xc2986b,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
   const soilMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.95 });
   const leafDark = new THREE.MeshStandardMaterial({ color: 0x3b6e3c, roughness: 0.65 });
   const leafBright = new THREE.MeshStandardMaterial({ color: 0x528f48, roughness: 0.6 });
 
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * scale, 0.21 * scale, 0.42 * scale, 14), potMat);
+  const pot = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28 * scale, 0.21 * scale, 0.42 * scale, 14),
+    potMat,
+  );
   pot.position.y = 0.21 * scale;
   g.add(pot);
 
-  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.25 * scale, 0.25 * scale, 0.05 * scale, 12), soilMat);
+  const soil = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25 * scale, 0.25 * scale, 0.05 * scale, 12),
+    soilMat,
+  );
   soil.position.y = 0.41 * scale;
   g.add(soil);
 
@@ -284,7 +305,10 @@ function buildPottedPlant(scale = 1): THREE.Group {
     [-0.08, 0.74, 0.12, 0.18, true],
   ];
   for (const [cx, cy, cz, r, bright] of clusters) {
-    const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(r * scale, 1), bright ? leafBright : leafDark);
+    const leaf = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(r * scale, 1),
+      bright ? leafBright : leafDark,
+    );
     leaf.position.set(cx * scale, cy * scale, cz * scale);
     leaf.scale.set(1, 1.25, 1);
     g.add(leaf);
@@ -294,7 +318,11 @@ function buildPottedPlant(scale = 1): THREE.Group {
 
 function buildBoothDivider(): THREE.Group {
   const g = new THREE.Group();
-  const oakMat = new THREE.MeshStandardMaterial({ color: 0xd9b98c, roughness: 0.62, metalness: 0.04 });
+  const oakMat = new THREE.MeshStandardMaterial({
+    color: 0xd9b98c,
+    roughness: 0.62,
+    metalness: 0.04,
+  });
   const trimMat = new THREE.MeshStandardMaterial({ color: 0xb68d5c, roughness: 0.55 });
   const cushionMat = new THREE.MeshStandardMaterial({ color: 0xf4eee4, roughness: 0.85 });
 
@@ -431,7 +459,7 @@ function buildTableSet(
 
   // Tabletop (round or square oak)
   let tableTop: THREE.Mesh;
-  if (spot.shape === 'round') {
+  if (spot.shape === "round") {
     tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.74, 0.08, 28), topMat);
   } else {
     tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 1.24), topMat);
@@ -445,7 +473,7 @@ function buildTableSet(
 
   // 4 realistic chairs tucked neatly around the table (left/right pairs like IMG_0055)
   const chairPositions: Array<{ x: number; z: number; ry: number }> =
-    spot.shape === 'round'
+    spot.shape === "round"
       ? [
           { x: -0.86, z: -0.24, ry: Math.PI / 2.2 },
           { x: -0.86, z: 0.28, ry: Math.PI / 1.85 },
@@ -460,7 +488,11 @@ function buildTableSet(
         ];
 
   for (const cp of chairPositions) {
-    const chair = buildDiningChair(sharedMats.chairWood, sharedMats.chairSeat, sharedMats.chairBack);
+    const chair = buildDiningChair(
+      sharedMats.chairWood,
+      sharedMats.chairSeat,
+      sharedMats.chairBack,
+    );
     chair.position.set(cp.x, 0, cp.z);
     chair.rotation.y = cp.ry;
     group.add(chair);
@@ -495,7 +527,7 @@ export function CafeFloor3D({
   fmt,
   currency,
   lang,
-  statusFilter = 'all',
+  statusFilter = "all",
   canEditLayout = false,
   editLayoutMode = false,
   draftPositions,
@@ -524,7 +556,16 @@ export function CafeFloor3D({
         editLayoutMode,
         draftPositions,
       }),
-    [tables, orderMap, reservedSet, selectedTableId, statusFilter, currency, editLayoutMode, draftPositions],
+    [
+      tables,
+      orderMap,
+      reservedSet,
+      selectedTableId,
+      statusFilter,
+      currency,
+      editLayoutMode,
+      draftPositions,
+    ],
   );
 
   // Keep fresh refs for event handlers inside the single Three.js lifecycle
@@ -543,10 +584,7 @@ export function CafeFloor3D({
     requestRender: () => void;
   } | null>(null);
 
-  const selectedHotspot = useMemo(
-    () => hotspots.find((h) => h.selected) || null,
-    [hotspots],
-  );
+  const selectedHotspot = useMemo(() => hotspots.find((h) => h.selected) || null, [hotspots]);
 
   const counts = useMemo(() => {
     let free = 0;
@@ -554,8 +592,8 @@ export function CafeFloor3D({
     let reserved = 0;
     for (const h of hotspots) {
       if (!h.active) continue;
-      if (h.state === 'occupied') occupied += 1;
-      else if (h.state === 'reserved') reserved += 1;
+      if (h.state === "occupied") occupied += 1;
+      else if (h.state === "reserved") reserved += 1;
       else free += 1;
     }
     return { free, occupied, reserved };
@@ -564,7 +602,7 @@ export function CafeFloor3D({
   // Initialize Three.js architectural Café scene once per mount
   useEffect(() => {
     const container = mountRef.current;
-    if (!container || typeof window === 'undefined') {
+    if (!container || typeof window === "undefined") {
       setWebglReady(false);
       return;
     }
@@ -575,7 +613,7 @@ export function CafeFloor3D({
       renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         alpha: true,
-        powerPreference: isSoftwareGl ? 'default' : 'high-performance',
+        powerPreference: isSoftwareGl ? "default" : "high-performance",
       });
     } catch {
       setWebglReady(false);
@@ -592,10 +630,10 @@ export function CafeFloor3D({
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = renderer.domElement;
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.display = 'block';
-    container.innerHTML = '';
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    canvas.style.display = "block";
+    container.innerHTML = "";
     container.appendChild(canvas);
 
     const scene = new THREE.Scene();
@@ -655,7 +693,11 @@ export function CafeFloor3D({
     floor.receiveShadow = !isSoftwareGl;
     roomGroup.add(floor);
 
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e8, roughness: 0.88, metalness: 0.02 });
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0xf7f2e8,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
     const wallEdgeMat = new THREE.MeshStandardMaterial({ color: 0xebe3d5, roughness: 0.8 });
     const windowGlassMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -668,7 +710,10 @@ export function CafeFloor3D({
     const wallH = 2.75;
     const wallT = 0.26;
     // Back wall
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(ROOM_W + wallT * 2, wallH, wallT), wallMat);
+    const backWall = new THREE.Mesh(
+      new THREE.BoxGeometry(ROOM_W + wallT * 2, wallH, wallT),
+      wallMat,
+    );
     backWall.position.set(0, wallH / 2 - 0.1, -ROOM_D / 2 - wallT / 2);
     backWall.receiveShadow = !isSoftwareGl;
     roomGroup.add(backWall);
@@ -679,7 +724,10 @@ export function CafeFloor3D({
       sideWall.position.set(side * (ROOM_W / 2 + wallT / 2), wallH / 2 - 0.1, 0);
       roomGroup.add(sideWall);
 
-      const topTrim = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.04, 0.08, ROOM_D + 0.2), wallEdgeMat);
+      const topTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(wallT + 0.04, 0.08, ROOM_D + 0.2),
+        wallEdgeMat,
+      );
       topTrim.position.set(side * (ROOM_W / 2 + wallT / 2), wallH - 0.08, 0);
       roomGroup.add(topTrim);
 
@@ -696,7 +744,10 @@ export function CafeFloor3D({
     }
 
     // Back wall top molding & oak baseboard
-    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(ROOM_W + wallT * 2, 0.08, wallT + 0.06), wallEdgeMat);
+    const backTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(ROOM_W + wallT * 2, 0.08, wallT + 0.06),
+      wallEdgeMat,
+    );
     backTrim.position.set(0, wallH - 0.08, -ROOM_D / 2 - wallT / 2);
     roomGroup.add(backTrim);
 
@@ -733,7 +784,12 @@ export function CafeFloor3D({
       chairWood: new THREE.MeshStandardMaterial({ color: 0xc9a87c, roughness: 0.56 }),
       chairSeat: new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.82 }),
       chairBack: new THREE.MeshStandardMaterial({ color: 0xede5d8, roughness: 0.78 }),
-      shadowMat: new THREE.MeshBasicMaterial({ color: 0x42301e, transparent: true, opacity: 0.14, depthWrite: false }),
+      shadowMat: new THREE.MeshBasicMaterial({
+        color: 0x42301e,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      }),
     };
 
     const tablesRoot = new THREE.Group();
@@ -767,7 +823,11 @@ export function CafeFloor3D({
     const afterDraw = () => {
       if (!isSoftwareGl) return;
       const gl = renderer.getContext();
-      if (gl && 'fenceSync' in gl && typeof (gl as WebGL2RenderingContext).fenceSync === 'function') {
+      if (
+        gl &&
+        "fenceSync" in gl &&
+        typeof (gl as WebGL2RenderingContext).fenceSync === "function"
+      ) {
         const gl2 = gl as WebGL2RenderingContext;
         const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (sync) {
@@ -830,12 +890,12 @@ export function CafeFloor3D({
           ringMat.opacity = 0.96;
           haloMat.color.setHex(0x38bdf8);
           haloMat.opacity = 0.22;
-        } else if (spot.state === 'occupied') {
+        } else if (spot.state === "occupied") {
           rec.pedestalMat.color.setHex(0x1b3b75);
           ringMat.color.setHex(0x1b3b75);
           ringMat.opacity = spot.dimmed ? 0.08 : 0.35;
           haloMat.opacity = 0;
-        } else if (spot.state === 'reserved') {
+        } else if (spot.state === "reserved") {
           rec.pedestalMat.color.setHex(0xc25544);
           ringMat.color.setHex(0xd96b52);
           ringMat.opacity = spot.dimmed ? 0.08 : 0.42;
@@ -887,7 +947,11 @@ export function CafeFloor3D({
         activeDragId = tid;
         dragMoved = false;
         setDraggingTableId(tid);
-        try { canvas.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
       } else {
         const spot = hotspotsRef.current.find((s) => s.tableId === tid);
         if (spot?.active) onSelectTableRef.current(String(tid));
@@ -914,7 +978,11 @@ export function CafeFloor3D({
         const tid = activeDragId;
         activeDragId = null;
         setDraggingTableId(null);
-        try { canvas.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+        try {
+          canvas.releasePointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
         if (!dragMoved) {
           const spot = hotspotsRef.current.find((s) => s.tableId === tid);
           if (spot?.active) onSelectTableRef.current(String(tid));
@@ -926,10 +994,10 @@ export function CafeFloor3D({
       if (activeDragId === null) setHoveredTableId(null);
     };
 
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointerleave', onPointerLeave);
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointerleave", onPointerLeave);
 
     // WebGL context loss resilience
     const onContextLost = (e: Event) => {
@@ -940,8 +1008,8 @@ export function CafeFloor3D({
       setWebglReady(true);
       requestRender();
     };
-    canvas.addEventListener('webglcontextlost', onContextLost);
-    canvas.addEventListener('webglcontextrestored', onContextRestored);
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
 
     // Responsive ResizeObserver
     const resize = () => {
@@ -957,7 +1025,7 @@ export function CafeFloor3D({
       renderer.setSize(w, h, false);
       requestRender();
     };
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
     ro?.observe(container);
     resize();
 
@@ -966,12 +1034,12 @@ export function CafeFloor3D({
       sceneCtrlRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointerleave', onPointerLeave);
-      canvas.removeEventListener('webglcontextlost', onContextLost);
-      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       oakTex.dispose();
       envTarget.dispose();
       scene.traverse((obj) => {
@@ -998,30 +1066,40 @@ export function CafeFloor3D({
 
   const renderFallbackTableBtn = (spot: FloorTableHotspot) => {
     const statusText =
-      spot.state === 'occupied'
-        ? (lang === 'ar' ? 'مشغولة' : 'Occupied')
-        : spot.state === 'reserved'
-          ? (lang === 'ar' ? 'محجوزة' : 'Reserved')
-          : (lang === 'ar' ? 'متاحة' : 'Available');
+      spot.state === "occupied"
+        ? lang === "ar"
+          ? "مشغولة"
+          : "Occupied"
+        : spot.state === "reserved"
+          ? lang === "ar"
+            ? "محجوزة"
+            : "Reserved"
+          : lang === "ar"
+            ? "متاحة"
+            : "Available";
 
     return (
       <button
         key={spot.tableId}
         type="button"
         disabled={!spot.active}
-        className={`cafe-table-3d-btn state-${spot.state}${spot.selected ? ' is-selected' : ''}${spot.dimmed ? ' is-dimmed' : ''}`}
+        className={`cafe-table-3d-btn state-${spot.state}${spot.selected ? " is-selected" : ""}${spot.dimmed ? " is-dimmed" : ""}`}
         aria-pressed={spot.selected}
-        aria-label={`${lang === 'ar' ? 'طاولة' : 'Table'} T${spot.labelNum} — ${statusText}`}
-        onClick={() => { if (spot.active) onSelectTable(String(spot.tableId)); }}
+        aria-label={`${lang === "ar" ? "طاولة" : "Table"} T${spot.labelNum} — ${statusText}`}
+        onClick={() => {
+          if (spot.active) onSelectTable(String(spot.tableId));
+        }}
       >
         <span className="cafe-table-3d-top">
           <span className="cafe-table-3d-status-dot" aria-hidden="true" />
           <span className="cafe-table-3d-num">T{spot.labelNum}</span>
         </span>
-        {spot.state === 'occupied' ? (
+        {spot.state === "occupied" ? (
           <>
             <span className="cafe-table-3d-total">{fmt(spot.orderTotal, spot.currency)}</span>
-            <span className="cafe-table-3d-sub">{spot.itemCount} {lang === 'ar' ? 'أصناف' : 'items'}</span>
+            <span className="cafe-table-3d-sub">
+              {spot.itemCount} {lang === "ar" ? "أصناف" : "items"}
+            </span>
           </>
         ) : (
           <span className="cafe-table-3d-sub">{statusText}</span>
@@ -1034,22 +1112,25 @@ export function CafeFloor3D({
     <div className="cafe-floor-3d-shell">
       {/* Compact Header: Status Legend + Edit Layout Actions + Table Manager (Mouse-wheel zoom disabled) */}
       <div className="cafe-floor-img-header">
-        <div className="cafe-floor-legend-row" aria-label={lang === 'ar' ? 'حالة الطاولات' : 'Table status legend'}>
+        <div
+          className="cafe-floor-legend-row"
+          aria-label={lang === "ar" ? "حالة الطاولات" : "Table status legend"}
+        >
           <span className="cafe-floor-legend-item">
-            <span className="cafe-floor-legend-dot" style={{ background: '#2E9E6B' }} />
-            {lang === 'ar' ? `متاحة (${counts.free})` : `Available (${counts.free})`}
+            <span className="cafe-floor-legend-dot" style={{ background: "#2E9E6B" }} />
+            {lang === "ar" ? `متاحة (${counts.free})` : `Available (${counts.free})`}
           </span>
           <span className="cafe-floor-legend-item">
-            <span className="cafe-floor-legend-dot" style={{ background: '#1B3B75' }} />
-            {lang === 'ar' ? `مشغولة (${counts.occupied})` : `Occupied (${counts.occupied})`}
+            <span className="cafe-floor-legend-dot" style={{ background: "#1B3B75" }} />
+            {lang === "ar" ? `مشغولة (${counts.occupied})` : `Occupied (${counts.occupied})`}
           </span>
           <span className="cafe-floor-legend-item">
-            <span className="cafe-floor-legend-dot" style={{ background: '#C9614B' }} />
-            {lang === 'ar' ? `محجوزة (${counts.reserved})` : `Reserved (${counts.reserved})`}
+            <span className="cafe-floor-legend-dot" style={{ background: "#C9614B" }} />
+            {lang === "ar" ? `محجوزة (${counts.reserved})` : `Reserved (${counts.reserved})`}
           </span>
           <span className="cafe-floor-legend-item">
-            <span className="cafe-floor-legend-dot" style={{ background: '#1D72E8' }} />
-            {lang === 'ar' ? 'المحددة' : 'Selected'}
+            <span className="cafe-floor-legend-dot" style={{ background: "#1D72E8" }} />
+            {lang === "ar" ? "المحددة" : "Selected"}
           </span>
         </div>
 
@@ -1058,7 +1139,7 @@ export function CafeFloor3D({
             <>
               <span className="badge badge-warning">
                 <Move size={13} />
-                {lang === 'ar' ? 'اسحب الطاولات لتعديل الترتيب' : 'Drag tables to rearrange'}
+                {lang === "ar" ? "اسحب الطاولات لتعديل الترتيب" : "Drag tables to rearrange"}
               </span>
               {onResetLayout && (
                 <button
@@ -1066,10 +1147,10 @@ export function CafeFloor3D({
                   className="btn btn-quiet"
                   disabled={layoutBusy}
                   onClick={onResetLayout}
-                  style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.75rem' }}
+                  style={{ minHeight: 32, padding: "4px 10px", fontSize: "0.75rem" }}
                 >
                   <RotateCcw size={13} />
-                  {lang === 'ar' ? 'افتراضي' : 'Reset'}
+                  {lang === "ar" ? "افتراضي" : "Reset"}
                 </button>
               )}
               {onSaveLayout && (
@@ -1078,10 +1159,10 @@ export function CafeFloor3D({
                   className="btn btn-primary"
                   disabled={layoutBusy}
                   onClick={onSaveLayout}
-                  style={{ minHeight: 32, padding: '4px 12px', fontSize: '0.75rem' }}
+                  style={{ minHeight: 32, padding: "4px 12px", fontSize: "0.75rem" }}
                 >
                   <Save size={13} />
-                  {lang === 'ar' ? 'حفظ المخطط' : 'Save Layout'}
+                  {lang === "ar" ? "حفظ المخطط" : "Save Layout"}
                 </button>
               )}
               {onExitEditLayout && (
@@ -1090,10 +1171,10 @@ export function CafeFloor3D({
                   className="btn btn-quiet"
                   disabled={layoutBusy}
                   onClick={onExitEditLayout}
-                  style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.75rem' }}
+                  style={{ minHeight: 32, padding: "4px 10px", fontSize: "0.75rem" }}
                 >
                   <X size={13} />
-                  {lang === 'ar' ? 'إغلاق' : 'Done'}
+                  {lang === "ar" ? "إغلاق" : "Done"}
                 </button>
               )}
             </>
@@ -1103,10 +1184,10 @@ export function CafeFloor3D({
               type="button"
               className="btn btn-quiet"
               onClick={onOpenTableManager}
-              style={{ minHeight: 34, padding: '5px 12px', fontSize: '0.76rem' }}
+              style={{ minHeight: 34, padding: "5px 12px", fontSize: "0.76rem" }}
             >
               <Settings2 size={14} />
-              {lang === 'ar' ? 'إعداد الطاولات' : 'Manage Tables'}
+              {lang === "ar" ? "إعداد الطاولات" : "Manage Tables"}
             </button>
           )}
         </div>
@@ -1115,11 +1196,21 @@ export function CafeFloor3D({
       {/* Interactive Three.js 3D Café Floor Plan (with graceful 2D fallback if WebGL unavailable) */}
       {webglReady ? (
         <div
-          className={`cafe-3d-webgl-stage${editLayoutMode ? ' is-editing' : ''}${draggingTableId ? ' is-dragging' : ''}`}
+          className={`cafe-3d-webgl-stage${editLayoutMode ? " is-editing" : ""}${draggingTableId ? " is-dragging" : ""}`}
           dir="ltr"
           role="region"
-          aria-label={lang === 'ar' ? 'مخطط المقهى ثلاثي الأبعاد التفاعلي' : 'Interactive 3D Café Floor Plan'}
-          style={{ cursor: draggingTableId ? 'grabbing' : hoveredTableId ? (editLayoutMode ? 'grab' : 'pointer') : 'default' }}
+          aria-label={
+            lang === "ar" ? "مخطط المقهى ثلاثي الأبعاد التفاعلي" : "Interactive 3D Café Floor Plan"
+          }
+          style={{
+            cursor: draggingTableId
+              ? "grabbing"
+              : hoveredTableId
+                ? editLayoutMode
+                  ? "grab"
+                  : "pointer"
+                : "default",
+          }}
         >
           <div ref={mountRef} className="cafe-3d-canvas-mount" />
 
@@ -1129,16 +1220,22 @@ export function CafeFloor3D({
               const proj = projectedLabels[spot.tableId];
               if (!proj || !proj.visible) return null;
               const statusText =
-                spot.state === 'occupied'
-                  ? (lang === 'ar' ? 'مشغولة' : 'Occupied')
-                  : spot.state === 'reserved'
-                    ? (lang === 'ar' ? 'محجوزة' : 'Reserved')
-                    : (lang === 'ar' ? 'متاحة' : 'Available');
+                spot.state === "occupied"
+                  ? lang === "ar"
+                    ? "مشغولة"
+                    : "Occupied"
+                  : spot.state === "reserved"
+                    ? lang === "ar"
+                      ? "محجوزة"
+                      : "Reserved"
+                    : lang === "ar"
+                      ? "متاحة"
+                      : "Available";
 
               const labelText = spot.selected
-                ? `T${spot.labelNum} · ${lang === 'ar' ? 'محددة' : 'SELECTED'}`
-                : spot.state === 'reserved'
-                  ? `T${spot.labelNum} · ${lang === 'ar' ? 'محجوزة' : 'Reserved'}`
+                ? `T${spot.labelNum} · ${lang === "ar" ? "محددة" : "SELECTED"}`
+                : spot.state === "reserved"
+                  ? `T${spot.labelNum} · ${lang === "ar" ? "محجوزة" : "Reserved"}`
                   : `T${spot.labelNum}`;
 
               return (
@@ -1146,19 +1243,19 @@ export function CafeFloor3D({
                   key={spot.tableId}
                   type="button"
                   disabled={!spot.active}
-                  className={`cafe-3d-table-tag is-${spot.state}${spot.selected ? ' is-selected' : ''}${spot.dimmed ? ' is-dimmed' : ''}`}
+                  className={`cafe-3d-table-tag is-${spot.state}${spot.selected ? " is-selected" : ""}${spot.dimmed ? " is-dimmed" : ""}`}
                   style={{
                     transform: `translate3d(${proj.leftPx.toFixed(1)}px, ${proj.topPx.toFixed(1)}px, 0) translate(-50%, -100%)`,
                   }}
                   aria-pressed={spot.selected}
-                  aria-label={`${lang === 'ar' ? 'طاولة' : 'Table'} T${spot.labelNum} — ${statusText}${spot.orderTotal > 0 ? ` · ${fmt(spot.orderTotal, spot.currency)}` : ''}`}
-                  title={`T${spot.labelNum} · ${statusText}${spot.orderTotal > 0 ? ` · ${fmt(spot.orderTotal, spot.currency)}` : ''}`}
+                  aria-label={`${lang === "ar" ? "طاولة" : "Table"} T${spot.labelNum} — ${statusText}${spot.orderTotal > 0 ? ` · ${fmt(spot.orderTotal, spot.currency)}` : ""}`}
+                  title={`T${spot.labelNum} · ${statusText}${spot.orderTotal > 0 ? ` · ${fmt(spot.orderTotal, spot.currency)}` : ""}`}
                   onClick={() => {
                     if (spot.active) onSelectTable(String(spot.tableId));
                   }}
                 >
                   <span className="cafe-3d-tag-code">{labelText}</span>
-                  {spot.state === 'occupied' && spot.orderTotal > 0 && (
+                  {spot.state === "occupied" && spot.orderTotal > 0 && (
                     <span className="cafe-3d-tag-amt">{fmt(spot.orderTotal, spot.currency)}</span>
                   )}
                 </button>
@@ -1167,7 +1264,12 @@ export function CafeFloor3D({
           </div>
         </div>
       ) : (
-        <div className="cafe-floor-3d-board" dir="ltr" role="region" aria-label={lang === 'ar' ? 'طاولات المقهى التفاعلية' : 'Interactive Café Tables'}>
+        <div
+          className="cafe-floor-3d-board"
+          dir="ltr"
+          role="region"
+          aria-label={lang === "ar" ? "طاولات المقهى التفاعلية" : "Interactive Café Tables"}
+        >
           <div className="cafe-floor-zone-row">
             {row1Left.map(renderFallbackTableBtn)}
             <div className="cafe-floor-aisle" aria-hidden="true" />
@@ -1185,32 +1287,44 @@ export function CafeFloor3D({
       {selectedHotspot && (
         <div className="cafe-floor-selection-bar">
           <div className="inline-actions" style={{ gap: 10 }}>
-            <span className={`badge badge-${selectedHotspot.state === 'occupied' ? 'danger' : selectedHotspot.state === 'reserved' ? 'warning' : 'success'}`}>
+            <span
+              className={`badge badge-${selectedHotspot.state === "occupied" ? "danger" : selectedHotspot.state === "reserved" ? "warning" : "success"}`}
+            >
               <Coffee size={13} />
-              {lang === 'ar' ? `طاولة T${selectedHotspot.labelNum}` : `Table T${selectedHotspot.labelNum}`}
+              {lang === "ar"
+                ? `طاولة T${selectedHotspot.labelNum}`
+                : `Table T${selectedHotspot.labelNum}`}
             </span>
-            <span style={{ fontSize: '0.82rem', fontWeight: 750, color: 'var(--foreground)' }}>
-              {selectedHotspot.state === 'occupied'
-                ? (lang === 'ar'
+            <span style={{ fontSize: "0.82rem", fontWeight: 750, color: "var(--foreground)" }}>
+              {selectedHotspot.state === "occupied"
+                ? lang === "ar"
                   ? `فاتورة مفتوحة · ${selectedHotspot.itemCount} أصناف · ${fmt(selectedHotspot.orderTotal, selectedHotspot.currency)}`
-                  : `Open invoice · ${selectedHotspot.itemCount} items · ${fmt(selectedHotspot.orderTotal, selectedHotspot.currency)}`)
-                : selectedHotspot.state === 'reserved'
-                  ? (lang === 'ar' ? 'طاولة محجوزة حالياً' : 'Currently reserved')
-                  : (lang === 'ar' ? 'طاولة متاحة لطلب جديد' : 'Available for a new order')}
+                  : `Open invoice · ${selectedHotspot.itemCount} items · ${fmt(selectedHotspot.orderTotal, selectedHotspot.currency)}`
+                : selectedHotspot.state === "reserved"
+                  ? lang === "ar"
+                    ? "طاولة محجوزة حالياً"
+                    : "Currently reserved"
+                  : lang === "ar"
+                    ? "طاولة متاحة لطلب جديد"
+                    : "Available for a new order"}
             </span>
           </div>
 
-          {selectedHotspot.state !== 'occupied' && (
+          {selectedHotspot.state !== "occupied" && (
             <button
               type="button"
-              className={`btn ${selectedHotspot.state === 'reserved' ? 'btn-secondary' : 'btn-quiet'}`}
-              style={{ minHeight: 34, padding: '5px 12px', fontSize: '0.76rem' }}
+              className={`btn ${selectedHotspot.state === "reserved" ? "btn-secondary" : "btn-quiet"}`}
+              style={{ minHeight: 34, padding: "5px 12px", fontSize: "0.76rem" }}
               onClick={() => onToggleReserve(selectedHotspot.tableId)}
             >
               <Bookmark size={14} />
-              {selectedHotspot.state === 'reserved'
-                ? (lang === 'ar' ? 'إلغاء الحجز' : 'Release Reservation')
-                : (lang === 'ar' ? 'حجز الطاولة' : 'Reserve Table')}
+              {selectedHotspot.state === "reserved"
+                ? lang === "ar"
+                  ? "إلغاء الحجز"
+                  : "Release Reservation"
+                : lang === "ar"
+                  ? "حجز الطاولة"
+                  : "Reserve Table"}
             </button>
           )}
         </div>

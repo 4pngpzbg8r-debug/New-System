@@ -1,4 +1,4 @@
-export type AgingClass = 'fast' | 'normal' | 'slow' | 'critical';
+export type AgingClass = "fast" | "normal" | "slow" | "critical";
 
 export interface AgingThresholds {
   fastMaxDays: number;
@@ -41,12 +41,15 @@ export interface InventoryAgingSummary {
   currency: string;
 }
 
-export function classifyAgingDays(days: number, thresholds: AgingThresholds = DEFAULT_AGING_THRESHOLDS): AgingClass {
+export function classifyAgingDays(
+  days: number,
+  thresholds: AgingThresholds = DEFAULT_AGING_THRESHOLDS,
+): AgingClass {
   const safeDays = Math.max(0, Number.isFinite(days) ? days : 0);
-  if (safeDays <= thresholds.fastMaxDays) return 'fast';
-  if (safeDays <= thresholds.normalMaxDays) return 'normal';
-  if (safeDays <= thresholds.slowMaxDays) return 'slow';
-  return 'critical';
+  if (safeDays <= thresholds.fastMaxDays) return "fast";
+  if (safeDays <= thresholds.normalMaxDays) return "normal";
+  if (safeDays <= thresholds.slowMaxDays) return "slow";
+  return "critical";
 }
 
 export function computeInventoryAging(
@@ -57,8 +60,14 @@ export function computeInventoryAging(
 ): { rows: InventoryAgingRow[]; summary: InventoryAgingSummary } {
   const safeThresholds: AgingThresholds = {
     fastMaxDays: Math.max(1, Math.round(thresholds.fastMaxDays || 30)),
-    normalMaxDays: Math.max(Math.round(thresholds.fastMaxDays || 30) + 1, Math.round(thresholds.normalMaxDays || 60)),
-    slowMaxDays: Math.max(Math.round(thresholds.normalMaxDays || 60) + 1, Math.round(thresholds.slowMaxDays || 90)),
+    normalMaxDays: Math.max(
+      Math.round(thresholds.fastMaxDays || 30) + 1,
+      Math.round(thresholds.normalMaxDays || 60),
+    ),
+    slowMaxDays: Math.max(
+      Math.round(thresholds.normalMaxDays || 60) + 1,
+      Math.round(thresholds.slowMaxDays || 90),
+    ),
   };
 
   // Index movements by inventoryItemId (or itemId/name fallback)
@@ -67,7 +76,7 @@ export function computeInventoryAging(
   const outboundCountByItem = new Map<string, number>();
 
   for (const mv of movements || []) {
-    const key = String(mv.inventoryItemId || mv.itemId || mv.inventory_item_id || '');
+    const key = String(mv.inventoryItemId || mv.itemId || mv.inventory_item_id || "");
     if (!key) continue;
     const ts = mv.createdAt ? new Date(mv.createdAt).getTime() : NaN;
     if (Number.isFinite(ts)) {
@@ -85,14 +94,14 @@ export function computeInventoryAging(
   const valueByClass: Record<AgingClass, number> = { fast: 0, normal: 0, slow: 0, critical: 0 };
   let totalValueMinor = 0;
   let valueAtRiskMinor = 0;
-  let primaryCurrency = 'EGP';
+  let primaryCurrency = "EGP";
 
   const rows: InventoryAgingRow[] = (items || []).map((item, idx) => {
-    const idKey = String(item.id || '');
+    const idKey = String(item.id || "");
     const qtyNum = Math.max(0, Number(item.quantity ?? 0) || 0);
     const unitCostMinor = item.costMinor != null ? Math.max(0, Number(item.costMinor) || 0) : 0;
     const stockValueMinor = Math.round(qtyNum * unitCostMinor);
-    const currency = String(item.costCurrency || 'EGP');
+    const currency = String(item.costCurrency || "EGP");
     if (idx === 0 && currency) primaryCurrency = currency;
 
     const latestMoveMs = latestMoveByItem.get(idKey);
@@ -101,7 +110,11 @@ export function computeInventoryAging(
       : item.createdAt
         ? new Date(item.createdAt).getTime()
         : NaN;
-    const refMs = Number.isFinite(latestMoveMs) ? latestMoveMs! : Number.isFinite(fallbackMs) ? fallbackMs : nowMs;
+    const refMs = Number.isFinite(latestMoveMs)
+      ? latestMoveMs!
+      : Number.isFinite(fallbackMs)
+        ? fallbackMs
+        : nowMs;
     const daysInStock = Math.max(0, Math.floor((nowMs - refMs) / 86_400_000));
     const agingClass = classifyAgingDays(daysInStock, safeThresholds);
 
@@ -110,38 +123,38 @@ export function computeInventoryAging(
     const avgBase = qtyNum > 0 ? qtyNum : outboundQty > 0 ? outboundQty : 1;
     const turnoverRatio = outboundQty > 0 ? Number((outboundQty / avgBase).toFixed(1)) : 0;
 
-    let recommendedActionEn = 'Maintain Stock';
-    let recommendedActionAr = 'الحفاظ على الرصيد';
+    let recommendedActionEn = "Maintain Stock";
+    let recommendedActionAr = "الحفاظ على الرصيد";
     if (qtyNum <= 0) {
-      recommendedActionEn = 'Restock Immediately';
-      recommendedActionAr = 'إعادة التوريد فوراً';
+      recommendedActionEn = "Restock Immediately";
+      recommendedActionAr = "إعادة التوريد فوراً";
     } else if (item.belowReorder) {
-      recommendedActionEn = 'Reorder as Needed';
-      recommendedActionAr = 'إعادة الطلب قريباً';
-    } else if (agingClass === 'fast') {
-      recommendedActionEn = 'Reorder as Needed';
-      recommendedActionAr = 'إعادة الطلب حسب الاستهلاك';
-    } else if (agingClass === 'normal') {
-      recommendedActionEn = 'Monitor Level';
-      recommendedActionAr = 'مراقبة الرصيد';
-    } else if (agingClass === 'slow') {
-      recommendedActionEn = 'Review Demand';
-      recommendedActionAr = 'مراجعة الطلب وتقليل التوريد';
+      recommendedActionEn = "Reorder as Needed";
+      recommendedActionAr = "إعادة الطلب قريباً";
+    } else if (agingClass === "fast") {
+      recommendedActionEn = "Reorder as Needed";
+      recommendedActionAr = "إعادة الطلب حسب الاستهلاك";
+    } else if (agingClass === "normal") {
+      recommendedActionEn = "Monitor Level";
+      recommendedActionAr = "مراقبة الرصيد";
+    } else if (agingClass === "slow") {
+      recommendedActionEn = "Review Demand";
+      recommendedActionAr = "مراجعة الطلب وتقليل التوريد";
     } else {
-      recommendedActionEn = 'Promote / Liquidate';
-      recommendedActionAr = 'عرض ترويجي / مراجعة التصفية';
+      recommendedActionEn = "Promote / Liquidate";
+      recommendedActionAr = "عرض ترويجي / مراجعة التصفية";
     }
 
     if (item.active !== false) {
       countByClass[agingClass] += 1;
       valueByClass[agingClass] += stockValueMinor;
       totalValueMinor += stockValueMinor;
-      if (agingClass === 'slow' || agingClass === 'critical') {
+      if (agingClass === "slow" || agingClass === "critical") {
         valueAtRiskMinor += stockValueMinor;
       }
     }
 
-    const itemCode = String(item.sku || `SKU-${String(idx + 1).padStart(3, '0')}`);
+    const itemCode = String(item.sku || `SKU-${String(idx + 1).padStart(3, "0")}`);
 
     return {
       item,
@@ -160,7 +173,8 @@ export function computeInventoryAging(
     };
   });
 
-  const activeTotal = countByClass.fast + countByClass.normal + countByClass.slow + countByClass.critical;
+  const activeTotal =
+    countByClass.fast + countByClass.normal + countByClass.slow + countByClass.critical;
 
   return {
     rows,

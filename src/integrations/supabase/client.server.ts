@@ -2,35 +2,41 @@
 // Server-side Supabase client with service role key - bypasses RLS.
 // Use this for admin operations in server functions and server routes only.
 // For user-authenticated queries (with RLS), use the auth middleware instead.
-import { createClient } from '@supabase/supabase-js';
-import { createOpaqueKeyFetch } from '@/server/supabase.server';
-import type { Database } from './types';
+import { createClient } from "@supabase/supabase-js";
+import { createOpaqueKeyFetch } from "@/server/supabase.server";
+import type { Database } from "./types";
 
 function createMockSupabaseAdminClient() {
   return {
     auth: {
-      getUser: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
+      getUser: async () => ({ data: { user: null }, error: new Error("Supabase not configured") }),
       admin: {
-        createUser: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
-        updateUserById: async () => ({ data: { user: null }, error: new Error('Supabase not configured') }),
+        createUser: async () => ({
+          data: { user: null },
+          error: new Error("Supabase not configured"),
+        }),
+        updateUserById: async () => ({
+          data: { user: null },
+          error: new Error("Supabase not configured"),
+        }),
       },
     },
     rpc: async () => ({ data: [], error: null }),
     storage: {
       from: () => ({
-        upload: async () => ({ data: null, error: new Error('Storage not configured') }),
-        download: async () => ({ data: null, error: new Error('Storage not configured') }),
+        upload: async () => ({ data: null, error: new Error("Storage not configured") }),
+        download: async () => ({ data: null, error: new Error("Storage not configured") }),
       }),
     },
   } as unknown as ReturnType<typeof createClient<Database>>;
 }
 
 function createSupabaseAdminClient() {
-  const SUPABASE_URL = process.env['SUPABASE_URL'];
-  const SUPABASE_SERVICE_ROLE_KEY = process.env['SUPABASE_SERVICE_ROLE_KEY'];
+  const SUPABASE_URL = process.env["SUPABASE_URL"];
+  const SUPABASE_SERVICE_ROLE_KEY = process.env["SUPABASE_SERVICE_ROLE_KEY"];
 
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-    console.warn('[AI Studio] Supabase server env vars not configured — using mock admin client.');
+    console.warn("[AI Studio] Supabase server env vars not configured — using mock admin client.");
     return createMockSupabaseAdminClient();
   }
 
@@ -42,7 +48,7 @@ function createSupabaseAdminClient() {
       storage: undefined,
       persistSession: false,
       autoRefreshToken: false,
-    }
+    },
   });
 }
 
