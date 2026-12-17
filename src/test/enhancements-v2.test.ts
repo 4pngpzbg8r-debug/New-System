@@ -1,0 +1,679 @@
+import { describe, expect, it } from "vitest";
+import { parseMenuText } from "../server/domain/menuParser.server.js";
+import { handleMockApiRequest } from "../server/api/mock.server.js";
+import { isAllowedRequestOrigin } from "../server/oauth.server.js";
+
+const VALID_PNG_BYTES = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0,
+  24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+async function loginStandalone(): Promise<string> {
+  const req = new Request("http://localhost:3000/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+    body: JSON.stringify({ login: "WaelYoussef", password: "Anawbsplaypause" }),
+  });
+  const res = await handleMockApiRequest("POST", "/api/auth/login", req);
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as any;
+  const token = body.session?.access_token || body.access_token;
+  expect(typeof token).toBe("string");
+  return token as string;
+}
+
+describe("PLAYPAUSE enhancements v2 — menu parser, charges, media, shifts, origin guard", () => {
+  it("parses menu PDF text without explicit currency suffix, with Arabic-Indic digits and multi-line pairs", () => {
+    const sample = [
+      "HOT DRINKS",
+      "Iced Latte .... 85",
+      "Espresso 45 / 60",
+      "وافل نوتيلا ١١٥",
+      "95   شوكولاتة ساخنة",
+      "Spanish Latte",
+      "110",
+    ].join("\n");
+
+    const parsed = parseMenuText(sample, "EGP");
+    expect(parsed.length).toBeGreaterThanOrEqual(5);
+
+    const latte = parsed.find((x) => /Iced Latte/i.test(x.name));
+    expect(latte?.priceMinor).toBe(8500);
+
+    const espresso = parsed.find((x) => /Espresso/i.test(x.name));
+    expect(espresso?.priceMinor).toBe(4500);
+    expect(espresso?.variants?.length).toBe(2);
+
+    const waffle = parsed.find((x) => /وافل نوتيلا/.test(x.name));
+    expect(waffle?.priceMinor).toBe(11500);
+
+    const spanish = parsed.find((x) => /Spanish Latte/i.test(x.name));
+    expect(spanish?.priceMinor).toBe(11000);
+  });
+
+  it("allows same-origin HTTPS requests behind a TLS-terminating reverse proxy", () => {
+    const proxiedReq = new Request("http://127.0.0.1:3000/api/public/kids/tickets/preview", {
+      method: "POST",
+      headers: {
+        Host: "playpause.example.com",
+        Origin: "https://playpause.example.com",
+        "Sec-Fetch-Site": "same-origin",
+      },
+    });
+    expect(isAllowedRequestOrigin(proxiedReq)).toBe(true);
+
+    const crossOriginReq = new Request("http://127.0.0.1:3000/api/public/kids/tickets/preview", {
+      method: "POST",
+      headers: {
+        Host: "playpause.example.com",
+        Origin: "https://evil.example.net",
+        "Sec-Fetch-Site": "cross-site",
+      },
+    });
+    expect(isAllowedRequestOrigin(crossOriginReq)).toBe(false);
+  });
+
+  it("persists global financial & tax settings and applies Kids VAT to live ticket previews", async () => {
+    const token = await loginStandalone();
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const getBefore = await handleMockApiRequest(
+      "GET",
+      "/api/settings/charges",
+      new Request("http://localhost:3000/api/settings/charges", {
+        method: "GET",
+        headers: authHeaders,
+      }),
+    );
+    expect(getBefore.status).toBe(200);
+    const beforeJson = (await getBefore.json()) as any;
+    const version = Number(beforeJson.charges.version);
+
+    const patchRes = await handleMockApiRequest(
+      "PATCH",
+      "/api/settings/charges",
+      new Request("http://localhost:3000/api/settings/charges", {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          expectedVersion: version,
+          serviceEnabled: true,
+          servicePercent: 12,
+          vatEnabled: true,
+          vatPercent: 14,
+          kidsVatEnabled: true,
+          kidsVatPercent: 14,
+        }),
+      }),
+    );
+    expect(patchRes.status).toBe(200);
+    const patchJson = (await patchRes.json()) as any;
+    expect(patchJson.charges.kidsVatEnabled).toBe(true);
+    expect(patchJson.charges.kidsVatPercent).toBe(14);
+    expect(patchJson.charges.serviceEnabled).toBe(true);
+
+    const previewRes = await handleMockApiRequest(
+      "POST",
+      "/api/kids/tickets/preview",
+      new Request("http://localhost:3000/api/kids/tickets/preview", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ durationMinutes: 60, siblings: 0, companionCount: 1 }),
+      }),
+    );
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as any;
+    expect(previewJson.quote.vatEnabled).toBe(true);
+    expect(previewJson.quote.vatMinor).toBeGreaterThan(0);
+    expect(previewJson.quote.totalMinor).toBe(
+      previewJson.quote.baseMinor - previewJson.quote.discountMinor + previewJson.quote.vatMinor,
+    );
+  });
+
+  it("uploads menu images, attaches them to categories and items, and serves them back", async () => {
+    const token = await loginStandalone();
+    const form = new FormData();
+    form.append("kind", "menu");
+    form.append("file", new File([VALID_PNG_BYTES], "test.png", { type: "image/png" }));
+
+    const uploadRes = await handleMockApiRequest(
+      "POST",
+      "/api/uploads/images",
+      new Request("http://localhost:3000/api/uploads/images", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      }),
+    );
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as any;
+    expect(uploaded.imageKey).toMatch(/^playpause\/menu\/.+\.png$/);
+
+    const mediaRes = await handleMockApiRequest(
+      "GET",
+      `/api/media/${uploaded.imageKey}`,
+      new Request(`http://localhost:3000/api/media/${uploaded.imageKey}`, { method: "GET" }),
+    );
+    expect(mediaRes.status).toBe(200);
+    expect(mediaRes.headers.get("Content-Type")).toBe("image/png");
+
+    const menuRes = await handleMockApiRequest(
+      "GET",
+      "/api/menu",
+      new Request("http://localhost:3000/api/menu?includeInactive=true", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const menuData = (await menuRes.json()) as any;
+    const firstCategory = menuData.categories[0];
+    const firstItem = menuData.items[0];
+
+    const patchCat = await handleMockApiRequest(
+      "PATCH",
+      `/api/menu/categories/${firstCategory.id}`,
+      new Request(`http://localhost:3000/api/menu/categories/${firstCategory.id}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ imageKey: uploaded.imageKey }),
+      }),
+    );
+    expect(patchCat.status).toBe(200);
+    const catJson = (await patchCat.json()) as any;
+    expect(catJson.category.imageUrl).toBe(`/api/public/media/${uploaded.imageKey}`);
+
+    const putItem = await handleMockApiRequest(
+      "PUT",
+      `/api/menu/items/${firstItem.id}`,
+      new Request(`http://localhost:3000/api/menu/items/${firstItem.id}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: firstItem.version,
+          item: {
+            categoryId: firstItem.categoryId,
+            name: firstItem.name,
+            priceMinor: firstItem.priceMinor,
+            currency: firstItem.currency,
+            imageKey: uploaded.imageKey,
+          },
+        }),
+      }),
+    );
+    expect(putItem.status).toBe(200);
+    const itemJson = (await putItem.json()) as any;
+    expect(itemJson.item.imageUrl).toBe(`/api/public/media/${uploaded.imageKey}`);
+  });
+
+  it("imports a CSV menu file and confirms it directly into the live menu", async () => {
+    const token = await loginStandalone();
+    const csv = [
+      "Category,Name,Arabic Name,Price",
+      "Specials,Pistachio Cortado,كورتادو فستق,95",
+      "Specials,Lotus Cheesecake,تشيز كيك لوتس,130",
+    ].join("\n");
+    const form = new FormData();
+    form.append("file", new File([csv], "specials.csv", { type: "text/csv" }));
+    form.append("currency", "EGP");
+
+    const createImport = await handleMockApiRequest(
+      "POST",
+      "/api/menu/imports",
+      new Request("http://localhost:3000/api/menu/imports", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      }),
+    );
+    expect(createImport.status).toBe(201);
+    const created = (await createImport.json()) as any;
+    expect(created.import.items.length).toBe(2);
+
+    const confirmRes = await handleMockApiRequest(
+      "POST",
+      `/api/menu/imports/${created.import.id}/confirm`,
+      new Request(`http://localhost:3000/api/menu/imports/${created.import.id}/confirm`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: created.import.version,
+          autoApproveValid: true,
+          ignoreIncomplete: true,
+        }),
+      }),
+    );
+    expect(confirmRes.status).toBe(200);
+    const confirmed = (await confirmRes.json()) as any;
+    expect(confirmed.summary.added).toBe(2);
+  });
+
+  it("exposes openedByUsername on shifts and shift summaries", async () => {
+    const token = await loginStandalone();
+    const shiftsRes = await handleMockApiRequest(
+      "GET",
+      "/api/shifts",
+      new Request("http://localhost:3000/api/shifts", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(shiftsRes.status).toBe(200);
+    const { shifts } = (await shiftsRes.json()) as any;
+    expect(shifts.length).toBeGreaterThan(0);
+    expect(shifts[0].openedByUsername).toBeTruthy();
+
+    const summaryRes = await handleMockApiRequest(
+      "GET",
+      `/api/shifts/${shifts[0].id}/summary`,
+      new Request(`http://localhost:3000/api/shifts/${shifts[0].id}/summary`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(summaryRes.status).toBe(200);
+    const summaryData = (await summaryRes.json()) as any;
+    expect(summaryData.summary.openedByUsername).toBeTruthy();
+  });
+
+  it("verifies calibrated IMG_0176 3D cafe floor plan assets and fallbacks exist", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const {
+      FALLBACK_FLOOR_IMAGES,
+      DEFAULT_FLOOR_IMAGE_SRC,
+      DEFAULT_3D_TABLE_SLOTS,
+      validateTablePlacement,
+      findNearestValidPosition,
+    } = await import("../client/components/Cafe3DFloorPlan.js");
+
+    expect(DEFAULT_FLOOR_IMAGE_SRC).toBe("/assets/cafe-floorplan-hd.webp");
+    expect(FALLBACK_FLOOR_IMAGES).toContain("/assets/cafe-floorplan-hd.webp");
+    expect(FALLBACK_FLOOR_IMAGES).toContain("/cafe-3d-floorplan.jpg");
+    expect(FALLBACK_FLOOR_IMAGES).toContain("/assets/aistudio/IMG_0176_8527c519.png");
+
+    for (const rel of [
+      "public/assets/cafe-floorplan-hd.webp",
+      "public/cafe-3d-floorplan.jpg",
+      "public/assets/aistudio/IMG_0176_8527c519.png",
+    ]) {
+      const fullPath = path.resolve(process.cwd(), rel);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(fs.statSync(fullPath).size).toBeGreaterThan(50_000);
+    }
+
+    // Exact 16 calibrated tables numbered 1..16 (table 6 covers printed 17; table 11 covers duplicate 16)
+    expect(DEFAULT_3D_TABLE_SLOTS).toHaveLength(16);
+    const nums = DEFAULT_3D_TABLE_SLOTS.map((s) => s.num).sort((a, b) => a - b);
+    expect(nums).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+
+    const t6 = DEFAULT_3D_TABLE_SLOTS.find((s) => s.num === 6)!;
+    const t11 = DEFAULT_3D_TABLE_SLOTS.find((s) => s.num === 11)!;
+    const t16 = DEFAULT_3D_TABLE_SLOTS.find((s) => s.num === 16)!;
+    expect(t6.yPercent).toBeGreaterThan(70);
+    expect(t11.type).toBe("booth");
+    expect(t16.type).toBe("booth");
+    expect(t11.yPercent).toBeGreaterThan(t16.yPercent);
+
+    // Collision & wall/counter boundary rules
+    const existing = DEFAULT_3D_TABLE_SLOTS.map((s) => ({
+      id: `table-${s.num}`,
+      label: String(s.num),
+      xPercent: s.xPercent,
+      yPercent: s.yPercent,
+    }));
+    expect(validateTablePlacement(5, 5, existing).reason).toBe("wall");
+    expect(validateTablePlacement(70, 38, existing).reason).toBe("obstacle");
+    expect(
+      validateTablePlacement(t6.xPercent + 1, t6.yPercent + 1, existing, "table-1").reason,
+    ).toBe("table_overlap");
+    const safeSpot = findNearestValidPosition(t6.xPercent, t6.yPercent, existing, "table-new");
+    expect(
+      validateTablePlacement(safeSpot.xPercent, safeSpot.yPercent, existing, "table-new").valid,
+    ).toBe(true);
+  });
+
+  it("supports realistic 3D floor plan layout versioning, lock, 6-state status, transfer, merge, split, history, reopen, and RBAC", async () => {
+    const ownerToken = await loginStandalone();
+    const authHeaders = (token = ownerToken) => ({
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    });
+
+    // 1. Fetch tables + layoutMeta
+    const tablesRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+    );
+    expect(tablesRes.status).toBe(200);
+    const tablesData = (await tablesRes.json()) as any;
+    expect(tablesData.layoutMeta).toBeTruthy();
+    expect(typeof tablesData.layoutMeta.version).toBe("number");
+    expect(tablesData.tables.length).toBeGreaterThanOrEqual(16);
+
+    const initialVersion = tablesData.layoutMeta.version;
+
+    // 2. Layout save with rotation/tableType/locked + conflict check
+    const conflictRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          action: "save",
+          expectedLayoutVersion: initialVersion + 99,
+          positions: [
+            { id: 1, posX: 15, posY: 75, rotation: 15, tableType: "round", locked: true },
+          ],
+        }),
+      }),
+    );
+    expect(conflictRes.status).toBe(409);
+
+    const saveRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          action: "save",
+          expectedLayoutVersion: initialVersion,
+          positions: [
+            { id: 1, posX: 15.5, posY: 74.5, rotation: 15, tableType: "round", locked: true },
+          ],
+        }),
+      }),
+    );
+    expect(saveRes.status).toBe(200);
+    const savedData = (await saveRes.json()) as any;
+    expect(savedData.layoutMeta.version).toBe(initialVersion + 1);
+    const afterSaveRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+    );
+    const afterSaveTables = ((await afterSaveRes.json()) as any).tables;
+    const t1After = afterSaveTables.find((t: any) => t.id === 1);
+    expect(t1After.rotation).toBe(15);
+    expect(t1After.locked).toBe(true);
+
+    // 3. Layout lock blocks edits until unlocked
+    const lockRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "lock", locked: true }),
+      }),
+    );
+    expect(lockRes.status).toBe(200);
+
+    const blockedSaveRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          action: "save",
+          positions: [{ id: 1, posX: 16, posY: 75 }],
+        }),
+      }),
+    );
+    expect(blockedSaveRes.status).toBe(409);
+
+    // Unlock & reset layout
+    await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "lock", locked: false }),
+      }),
+    );
+
+    // 4. 6-state status transitions (reserved with guest details, cleaning, unavailable)
+    const reserveRes = await handleMockApiRequest(
+      "PATCH",
+      "/api/cafe/tables/2/status",
+      new Request("http://localhost:3000/api/cafe/tables/2/status", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          statusOverride: "reserved",
+          reserved: true,
+          reservation: {
+            customerName: "Ahmed Ali",
+            phone: "01001234567",
+            time: "20:00",
+            guests: 4,
+            notes: "Window seat",
+          },
+        }),
+      }),
+    );
+    expect(reserveRes.status).toBe(200);
+    const reservedBody = (await reserveRes.json()) as any;
+    expect(reservedBody.table.statusOverride).toBe("reserved");
+    expect(reservedBody.table.reservation?.customerName).toBe("Ahmed Ali");
+
+    const cleaningRes = await handleMockApiRequest(
+      "PATCH",
+      "/api/cafe/tables/2/status",
+      new Request("http://localhost:3000/api/cafe/tables/2/status", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ statusOverride: "cleaning" }),
+      }),
+    );
+    expect(cleaningRes.status).toBe(200);
+    expect(((await cleaningRes.json()) as any).table.statusOverride).toBe("cleaning");
+
+    // Reset table 2 back to available
+    await handleMockApiRequest(
+      "PATCH",
+      "/api/cafe/tables/2/status",
+      new Request("http://localhost:3000/api/cafe/tables/2/status", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ statusOverride: null, reserved: false }),
+      }),
+    );
+
+    // 5. Create orders on tables 3 & 4 to test Transfer, Merge, Split, Delete-Block, History & Reopen
+    const menuRes = await handleMockApiRequest(
+      "GET",
+      "/api/menu",
+      new Request("http://localhost:3000/api/menu", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+    );
+    const menuJson = (await menuRes.json()) as any;
+    const itemA = menuJson.items[0];
+    const itemB = menuJson.items[1] || menuJson.items[0];
+
+    const order3Res = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          tableId: 3,
+          items: [
+            { menuItemId: itemA.id, quantity: 1 },
+            { menuItemId: itemB.id, quantity: 1 },
+          ],
+        }),
+      }),
+    );
+    expect(order3Res.status).toBe(201);
+    const order3 = ((await order3Res.json()) as any).order;
+
+    // Deleting table 3 while occupied must be blocked with 409
+    const delOccupiedRes = await handleMockApiRequest(
+      "DELETE",
+      "/api/cafe/tables/3",
+      new Request("http://localhost:3000/api/cafe/tables/3", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+    );
+    expect(delOccupiedRes.status).toBe(409);
+
+    // Transfer order from table 3 -> table 5
+    const transferRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${order3.id}/transfer`,
+      new Request(`http://localhost:3000/api/cafe/orders/${order3.id}/transfer`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ targetTableId: 5 }),
+      }),
+    );
+    expect(transferRes.status).toBe(200);
+    const transferred = ((await transferRes.json()) as any).order;
+    expect(transferred.tableId).toBe(5);
+
+    // Split one item from table 5's order onto table 6
+    const firstItemId = transferred.items[0].id;
+    const splitRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${transferred.id}/split`,
+      new Request(`http://localhost:3000/api/cafe/orders/${transferred.id}/split`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ itemIds: [firstItemId], targetTableId: 6 }),
+      }),
+    );
+    expect(splitRes.status).toBe(201);
+    const splitBody = (await splitRes.json()) as any;
+    expect(splitBody.splitOrder.tableId).toBe(6);
+    expect(splitBody.originalOrder.items.length).toBe(1);
+    expect(splitBody.splitOrder.items.length).toBe(1);
+
+    // Merge table 6 back into table 5
+    const mergeRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/merge",
+      new Request("http://localhost:3000/api/cafe/tables/merge", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ sourceTableId: 6, targetTableId: 5 }),
+      }),
+    );
+    expect(mergeRes.status).toBe(200);
+    const mergedOrder = ((await mergeRes.json()) as any).order;
+    expect(mergedOrder.tableId).toBe(5);
+    expect(mergedOrder.items.length).toBe(2);
+
+    // Pay & close table 5 order, then check table 5 history & analytics, then reopen (manager)
+    const payRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${mergedOrder.id}/payments`,
+      new Request(`http://localhost:3000/api/cafe/orders/${mergedOrder.id}/payments`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          method: "cash",
+          amountMinor: mergedOrder.totalMinor,
+        }),
+      }),
+    );
+    expect([200, 201]).toContain(payRes.status);
+
+    const historyRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables/5/history",
+      new Request("http://localhost:3000/api/cafe/tables/5/history", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }),
+    );
+    expect(historyRes.status).toBe(200);
+    const historyBody = (await historyRes.json()) as any;
+    expect(historyBody.stats.invoiceCount).toBeGreaterThanOrEqual(1);
+    expect(historyBody.stats.totalSalesMinor).toBeGreaterThanOrEqual(mergedOrder.totalMinor);
+    expect(historyBody.invoices.some((o: any) => o.id === mergedOrder.id)).toBe(true);
+
+    // Reopen paid invoice as owner/manager
+    const reopenRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${mergedOrder.id}/reopen`,
+      new Request(`http://localhost:3000/api/cafe/orders/${mergedOrder.id}/reopen`, {
+        method: "POST",
+        headers: authHeaders(),
+      }),
+    );
+    expect(reopenRes.status).toBe(200);
+    expect(((await reopenRes.json()) as any).order.status).toBe("open");
+
+    // 6. RBAC: create a cafe_cashier account and confirm 403 on manager-only endpoints
+    const createCashierRes = await handleMockApiRequest(
+      "POST",
+      "/api/team/local-users",
+      new Request("http://localhost:3000/api/team/local-users", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          name: "Cafe Cashier Test",
+          username: "cafecashier_floor_test",
+          password: "CashierPass123!",
+          role: "cafe_cashier",
+        }),
+      }),
+    );
+    expect([200, 201]).toContain(createCashierRes.status);
+
+    const cashierLogin = await handleMockApiRequest(
+      "POST",
+      "/api/auth/login",
+      new Request("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          login: "cafecashier_floor_test",
+          password: "CashierPass123!",
+        }),
+      }),
+    );
+    expect(cashierLogin.status).toBe(200);
+    const cashierToken = ((await cashierLogin.json()) as any).access_token;
+
+    const cashierLayoutRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders(cashierToken),
+        body: JSON.stringify({ action: "lock", locked: true }),
+      }),
+    );
+    expect(cashierLayoutRes.status).toBe(403);
+
+    const cashierReopenRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${mergedOrder.id}/reopen`,
+      new Request(`http://localhost:3000/api/cafe/orders/${mergedOrder.id}/reopen`, {
+        method: "POST",
+        headers: authHeaders(cashierToken),
+      }),
+    );
+    expect(cashierReopenRes.status).toBe(403);
+  });
+});

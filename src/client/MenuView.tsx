@@ -293,7 +293,61 @@ export function MenuView({
     }
   };
 
-  const uploadMenuPhoto = async (photo: File) => {
+  const normalizePhotoFile = async (photo: File): Promise<File> => {
+    const allowed = new Set(["image/png", "image/jpeg", "image/webp"]);
+    if (allowed.has(photo.type.toLowerCase()) && photo.size <= 7.5 * 1024 * 1024) {
+      return photo;
+    }
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return photo;
+    }
+    return new Promise<File>((resolve) => {
+      const objectUrl = URL.createObjectURL(photo);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const width = Math.max(1, Math.round(img.width * scale));
+          const height = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            URL.revokeObjectURL(objectUrl);
+            resolve(photo);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(objectUrl);
+              if (blob) {
+                const base = photo.name.replace(/\.[^.]+$/, "") || "menu-photo";
+                resolve(new File([blob], `${base}.jpg`, { type: "image/jpeg" }));
+              } else {
+                resolve(photo);
+              }
+            },
+            "image/jpeg",
+            0.88,
+          );
+        } catch {
+          URL.revokeObjectURL(objectUrl);
+          resolve(photo);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(photo);
+      };
+      img.src = objectUrl;
+    });
+  };
+
+  const uploadMenuPhoto = async (rawPhoto: File) => {
+    const photo = await normalizePhotoFile(rawPhoto);
     if (photo.size > 8 * 1024 * 1024) {
       throw new Error(
         lang === "ar"
@@ -549,7 +603,7 @@ export function MenuView({
     );
   };
 
-  const importFileAsDraft = async (sourceFile: File) => {
+  const importFileAsDraft = async (sourceFile: File, applyImmediately = false) => {
     if (sourceFile.size > 32 * 1024 * 1024) {
       return notify(
         lang === "ar" ? "حجم الملف لا يتجاوز 32 ميغابايت." : "Menu files are limited to 32 MiB.",
@@ -559,23 +613,74 @@ export function MenuView({
     const form = new FormData();
     form.append("file", sourceFile);
     form.append("currency", currency);
-    const result = await run(
-      () =>
-        api<any>("/api/public/menu/imports", {
+    setBusy(true);
+    try {
+      const result = await api<any>("/api/public/menu/imports", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: form,
+      });
+      const created = result?.import;
+      if (!created) {
+        throw new Error(
+          lang === "ar" ? "تعذر قراءة الملف المرفوع." : "Could not read the uploaded menu file.",
+        );
+      }
+
+      const validItems = (created.items || []).filter(
+        (row: any) => row.priceMinor !== null && row.action !== "ignore",
+      );
+
+      if (applyImmediately && validItems.length > 0) {
+        const applied = await api<any>(`/api/public/menu/imports/${created.id}/confirm`, {
           method: "POST",
           headers: { "Idempotency-Key": idempotencyKey() },
-          body: form,
-        }),
-      lang === "ar"
-        ? "تم استخراج المسودة للمراجعة؛ لم يتغير المنيو الحي بعد."
-        : "Review draft created; live menu has not changed yet.",
-    );
-    if (result?.import) {
-      setDraft(result.import);
+          body: JSON.stringify({
+            expectedVersion: created.version,
+            confirmDeactivations: false,
+            autoApproveValid: true,
+            ignoreIncomplete: true,
+          }),
+        });
+        setDraft(null);
+        setFile(null);
+        setConfirmDeactivations(false);
+        setConfirmApplyOpen(false);
+        await refresh();
+        const added = Number(applied?.summary?.added || 0);
+        const updated = Number(applied?.summary?.updated || 0);
+        notify(
+          lang === "ar"
+            ? `تم استيراد وتطبيق المنيو بنجاح (${added} صنف جديد · ${updated} محدث).`
+            : `Menu imported & applied (${added} added · ${updated} updated).`,
+          "success",
+        );
+        return;
+      }
+
+      setDraft(created);
       setFile(null);
       setConfirmDeactivations(false);
       setConfirmApplyOpen(false);
       await refresh();
+      notify(
+        validItems.length > 0
+          ? lang === "ar"
+            ? `تم استخراج ${validItems.length} صنف للمراجعة؛ يمكنك تعديلها أو تطبيقها على المنيو الحي.`
+            : `Extracted ${validItems.length} items into review draft; review or apply to live menu.`
+          : lang === "ar"
+            ? "تم إنشاء مسودة الاستيراد؛ راجع البنود المستخرجة قبل التطبيق."
+            : "Review draft created; inspect extracted rows before applying.",
+        validItems.length > 0 ? "success" : "warning",
+      );
+    } catch (error: any) {
+      notify(
+        error.message ||
+          (lang === "ar" ? "تعذر استيراد ملف المنيو." : "Could not import menu file."),
+        "error",
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -586,7 +691,7 @@ export function MenuView({
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const response = await fetch("/api/public/menu/source-pdf", {
         headers,
-        credentials: "same-origin",
+        credentials: "include",
         cache: "no-store",
       });
       if (!response.ok) {
@@ -597,7 +702,7 @@ export function MenuView({
       const supplied = new File([blob], "OUR NEW MENU.pdf", { type: "application/pdf" });
       setCurrency(currentCurrency);
       setBusy(false);
-      await importFileAsDraft(supplied);
+      await importFileAsDraft(supplied, false);
     } catch (error: any) {
       setBusy(false);
       notify(error.message || text("error"), "error");
@@ -611,7 +716,16 @@ export function MenuView({
         lang === "ar" ? "اختر ملف PDF أو Excel أولاً." : "Choose a PDF, Excel, or CSV file first.",
         "error",
       );
-    await importFileAsDraft(file);
+    await importFileAsDraft(file, false);
+  };
+
+  const uploadAndApplyNow = async () => {
+    if (!file)
+      return notify(
+        lang === "ar" ? "اختر ملف PDF أو Excel أولاً." : "Choose a PDF, Excel, or CSV file first.",
+        "error",
+      );
+    await importFileAsDraft(file, true);
   };
 
   const openDraft = async (id: string) => {
@@ -884,10 +998,12 @@ export function MenuView({
                   </div>
                 </div>
               </Field>
-              <Button type="submit" loading={busy}>
-                <ImagePlus size={15} />
-                {text("add")}
-              </Button>
+              <div className="menu-form-submit-row">
+                <Button type="submit" loading={busy} className="menu-primary-add-btn">
+                  <Plus size={16} />
+                  {lang === "ar" ? "إضافة الصنف" : "Add Menu Item"}
+                </Button>
+              </div>
             </form>
           </Card>
 
@@ -934,10 +1050,12 @@ export function MenuView({
                   />
                 </div>
               </Field>
-              <Button type="submit" loading={busy}>
-                <Plus size={15} />
-                {text("add")}
-              </Button>
+              <div className="menu-form-submit-row">
+                <Button type="submit" loading={busy} className="menu-primary-add-btn">
+                  <Plus size={16} />
+                  {lang === "ar" ? "إضافة الفئة" : "Add Category"}
+                </Button>
+              </div>
             </form>
 
             {editingCategory && (
@@ -1126,10 +1244,22 @@ export function MenuView({
                 required
               />
             </Field>
-            <Button type="submit" loading={busy} disabled={!file}>
-              <Upload size={16} />
-              {text("importMenu")}
-            </Button>
+            <div className="menu-import-actions">
+              <Button
+                type="button"
+                loading={busy}
+                disabled={!file}
+                className="menu-primary-add-btn"
+                onClick={() => void uploadAndApplyNow()}
+              >
+                <CheckCheck size={16} />
+                {lang === "ar" ? "استيراد وتطبيق مباشرة" : "Import & Apply Now"}
+              </Button>
+              <Button type="submit" kind="secondary" loading={busy} disabled={!file}>
+                <Upload size={16} />
+                {lang === "ar" ? "إنشاء مسودة مراجعة" : "Create Review Draft"}
+              </Button>
+            </div>
           </form>
           {file && (
             <small className="subtle-note">

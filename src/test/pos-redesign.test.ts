@@ -982,7 +982,7 @@ describe("Master UI/UX Upgrade: Inventory Aging, 16-Table 3D Floor Hotspots & Im
     expect(shortcutAssets.menu.en).toBe("/assets/nav-menu-transparent.png");
     expect(shortcutAssets.dashboard.en).toBe("/assets/nav-dashboard-transparent.png");
     expect(shortcutAssets.audit.en).toBe("/assets/nav-audit-transparent.png");
-    expect(cafeFloorPlanImage).toBe("/assets/aistudio/IMG_9924_8fdaa007.jpeg");
+    expect(cafeFloorPlanImage).toBe("/assets/cafe-floorplan-hd.webp");
   });
 
   it("accepts valid PNG upload even when browser sends empty MIME type by verifying binary magic bytes", async () => {

@@ -225,7 +225,10 @@ export function getExpectedOrigin(request?: Request): string {
 
 export function isAllowedRequestOrigin(request: Request): boolean {
   const origin = request.headers.get("Origin")?.trim();
-  if (!origin) return false;
+  const secFetchSite = request.headers.get("Sec-Fetch-Site")?.trim().toLowerCase();
+  if (!origin) {
+    return secFetchSite === "same-origin";
+  }
   if (origin === getExpectedOrigin(request)) return true;
   try {
     const reqOrigin = new URL(request.url).origin;
@@ -235,7 +238,15 @@ export function isAllowedRequestOrigin(request: Request): boolean {
   }
   const forwardedHost = request.headers.get("X-Forwarded-Host")?.split(",")[0]?.trim();
   const forwardedProto = request.headers.get("X-Forwarded-Proto")?.split(",")[0]?.trim() || "https";
-  if (forwardedHost && origin === `${forwardedProto}://${forwardedHost}`) return true;
+  if (forwardedHost) {
+    if (origin === `${forwardedProto}://${forwardedHost}` || origin === `https://${forwardedHost}`)
+      return true;
+  }
+  const host = request.headers.get("Host")?.trim();
+  if (host) {
+    if (origin === `https://${host}` || origin === `http://${host}`) return true;
+  }
+  if (secFetchSite === "same-origin") return true;
   return false;
 }
 

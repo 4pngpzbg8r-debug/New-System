@@ -504,7 +504,13 @@ export const routes: ApiRoute[] = [
       if (!validShiftId(shiftId)) return json({ error: "invalid_shift_id" }, 400);
 
       const shift = await first<Record<string, any>>(
-        "SELECT id,area,status,currency,opening_float_minor,expected_minor,actual_minor,expected_instapay_minor,actual_instapay_minor,instapay_variance_minor FROM shifts WHERE id=? LIMIT 1",
+        `SELECT s.id,s.area,s.status,s.currency,s.opened_by,s.closed_by,s.opening_float_minor,s.expected_minor,s.actual_minor,s.expected_instapay_minor,s.actual_instapay_minor,s.instapay_variance_minor,
+          uo.username AS opened_by_username,uo.display_name AS opened_by_name,
+          uc.username AS closed_by_username,uc.display_name AS closed_by_name
+         FROM shifts s
+         LEFT JOIN app_users uo ON uo.id = s.opened_by
+         LEFT JOIN app_users uc ON uc.id = s.closed_by
+         WHERE s.id=? LIMIT 1`,
         [shiftId],
       );
       if (!shift) return json({ error: "shift_not_found" }, 404);
@@ -610,6 +616,12 @@ export const routes: ApiRoute[] = [
           area: shift.area,
           status: shift.status,
           currency: shift.currency,
+          openedBy: shift.opened_by ?? null,
+          openedByUsername: shift.opened_by_username ?? null,
+          openedByName: shift.opened_by_name ?? null,
+          closedBy: shift.closed_by ?? null,
+          closedByUsername: shift.closed_by_username ?? null,
+          closedByName: shift.closed_by_name ?? null,
           openingFloatMinor: opening,
           expectedMinor: expected,
           actualMinor: shift.actual_minor === null ? null : Number(shift.actual_minor),

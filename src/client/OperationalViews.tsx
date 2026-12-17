@@ -280,10 +280,10 @@ export function ShiftsView({ user, data, lang, text, refresh, notify }: ViewProp
                 <>
                   <div className="shift-live-summary">
                     <div>
-                      <small>{text("openedBy")}</small>
-                      <span>
+                      <small>{lang === "ar" ? "فُتحت بواسطة" : "Opened by"}</small>
+                      <strong>
                         {shift.openedByUsername || shift.openedByName || shift.openedBy || "—"}
-                      </span>
+                      </strong>
                     </div>
                     <div>
                       <small>{text("expectedCash")}</small>
@@ -492,6 +492,15 @@ export function ShiftsView({ user, data, lang, text, refresh, notify }: ViewProp
                     ×
                   </Button>
                 </div>
+                <div className="subtle-note" style={{ fontWeight: 700, marginBottom: 4 }}>
+                  {lang === "ar" ? "فُتحت بواسطة" : "Opened by"}:{" "}
+                  <strong>
+                    {closeTarget.openedByUsername ||
+                      closeTarget.openedByName ||
+                      closeTarget.openedBy ||
+                      "—"}
+                  </strong>
+                </div>
                 <VarianceRow
                   label={text("expectedCash")}
                   expected={summary.expectedMinor}
@@ -538,7 +547,7 @@ export function ShiftsView({ user, data, lang, text, refresh, notify }: ViewProp
               <tr>
                 <th>{text("area")}</th>
                 <th>{text("status")}</th>
-                <th>{lang === "ar" ? "فتح بواسطة" : "Opened by"}</th>
+                <th>{lang === "ar" ? "فُتحت بواسطة" : "Opened by"}</th>
                 <th>{text("openedAt")}</th>
                 <th>{text("currency")}</th>
                 <th>{text("expectedCash")}</th>
@@ -1737,6 +1746,7 @@ export function SettingsView({
   setDark: (value: boolean) => void;
   setLang: (value: Language) => void;
 }) {
+  const bootstrapCharges = data.bootstrap?.cafeCharges;
   const [charges, setCharges] = useState<{
     serviceEnabled: boolean;
     servicePercent: number | string;
@@ -1745,9 +1755,41 @@ export function SettingsView({
     kidsVatEnabled: boolean;
     kidsVatPercent: number | string;
     version: number;
-  } | null>(null);
+  } | null>(() =>
+    bootstrapCharges
+      ? {
+          serviceEnabled: Boolean(bootstrapCharges.serviceEnabled),
+          servicePercent: bootstrapCharges.servicePercent ?? 12,
+          vatEnabled: Boolean(bootstrapCharges.vatEnabled),
+          vatPercent: bootstrapCharges.vatPercent ?? 14,
+          kidsVatEnabled: Boolean(bootstrapCharges.kidsVatEnabled),
+          kidsVatPercent: bootstrapCharges.kidsVatPercent ?? 14,
+          version: Number(bootstrapCharges.version || 1),
+        }
+      : null,
+  );
   const [chargesBusy, setChargesBusy] = useState(false);
   const [chargesLoadError, setChargesLoadError] = useState("");
+
+  const loadGlobalCharges = async () => {
+    if (user.role !== "management") return;
+    try {
+      const result = await api<any>("/api/public/settings/charges");
+      setCharges({
+        serviceEnabled: Boolean(result.charges?.serviceEnabled),
+        servicePercent: result.charges?.servicePercent ?? 12,
+        vatEnabled: Boolean(result.charges?.vatEnabled),
+        vatPercent: result.charges?.vatPercent ?? 14,
+        kidsVatEnabled: Boolean(result.charges?.kidsVatEnabled),
+        kidsVatPercent: result.charges?.kidsVatPercent ?? 14,
+        version: Number(result.charges?.version || 1),
+      });
+      setChargesLoadError("");
+    } catch (error: any) {
+      const message = error.message || text("error");
+      setChargesLoadError(message);
+    }
+  };
 
   useEffect(() => {
     if (user.role !== "management") return;
@@ -1771,17 +1813,38 @@ export function SettingsView({
         if (!cancelled) {
           const message = error.message || text("error");
           setChargesLoadError(message);
-          notify(message, "error");
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [user.role, notify, text]);
+  }, [user.role, text]);
 
   const saveGlobalCharges = async (event: FormEvent) => {
     event.preventDefault();
     if (!charges) return;
+    const servicePercent = Number(charges.servicePercent);
+    const vatPercent = Number(charges.vatPercent);
+    const kidsVatPercent = Number(charges.kidsVatPercent);
+    if (
+      !Number.isFinite(servicePercent) ||
+      servicePercent < 0 ||
+      servicePercent > 100 ||
+      !Number.isFinite(vatPercent) ||
+      vatPercent < 0 ||
+      vatPercent > 100 ||
+      !Number.isFinite(kidsVatPercent) ||
+      kidsVatPercent < 0 ||
+      kidsVatPercent > 100
+    ) {
+      notify(
+        lang === "ar"
+          ? "يرجى إدخال نسب ضرائب وخدمة صحيحة بين 0 و 100."
+          : "Please enter valid tax & service percentages between 0 and 100.",
+        "error",
+      );
+      return;
+    }
     setChargesBusy(true);
     try {
       const result = await api<any>("/api/public/settings/charges", {
@@ -1790,14 +1853,22 @@ export function SettingsView({
         body: JSON.stringify({
           expectedVersion: charges.version,
           serviceEnabled: charges.serviceEnabled,
-          servicePercent: Number(charges.servicePercent),
+          servicePercent,
           vatEnabled: charges.vatEnabled,
-          vatPercent: Number(charges.vatPercent),
+          vatPercent,
           kidsVatEnabled: charges.kidsVatEnabled,
-          kidsVatPercent: Number(charges.kidsVatPercent),
+          kidsVatPercent,
         }),
       });
-      setCharges(result.charges);
+      setCharges({
+        serviceEnabled: Boolean(result.charges?.serviceEnabled),
+        servicePercent: result.charges?.servicePercent ?? servicePercent,
+        vatEnabled: Boolean(result.charges?.vatEnabled),
+        vatPercent: result.charges?.vatPercent ?? vatPercent,
+        kidsVatEnabled: Boolean(result.charges?.kidsVatEnabled),
+        kidsVatPercent: result.charges?.kidsVatPercent ?? kidsVatPercent,
+        version: Number(result.charges?.version || charges.version + 1),
+      });
       setChargesLoadError("");
       notify(
         lang === "ar"
@@ -2013,12 +2084,28 @@ export function SettingsView({
                 />
               </Field>
 
-              <Button type="submit" loading={chargesBusy} disabled={chargesBusy}>
-                {lang === "ar" ? "حفظ الإعدادات المالية والضرائب" : "Save Financial & Tax Settings"}
-              </Button>
+              <div className="menu-form-submit-row">
+                <Button
+                  type="submit"
+                  loading={chargesBusy}
+                  disabled={chargesBusy}
+                  className="menu-primary-add-btn"
+                >
+                  {lang === "ar"
+                    ? "حفظ الإعدادات المالية والضرائب"
+                    : "Save Financial & Tax Settings"}
+                </Button>
+              </div>
             </form>
           ) : chargesLoadError ? (
-            <Alert kind="error">{chargesLoadError}</Alert>
+            <div className="stack" style={{ gap: 10 }}>
+              <Alert kind="error">{chargesLoadError}</Alert>
+              <div>
+                <Button type="button" kind="secondary" onClick={() => void loadGlobalCharges()}>
+                  {lang === "ar" ? "إعادة المحاولة" : "Retry loading settings"}
+                </Button>
+              </div>
+            </div>
           ) : (
             <div role="status">
               {lang === "ar" ? "جارٍ تحميل الإعدادات…" : "Loading charge settings…"}

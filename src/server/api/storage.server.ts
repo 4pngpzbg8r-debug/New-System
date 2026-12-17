@@ -13,3 +13,32 @@ export function mediaUploadPath(kind: string, filename: string): string {
   const safeName = filename.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120) || "image";
   return `playpause/${kind}/${safeName}`;
 }
+
+export interface LocalMediaEntry {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+const globalMedia = globalThis as typeof globalThis & {
+  __playpauseLocalMedia?: Map<string, LocalMediaEntry>;
+};
+
+function localMediaStore(): Map<string, LocalMediaEntry> {
+  if (!globalMedia.__playpauseLocalMedia) {
+    globalMedia.__playpauseLocalMedia = new Map<string, LocalMediaEntry>();
+  }
+  return globalMedia.__playpauseLocalMedia;
+}
+
+export function saveLocalMedia(imageKey: string, bytes: Uint8Array, contentType: string): void {
+  const store = localMediaStore();
+  if (store.size > 500) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey) store.delete(oldestKey);
+  }
+  store.set(imageKey, { bytes, contentType });
+}
+
+export function getLocalMedia(imageKey: string): LocalMediaEntry | null {
+  return localMediaStore().get(imageKey) || null;
+}

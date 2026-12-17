@@ -407,8 +407,8 @@ describe("Master Upgrade — Real-Data Inventory AI Insights & Café 3D Floor Ho
     expect(previewHtml).toContain("pp-intro-sheen");
 
     expect(DEFAULT_3D_TABLE_SLOTS).toHaveLength(16);
-    expect(DEFAULT_3D_TABLE_SLOTS.filter((s) => s.row === 1)).toHaveLength(8);
-    expect(DEFAULT_3D_TABLE_SLOTS.filter((s) => s.row === 2)).toHaveLength(8);
+    expect(DEFAULT_3D_TABLE_SLOTS.filter((s) => s.type === "round")).toHaveLength(14);
+    expect(DEFAULT_3D_TABLE_SLOTS.filter((s) => s.type === "booth")).toHaveLength(2);
 
     const mapped = mapPosTablesTo3DFloor({
       tables: [

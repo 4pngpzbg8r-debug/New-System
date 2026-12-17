@@ -340,12 +340,10 @@ register.get("/api/menu/source-pdf", manager, async (_req, res) => {
   ];
   const found = candidates.find((path) => existsSync(path));
   if (!found)
-    return res
-      .status(404)
-      .json({
-        error: "source_menu_unavailable",
-        message: "The supplied source PDF was not included in this deployment.",
-      });
+    return res.status(404).json({
+      error: "source_menu_unavailable",
+      message: "The supplied source PDF was not included in this deployment.",
+    });
   const bytes = await readFile(found);
   return new Response(bytes, {
     status: 200,
@@ -781,12 +779,10 @@ register.post("/api/menu/imports", manager, async (req, res, next) => {
       file.buffer.length < 8 ||
       new TextDecoder().decode(file.buffer.subarray(0, 5)) !== "%PDF-")
   ) {
-    return res
-      .status(415)
-      .json({
-        error: "valid_pdf_or_excel_required",
-        message: "Upload a valid PDF menu or Excel (.xlsx/.xls/.csv) spreadsheet.",
-      });
+    return res.status(415).json({
+      error: "valid_pdf_or_excel_required",
+      message: "Upload a valid PDF menu or Excel (.xlsx/.xls/.csv) spreadsheet.",
+    });
   }
   let key: string;
   try {

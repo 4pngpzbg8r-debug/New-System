@@ -83,7 +83,7 @@ function cleanName(value: string) {
     .replace(/[|•·—–~_=[\]]+/g, " ")
     .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
     .replace(/\s+/g, " ")
-    .replace(/^[\s:;,\.\-]+|[\s:;,\.\-]+$/g, "")
+    .replace(/^[\s:;,.-]+|[\s:;,.-]+$/g, "")
     .trim();
 }
 
@@ -132,149 +132,289 @@ function isContinuationFragment(line: string): boolean {
   return words.length <= 4 && words.every((word) => word.length >= 2);
 }
 
+function normalizeDigits(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+const PLAIN_PRICE_TRAILING =
+  /^(.+?)\s*(?:[.\-–—·…]{2,}|\s{1,})\s*(\d{1,4}(?:[.,]\d{1,2})?(?:\s*\/\s*\d{1,4}(?:[.,]\d{1,2})?)*)$/;
+const PLAIN_PRICE_LEADING =
+  /^(\d{1,4}(?:[.,]\d{1,2})?(?:\s*\/\s*\d{1,4}(?:[.,]\d{1,2})?)*)\s+(?:[.\-–—·…]*\s*)?(.+)$/;
+const STANDALONE_PRICE_LINE =
+  /^(\d{1,4}(?:[.,]\d{1,2})?(?:\s*\/\s*\d{1,4}(?:[.,]\d{1,2})?)*)\s*(?:EGP|L\.?E\.?|ج\.?\s*م\.?|جنيه)?$/iu;
+
+function pushParsedCandidate(
+  candidates: MenuCandidate[],
+  opts: {
+    rawName: string;
+    amountText: string;
+    marker: string;
+    currentCategory: string;
+    currency: string;
+    line: string;
+    multiMatchOnLine?: boolean;
+  },
+): boolean {
+  const { rawName, amountText, marker, currentCategory, currency, line, multiMatchOnLine } = opts;
+  if (!rawName || /^(?:vat|tax|service|total|subtotal|page|صفحة|ضريبة|خدمة)$/iu.test(rawName))
+    return false;
+  if (!/[\p{L}]/u.test(rawName)) return false;
+
+  const warnings: string[] = [];
+  const markerCurrency = /EGP|L\.?E\.?|ج\.?\s*م\.?|جنيه/iu.test(marker)
+    ? "EGP"
+    : /USD|US\$|\$/iu.test(marker)
+      ? "USD"
+      : /EUR|€/iu.test(marker)
+        ? "EUR"
+        : /GBP|£/iu.test(marker)
+          ? "GBP"
+          : /SAR/iu.test(marker)
+            ? "SAR"
+            : /AED/iu.test(marker)
+              ? "AED"
+              : /KWD/iu.test(marker)
+                ? "KWD"
+                : null;
+  const numericParts = amountText
+    .split("/")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  let priceMinor: number | null = null;
+  const variants: MenuCandidateVariant[] = [];
+  if (markerCurrency && markerCurrency !== currency)
+    warnings.push("currency_marker_does_not_match_selected_import_currency");
+  if (numericParts.length === 1 && (!markerCurrency || markerCurrency === currency)) {
+    priceMinor = toMinor(numericParts[0]!, currency);
+  } else if (numericParts.length >= 2 && (!markerCurrency || markerCurrency === currency)) {
+    const parsedPrices = numericParts
+      .map((part) => toMinor(part, currency))
+      .filter((val): val is number => val !== null);
+    if (parsedPrices.length === numericParts.length && parsedPrices.length >= 2) {
+      priceMinor = parsedPrices[0]!;
+      const labels =
+        parsedPrices.length === 2
+          ? ["Single", "Double"]
+          : parsedPrices.map((_, idx) => `Size ${idx + 1}`);
+      for (let idx = 0; idx < parsedPrices.length; idx++) {
+        variants.push({
+          name: labels[idx]!,
+          priceMinor: Math.max(0, parsedPrices[idx]! - priceMinor),
+        });
+      }
+      warnings.push("multiple_prices_or_sizes_require_manual_review");
+    } else {
+      warnings.push("multiple_prices_or_sizes_require_manual_review");
+    }
+  } else {
+    warnings.push("multiple_prices_or_sizes_require_manual_review");
+  }
+  let name = cleanName(rawName);
+  let description: string | null = null;
+  const dash = name.search(/\s[–—:-]\s/);
+  if (dash > 0) {
+    description = name.slice(dash + 3).trim() || null;
+    name = name.slice(0, dash).trim();
+  }
+  if (!name || !/[\p{L}]/u.test(name)) return false;
+  if (name.length < 2) warnings.push("short_or_unreadable_item_name");
+  if (name.length > 90) warnings.push("long_item_name_needs_review");
+  if (multiMatchOnLine) warnings.push("multiple_items_on_one_layout_line_check_category_and_name");
+  if (priceMinor === null && numericParts.length === 1) warnings.push("price_not_reliably_parsed");
+  const stable = createHash("sha256")
+    .update(`${currentCategory}\0${name}\0${amountText}\0${line}`)
+    .digest("hex")
+    .slice(0, 32);
+  const confidence = Math.max(
+    0.2,
+    Math.min(
+      0.98,
+      0.94 -
+        warnings.length * 0.14 -
+        (currentCategory === "Uncategorized" ? 0.1 : 0) -
+        (marker ? 0 : 0.04),
+    ),
+  );
+  candidates.push({
+    id: stable,
+    name,
+    category: currentCategory,
+    description,
+    priceMinor,
+    currency,
+    confidence,
+    warnings,
+    raw: line.slice(0, 500),
+    ...(variants.length ? { variants } : {}),
+  });
+  return true;
+}
+
 export function parseMenuText(text: string, currency = "EGP"): MenuCandidate[] {
   const candidates: MenuCandidate[] = [];
   let currentCategory = "Uncategorized";
   let justParsedCandidate = false;
-  for (const original of text.replace(/\r/g, "").split(/\n|\f/)) {
+  let pendingNameLine: string | null = null;
+
+  const allLines = normalizeDigits(text).replace(/\r/g, "").split(/\n|\f/);
+  for (let lineIdx = 0; lineIdx < allLines.length; lineIdx++) {
+    const original = allLines[lineIdx] || "";
     const line = original.replace(/[\u200e\u200f\u202a-\u202e]/g, "").trim();
     if (!line || line.length > 500) {
       justParsedCandidate = false;
+      pendingNameLine = null;
       continue;
     }
     if (BOILERPLATE_NOISE.test(line)) {
       justParsedCandidate = false;
+      pendingNameLine = null;
       continue;
     }
-    const matches = [...line.matchAll(MONEY_TOKEN)];
-    if (!matches.length) {
-      const normalizedSection = normalizeSectionHeading(line);
-      if (normalizedSection) {
-        currentCategory = normalizedSection;
-        justParsedCandidate = false;
+
+    // Check if this line is a standalone price for the previous pending item name line
+    if (pendingNameLine) {
+      const solo = line.match(STANDALONE_PRICE_LINE);
+      if (solo) {
+        const added = pushParsedCandidate(candidates, {
+          rawName: pendingNameLine,
+          amountText: solo[1] || "",
+          marker: "",
+          currentCategory,
+          currency,
+          line: `${pendingNameLine} ${line}`,
+        });
+        pendingNameLine = null;
+        justParsedCandidate = added;
         continue;
       }
-      if (justParsedCandidate && candidates.length && isContinuationFragment(line)) {
-        const last = candidates[candidates.length - 1]!;
-        const addition = cleanName(line);
-        if (addition && !last.name.toLowerCase().includes(addition.toLowerCase())) {
-          const combined = `${last.name} ${addition}`.trim();
-          if (
-            combined.length <= 80 &&
-            addition.split(/\s+/).length <= 3 &&
-            !addition.includes(" ")
-          ) {
-            last.name = combined;
-          } else {
-            last.description = last.description ? `${last.description} · ${addition}` : addition;
-          }
+    }
+
+    const matches = [...line.matchAll(MONEY_TOKEN)];
+    if (matches.length) {
+      pendingNameLine = null;
+      let priorEnd = 0;
+      let addedAny = false;
+      for (const match of matches) {
+        const index = match.index ?? 0;
+        const amountText = match[1] || "";
+        const marker = (match[2] || "").toLocaleUpperCase();
+        const rawName = cleanName(line.slice(priorEnd, index));
+        priorEnd = index + match[0].length;
+        if (
+          pushParsedCandidate(candidates, {
+            rawName,
+            amountText,
+            marker,
+            currentCategory,
+            currency,
+            line,
+            multiMatchOnLine: matches.length > 1,
+          })
+        ) {
+          addedAny = true;
         }
+      }
+      justParsedCandidate = addedAny;
+      const tail = cleanName(line.slice(priorEnd));
+      const tailSection = normalizeSectionHeading(tail);
+      if (tailSection) {
+        currentCategory = tailSection;
+        justParsedCandidate = false;
+      } else if (tail && candidates.length && !/^(?:vat|%|subject)/i.test(tail)) {
+        candidates[candidates.length - 1]!.warnings.push("trailing_text_needs_review");
       }
       continue;
     }
-    let priorEnd = 0;
-    for (const match of matches) {
-      const index = match.index ?? 0;
-      const amountText = match[1] || "";
-      const marker = (match[2] || "").toLocaleUpperCase();
-      const rawName = cleanName(line.slice(priorEnd, index));
-      priorEnd = index + match[0].length;
-      if (!rawName || /^vat$/i.test(rawName)) continue;
-      const warnings: string[] = [];
-      const markerCurrency = /EGP|L\.?E\.?|ج\.?\s*م\.?|جنيه/iu.test(marker)
-        ? "EGP"
-        : /USD|US\$|\$/iu.test(marker)
-          ? "USD"
-          : /EUR|€/iu.test(marker)
-            ? "EUR"
-            : /GBP|£/iu.test(marker)
-              ? "GBP"
-              : /SAR/iu.test(marker)
-                ? "SAR"
-                : /AED/iu.test(marker)
-                  ? "AED"
-                  : /KWD/iu.test(marker)
-                    ? "KWD"
-                    : null;
-      const numericParts = amountText
-        .split("/")
-        .map((x) => x.trim())
-        .filter(Boolean);
-      let priceMinor: number | null = null;
-      const variants: MenuCandidateVariant[] = [];
-      if (markerCurrency && markerCurrency !== currency)
-        warnings.push("currency_marker_does_not_match_selected_import_currency");
-      if (numericParts.length === 1 && (!markerCurrency || markerCurrency === currency)) {
-        priceMinor = toMinor(numericParts[0]!, currency);
-      } else if (numericParts.length >= 2 && (!markerCurrency || markerCurrency === currency)) {
-        const parsedPrices = numericParts
-          .map((part) => toMinor(part, currency))
-          .filter((val): val is number => val !== null);
-        if (parsedPrices.length === numericParts.length && parsedPrices.length >= 2) {
-          priceMinor = parsedPrices[0]!;
-          const labels =
-            parsedPrices.length === 2
-              ? ["Single", "Double"]
-              : parsedPrices.map((_, idx) => `Size ${idx + 1}`);
-          for (let idx = 0; idx < parsedPrices.length; idx++) {
-            variants.push({
-              name: labels[idx]!,
-              priceMinor: Math.max(0, parsedPrices[idx]! - priceMinor),
-            });
-          }
-          warnings.push("multiple_prices_or_sizes_require_manual_review");
-        } else {
-          warnings.push("multiple_prices_or_sizes_require_manual_review");
-        }
-      } else {
-        warnings.push("multiple_prices_or_sizes_require_manual_review");
-      }
-      let name = cleanName(rawName);
-      let description: string | null = null;
-      const dash = name.search(/\s[–—:-]\s/);
-      if (dash > 0) {
-        description = name.slice(dash + 3).trim() || null;
-        name = name.slice(0, dash).trim();
-      }
-      if (name.length < 2) warnings.push("short_or_unreadable_item_name");
-      if (name.length > 90) warnings.push("long_item_name_needs_review");
-      if (matches.length > 1)
-        warnings.push("multiple_items_on_one_layout_line_check_category_and_name");
-      if (priceMinor === null && numericParts.length === 1)
-        warnings.push("price_not_reliably_parsed");
-      const stable = createHash("sha256")
-        .update(`${currentCategory}\0${name}\0${amountText}\0${line}`)
-        .digest("hex")
-        .slice(0, 32);
-      const confidence = Math.max(
-        0.15,
-        Math.min(
-          0.98,
-          0.94 - warnings.length * 0.14 - (currentCategory === "Uncategorized" ? 0.12 : 0),
-        ),
-      );
-      candidates.push({
-        id: stable,
-        name,
-        category: currentCategory,
-        description,
-        priceMinor,
-        currency,
-        confidence,
-        warnings,
-        raw: line.slice(0, 500),
-        ...(variants.length ? { variants } : {}),
-      });
-    }
-    justParsedCandidate = candidates.length > 0;
-    const tail = cleanName(line.slice(priorEnd));
-    const tailSection = normalizeSectionHeading(tail);
-    if (tailSection) {
-      currentCategory = tailSection;
+
+    // No explicit currency suffix: check for section headings first
+    const normalizedSection = normalizeSectionHeading(line);
+    if (normalizedSection) {
+      currentCategory = normalizedSection;
       justParsedCandidate = false;
-    } else if (tail && candidates.length && !/^(?:vat|%|subject)/i.test(tail)) {
-      candidates[candidates.length - 1]!.warnings.push("trailing_text_needs_review");
+      pendingNameLine = null;
+      continue;
     }
+
+    // Check for plain trailing price ("Iced Latte .... 85" or "Espresso 45 / 60" or "وافل نوتيلا 115")
+    const trailing = line.match(PLAIN_PRICE_TRAILING);
+    if (trailing) {
+      const rawName = cleanName(trailing[1] || "");
+      const amountText = (trailing[2] || "").trim();
+      const firstNum = Number(amountText.split("/")[0]?.replace(",", ".") || "0");
+      if (rawName.length >= 2 && firstNum >= 1 && firstNum <= 20000) {
+        pendingNameLine = null;
+        justParsedCandidate = pushParsedCandidate(candidates, {
+          rawName,
+          amountText,
+          marker: "",
+          currentCategory,
+          currency,
+          line,
+        });
+        continue;
+      }
+    }
+
+    // Check for plain leading price ("85   وافل نوتيلا" common in RTL PDF extraction)
+    const leading = line.match(PLAIN_PRICE_LEADING);
+    if (leading) {
+      const amountText = (leading[1] || "").trim();
+      const rawName = cleanName(leading[2] || "");
+      const firstNum = Number(amountText.split("/")[0]?.replace(",", ".") || "0");
+      if (rawName.length >= 2 && firstNum >= 1 && firstNum <= 20000 && !/^\d/.test(rawName)) {
+        pendingNameLine = null;
+        justParsedCandidate = pushParsedCandidate(candidates, {
+          rawName,
+          amountText,
+          marker: "",
+          currentCategory,
+          currency,
+          line,
+        });
+        continue;
+      }
+    }
+
+    const nextLine = (allLines[lineIdx + 1] || "")
+      .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+      .trim();
+    const followedBySoloPrice = Boolean(nextLine && STANDALONE_PRICE_LINE.test(nextLine));
+
+    if (
+      !followedBySoloPrice &&
+      justParsedCandidate &&
+      candidates.length &&
+      isContinuationFragment(line)
+    ) {
+      const last = candidates[candidates.length - 1]!;
+      const addition = cleanName(line);
+      if (addition && !last.name.toLowerCase().includes(addition.toLowerCase())) {
+        const combined = `${last.name} ${addition}`.trim();
+        if (combined.length <= 80 && addition.split(/\s+/).length <= 3 && !addition.includes(" ")) {
+          last.name = combined;
+        } else {
+          last.description = last.description ? `${last.description} · ${addition}` : addition;
+        }
+      }
+      pendingNameLine = null;
+      continue;
+    }
+
+    // Keep track of a potential item name whose price may appear on the immediately following line
+    const cleaned = cleanName(line);
+    if (
+      cleaned.length >= 2 &&
+      cleaned.length <= 80 &&
+      !/\d/.test(cleaned) &&
+      /[\p{L}]/u.test(cleaned)
+    ) {
+      pendingNameLine = cleaned;
+    } else {
+      pendingNameLine = null;
+    }
+    justParsedCandidate = false;
   }
   return candidates;
 }

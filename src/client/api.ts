@@ -151,7 +151,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const request: RequestInit = {
     ...options,
     headers,
-    credentials: "same-origin",
+    credentials: "include",
     cache: "no-store",
   };
   let response: Response;

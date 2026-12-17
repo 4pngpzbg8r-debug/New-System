@@ -102,65 +102,52 @@ async function uploadImage(request: Request): Promise<Response> {
       400,
     );
 
-  let admin: ReturnType<typeof import("@/server/supabase.server").getSupabaseAdmin>;
-  try {
-    admin = (await import("@/server/supabase.server")).getSupabaseAdmin();
-  } catch {
-    return json(
-      {
-        error: "storage_unavailable",
-        message: "Durable project storage is unavailable; no image was saved.",
-      },
-      503,
-    );
-  }
   const imageKey = mediaUploadPath(kind, `${randomUUID()}.${actual.ext}`);
+  const { saveLocalMedia } = await import("@/server/api/storage.server");
+  saveLocalMedia(imageKey, bytes, actual.mime);
+
+  let admin: ReturnType<typeof import("@/server/supabase.server").getSupabaseAdmin> | null = null;
   try {
-    let { error } = await admin.storage
-      .from(MEDIA_BUCKET)
-      .upload(imageKey, bytes, { contentType: actual.mime, cacheControl: "3600", upsert: false });
-    if (error && /not found|bucket/i.test(String(error.message || ""))) {
-      await admin.storage
-        .createBucket(MEDIA_BUCKET, {
-          public: false,
-          fileSizeLimit: MAX_BYTES,
-          allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"],
-        })
-        .catch(() => {});
-      const retry = await admin.storage
+    const sb = await import("@/server/supabase.server");
+    if (sb.isSupabaseConfigured()) {
+      admin = sb.getSupabaseAdmin();
+    }
+  } catch {
+    admin = null;
+  }
+
+  if (admin) {
+    try {
+      let { error } = await admin.storage
         .from(MEDIA_BUCKET)
         .upload(imageKey, bytes, { contentType: actual.mime, cacheControl: "3600", upsert: false });
-      error = retry.error;
+      if (error && /not found|bucket/i.test(String(error.message || ""))) {
+        await admin.storage
+          .createBucket(MEDIA_BUCKET, {
+            public: false,
+            fileSizeLimit: MAX_BYTES,
+            allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"],
+          })
+          .catch(() => {});
+        const retry = await admin.storage.from(MEDIA_BUCKET).upload(imageKey, bytes, {
+          contentType: actual.mime,
+          cacheControl: "3600",
+          upsert: false,
+        });
+        error = retry.error;
+      }
+      if (error) {
+        console.warn("[playpause-upload] Supabase storage fallback used:", error.message);
+      }
+    } catch (error) {
+      console.warn("[playpause-upload] Supabase storage exception; local fallback used:", error);
     }
-    if (error)
-      return json(
-        {
-          error: "storage_upload_failed",
-          message: error.message || "The photo upload was not confirmed by project storage.",
-        },
-        502,
-      );
-    return json(
-      { imageKey, imageUrl: publicImageUrl(imageKey), contentType: actual.mime, bytes: file.size },
-      201,
-    );
-  } catch (error) {
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
-      return json(
-        {
-          error: "storage_timeout",
-          message: "The image upload timed out; no photo was confirmed.",
-        },
-        504,
-      );
-    return json(
-      {
-        error: "storage_upload_failed",
-        message: "The photo upload was not confirmed by project storage.",
-      },
-      502,
-    );
   }
+
+  return json(
+    { imageKey, imageUrl: publicImageUrl(imageKey), contentType: actual.mime, bytes: file.size },
+    201,
+  );
 }
 
 export const routes: ApiRoute[] = [

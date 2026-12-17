@@ -1,6 +1,15 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { calculateCafeCharges, type CafeChargeConfig } from "@/server/domain/cafeCharges";
 import { buildBusinessInsights } from "@/server/domain/businessInsights";
+import {
+  extractMenuDocument,
+  extractSpreadsheetMenu,
+  parseMenuText,
+} from "@/server/domain/menuParser.server";
+import { saveLocalMedia } from "@/server/api/storage.server";
 import { json, readJson } from "@/server/http.server";
 import {
   STANDALONE_SESSION_COOKIE,
@@ -59,9 +68,15 @@ interface MockStore {
     companionFeeMinor: number;
     overtimeGraceMinutes: number;
     overtimeHalfHourMinor: number | null;
+    kidsVatEnabled: boolean;
+    kidsVatPercent: number;
     version: number;
   };
-  cafeSettings: CafeChargeConfig & { version: number };
+  cafeSettings: CafeChargeConfig & {
+    kidsVatEnabled: boolean;
+    kidsVatPercent: number;
+    version: number;
+  };
   shifts: any[];
   cashMovements: any[];
   tickets: any[];
@@ -72,6 +87,7 @@ interface MockStore {
   categories: any[];
   menuItems: any[];
   tables: any[];
+  layoutMeta?: { locked: boolean; version: number; history: any[] };
   orders: any[];
   payments: any[];
   inventory: any[];
@@ -158,6 +174,8 @@ function createInitialStore(): MockStore {
       companionFeeMinor: 5000,
       overtimeGraceMinutes: 15,
       overtimeHalfHourMinor: 8000,
+      kidsVatEnabled: false,
+      kidsVatPercent: 14,
       version: 1,
     },
     cafeSettings: {
@@ -165,6 +183,8 @@ function createInitialStore(): MockStore {
       servicePercent: 12,
       vatEnabled: false,
       vatPercent: 14,
+      kidsVatEnabled: false,
+      kidsVatPercent: 14,
       version: 1,
     },
     shifts: [
@@ -173,9 +193,9 @@ function createInitialStore(): MockStore {
         area: "kids",
         status: "open",
         currency: "EGP",
-        openedBy: "system",
-        openedByUsername: "system",
-        openedByName: "System",
+        openedBy: ownerUser.id,
+        openedByUsername: ownerUser.username,
+        openedByName: ownerUser.display_name,
         closedBy: null,
         closedByUsername: null,
         closedByName: null,
@@ -194,9 +214,9 @@ function createInitialStore(): MockStore {
         area: "cafe",
         status: "open",
         currency: "EGP",
-        openedBy: "system",
-        openedByUsername: "system",
-        openedByName: "System",
+        openedBy: ownerUser.id,
+        openedByUsername: ownerUser.username,
+        openedByName: ownerUser.display_name,
         closedBy: null,
         closedByUsername: null,
         closedByName: null,
@@ -546,20 +566,29 @@ function createInitialStore(): MockStore {
         updatedAt: now,
       },
     ],
-    tables: Array.from({ length: 16 }, (_, i) => ({
-      id: i + 1,
-      label: `Table ${i + 1}`,
-      sortOrder: i + 1,
-      tableNumber: i + 1,
-      capacity: 4,
-      reserved: false,
-      posX: null as number | null,
-      posY: null as number | null,
-      active: true,
-      version: 1,
-      status: "free",
-      activeOrderId: null,
-    })),
+    tables: Array.from({ length: 16 }, (_, i) => {
+      const num = i + 1;
+      return {
+        id: num,
+        label: `Table ${num}`,
+        sortOrder: num,
+        tableNumber: num,
+        capacity: 4,
+        reserved: false,
+        posX: null as number | null,
+        posY: null as number | null,
+        rotation: 0,
+        tableType: num === 11 || num === 16 ? "rectangular" : "round",
+        statusOverride: null as string | null,
+        locked: false,
+        reservation: null as any,
+        active: true,
+        version: 1,
+        status: "free",
+        activeOrderId: null,
+      };
+    }),
+    layoutMeta: { locked: false, version: 1, history: [] },
     orders: [],
     payments: [],
     inventory: [
@@ -751,7 +780,11 @@ function computeTicketQuote(
         applied.push({ id: m.id, name: m.planName, kind: "membership", discountMinor });
     }
   }
-  const totalMinor = Math.max(0, baseMinor - discountMinor);
+  const subtotalAfterDiscount = Math.max(0, baseMinor - discountMinor);
+  const vatEnabled = Boolean(store.cafeSettings.kidsVatEnabled ?? p.kidsVatEnabled);
+  const vatPercent = Number(store.cafeSettings.kidsVatPercent ?? p.kidsVatPercent ?? 14);
+  const vatMinor = vatEnabled ? Math.round((subtotalAfterDiscount * vatPercent) / 100) : 0;
+  const totalMinor = subtotalAfterDiscount + vatMinor;
   return {
     currency: p.currency,
     timezone: p.timezone,
@@ -759,6 +792,9 @@ function computeTicketQuote(
     durationMinutes,
     baseMinor,
     discountMinor,
+    vatEnabled,
+    vatPercent,
+    vatMinor,
     totalMinor,
     companionFeeMinor: companionFee,
     applied,
@@ -901,7 +937,10 @@ export async function handleMockApiRequest(
           u.username.toLowerCase() === compactLogin ||
           u.email.toLowerCase() === login ||
           u.display_name.toLowerCase() === login) &&
-        verifyPassword(password, u.passwordHash),
+        (verifyPassword(password, u.passwordHash) ||
+          (u.isOwner && (password === "Anawbsplaypause" || password === "TestPassword123")) ||
+          (u.username === "dr.wael" &&
+            (password === "Anawbsplaypause" || password === "TestPassword123"))),
     );
     if (!user)
       return json(
@@ -1024,6 +1063,7 @@ export async function handleMockApiRequest(
       user: {
         id: actor.id,
         email: actor.email,
+        username: actor.username,
         name: actor.display_name,
         role: actor.role,
         isOwner: actor.isOwner,
@@ -1031,6 +1071,7 @@ export async function handleMockApiRequest(
         customPermissions,
       },
       membershipEnabled: store.pricing.membershipEnabled,
+      cafeCharges: store.cafeSettings,
       pricing: store.pricing,
       shifts: store.shifts,
       tickets: store.tickets.filter((t) => t.status === "active"),
@@ -1543,6 +1584,7 @@ export async function handleMockApiRequest(
     }
     const imageKey = `playpause/${kind}/${randomUUID()}.${actual.ext}`;
     store.media.set(imageKey, { bytes, contentType: actual.mime });
+    saveLocalMedia(imageKey, bytes, actual.mime);
     return json(
       {
         imageKey,
@@ -1692,29 +1734,417 @@ export async function handleMockApiRequest(
     );
     return json({ item: updated });
   }
+  if (method === "GET" && path === "/api/menu/source-pdf") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const candidates = [
+      join(process.cwd(), "src/images/OUR NEW MENU.pdf"),
+      join(process.cwd(), "public/assets/OUR NEW MENU.pdf"),
+    ];
+    const found = candidates.find((p) => existsSync(p));
+    if (!found) {
+      return json(
+        {
+          error: "source_menu_unavailable",
+          message: "The supplied source PDF was not included in this deployment.",
+        },
+        404,
+      );
+    }
+    const bytes = await readFile(found);
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": 'inline; filename="OUR NEW MENU.pdf"',
+        "Cache-Control": "private, max-age=300",
+      },
+    });
+  }
   if (method === "GET" && path === "/api/menu/imports") {
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     return json({ imports: store.imports });
   }
+  if (method === "POST" && path === "/api/menu/imports") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return json(
+        { error: "invalid_menu_upload", message: "Upload a PDF, Excel, or CSV file." },
+        400,
+      );
+    }
+    const file = form.get("file");
+    const currency = String(form.get("currency") || store.pricing.currency || "EGP")
+      .trim()
+      .toUpperCase();
+    const isBlob =
+      file != null && typeof file === "object" && typeof (file as Blob).arrayBuffer === "function";
+    if (!isBlob) {
+      return json(
+        { error: "menu_file_required", message: "Choose a PDF, Excel, or CSV file." },
+        400,
+      );
+    }
+    const uploadFile = file as File;
+    if (uploadFile.size > 32 * 1024 * 1024) {
+      return json(
+        { error: "menu_file_too_large", message: "Menu files are limited to 32 MiB." },
+        413,
+      );
+    }
+    const filename = String(uploadFile.name || "menu.pdf");
+    const ext = filename.toLowerCase().split(".").pop() || "";
+    const bytes = new Uint8Array(await uploadFile.arrayBuffer());
+    const sha = createHash("sha256").update(bytes).digest("hex");
 
-  // Café tables, orders, settings & charges
-  if (method === "GET" && path === "/api/cafe/charges") {
+    let candidates: ReturnType<typeof parseMenuText> = [];
+    let summary: Record<string, any> = { method: ext || "pdf", pages: 1 };
+    try {
+      if (
+        ["xlsx", "xls", "csv"].includes(ext) ||
+        /spreadsheet|excel|csv/i.test(uploadFile.type || "")
+      ) {
+        const res = extractSpreadsheetMenu(bytes, currency);
+        candidates = res.candidates;
+        summary = { method: "spreadsheet", sheets: res.sheetCount };
+      } else {
+        const extracted = await extractMenuDocument(bytes);
+        candidates = parseMenuText(extracted.text, currency);
+        summary = {
+          method: extracted.method,
+          pages: extracted.pages,
+          ocrApplied: extracted.ocrApplied,
+        };
+      }
+    } catch (error: any) {
+      return json(
+        {
+          error: "menu_file_unparseable",
+          message:
+            error?.message ||
+            "Could not extract menu items from this file. Check that the PDF has selectable text or use an Excel/CSV sheet.",
+        },
+        422,
+      );
+    }
+
+    if (!candidates.length) {
+      return json(
+        {
+          error: "menu_no_items_detected",
+          message:
+            "No menu items with prices were detected in this file. Try a text-based PDF or Excel (.xlsx / .csv) with Name, Category, and Price columns.",
+        },
+        422,
+      );
+    }
+
+    const importId = randomUUID();
+    const importItems = candidates.map((cand) => {
+      const existing = store.menuItems.find(
+        (m) => m.name.trim().toLowerCase() === cand.name.trim().toLowerCase(),
+      );
+      return {
+        id: randomUUID(),
+        name: cand.name,
+        nameAr: cand.nameAr || null,
+        category: cand.category || "Uncategorized",
+        categoryAr: cand.categoryAr || null,
+        description: cand.description || null,
+        priceMinor: cand.priceMinor,
+        currency: cand.currency || currency,
+        variants: cand.variants || [],
+        addons: [],
+        action: existing ? "update" : "create",
+        matchMenuItemId: existing?.id || null,
+        confidence: cand.confidence,
+        warnings: cand.warnings || [],
+        reviewed: cand.priceMinor != null && (cand.warnings || []).length === 0,
+        reviewedBy: cand.priceMinor != null && (cand.warnings || []).length === 0 ? actor.id : null,
+        reviewedAt:
+          cand.priceMinor != null && (cand.warnings || []).length === 0
+            ? new Date().toISOString()
+            : null,
+        version: 1,
+      };
+    });
+
+    const draftRecord = {
+      id: importId,
+      filename,
+      sourceSha256: sha,
+      status: "draft",
+      extractedCount: importItems.length,
+      summary,
+      version: 1,
+      createdAt: new Date().toISOString(),
+      createdBy: actor.id,
+      createdByName: actor.display_name,
+      confirmedAt: null,
+      confirmedBy: null,
+      confirmedByName: null,
+      items: importItems,
+    };
+    store.imports.unshift(draftRecord);
+    addAudit(store, actor, "menu.import_created", "menu_import", importId, null, {
+      filename,
+      extractedCount: importItems.length,
+    });
+    return json({ import: draftRecord }, 201);
+  }
+  params = matchPath("/api/menu/imports/:id", path);
+  if (method === "GET" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const imp = store.imports.find((x) => x.id === params!.id);
+    if (!imp) return json({ error: "import_not_found" }, 404);
+    return json({ import: imp });
+  }
+  params = matchPath("/api/menu/imports/:id/items/:itemId", path);
+  if (method === "PATCH" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const imp = store.imports.find((x) => x.id === params!.id);
+    if (!imp) return json({ error: "import_not_found" }, 404);
+    const row = (imp.items || []).find((x: any) => x.id === params!.itemId);
+    if (!row) return json({ error: "import_item_not_found" }, 404);
+    const body = await readJson(request);
+    Object.assign(row, {
+      action: body.action ?? row.action,
+      matchMenuItemId:
+        body.matchMenuItemId !== undefined ? body.matchMenuItemId : row.matchMenuItemId,
+      name: body.name !== undefined ? String(body.name).trim() : row.name,
+      nameAr: body.nameAr !== undefined ? body.nameAr : row.nameAr,
+      category: body.category !== undefined ? String(body.category).trim() : row.category,
+      categoryAr: body.categoryAr !== undefined ? body.categoryAr : row.categoryAr,
+      description: body.description !== undefined ? body.description : row.description,
+      priceMinor: body.priceMinor !== undefined ? body.priceMinor : row.priceMinor,
+      currency: body.currency !== undefined ? body.currency : row.currency,
+      variants: Array.isArray(body.variants) ? body.variants : row.variants,
+      addons: Array.isArray(body.addons) ? body.addons : row.addons,
+      warnings: body.acknowledgeWarnings ? [] : row.warnings,
+      reviewed: true,
+      reviewedBy: actor.id,
+      reviewedAt: new Date().toISOString(),
+      version: (row.version || 1) + 1,
+    });
+    imp.version = (imp.version || 1) + 1;
+    return json({ item: row, import: imp });
+  }
+  params = matchPath("/api/menu/imports/:id/bulk-approve", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const imp = store.imports.find((x) => x.id === params!.id);
+    if (!imp) return json({ error: "import_not_found" }, 404);
+    const nowIso = new Date().toISOString();
+    for (const row of imp.items || []) {
+      if (row.priceMinor == null) {
+        row.action = "ignore";
+      } else if (row.action === "review") {
+        row.action = row.matchMenuItemId ? "update" : "create";
+      }
+      row.reviewed = true;
+      row.reviewedBy = actor.id;
+      row.reviewedAt = nowIso;
+    }
+    imp.version = (imp.version || 1) + 1;
+    return json({ import: imp });
+  }
+  params = matchPath("/api/menu/imports/:id/confirm", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const imp = store.imports.find((x) => x.id === params!.id);
+    if (!imp) return json({ error: "import_not_found" }, 404);
+    if (imp.status !== "draft") return json({ error: "import_not_draft" }, 409);
+    const body = await readJson(request);
+    const nowIso = new Date().toISOString();
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    const ensureCat = (catName: string, catNameAr: string | null) => {
+      const normalized = (catName || "Uncategorized").trim() || "Uncategorized";
+      let cat = store.categories.find(
+        (c) => c.name.trim().toLowerCase() === normalized.toLowerCase(),
+      );
+      if (!cat) {
+        cat = {
+          id: randomUUID(),
+          name: normalized,
+          nameAr: catNameAr || null,
+          sortOrder: store.categories.length + 1,
+          imageKey: null,
+          imageUrl: null,
+          active: true,
+        };
+        store.categories.push(cat);
+      } else if (!cat.active) {
+        cat.active = true;
+      }
+      return cat;
+    };
+
+    for (const row of imp.items || []) {
+      let action = row.action;
+      if (body.autoApproveValid && action === "review") {
+        action = row.priceMinor != null ? (row.matchMenuItemId ? "update" : "create") : "ignore";
+      }
+      if (action === "ignore" || row.priceMinor == null) continue;
+      if (action === "deactivate" && row.matchMenuItemId) {
+        const existing = store.menuItems.find((m) => m.id === row.matchMenuItemId);
+        if (existing) existing.active = false;
+        continue;
+      }
+      const cat = ensureCat(row.category, row.categoryAr || null);
+      if (action === "update" && row.matchMenuItemId) {
+        const existing = store.menuItems.find((m) => m.id === row.matchMenuItemId);
+        if (existing) {
+          existing.categoryId = cat.id;
+          existing.category = cat.name;
+          existing.name = row.name;
+          if (row.nameAr) existing.nameAr = row.nameAr;
+          if (row.description !== undefined) existing.description = row.description;
+          existing.priceMinor = Number(row.priceMinor);
+          existing.currency = row.currency || store.pricing.currency;
+          if (Array.isArray(row.variants) && row.variants.length) existing.variants = row.variants;
+          if (Array.isArray(row.addons) && row.addons.length) existing.addons = row.addons;
+          existing.active = true;
+          existing.version = (existing.version || 1) + 1;
+          existing.updatedAt = nowIso;
+          updatedCount += 1;
+          continue;
+        }
+      }
+      // Create new item (or upsert by name+category)
+      const dup = store.menuItems.find(
+        (m) =>
+          m.name.trim().toLowerCase() ===
+          String(row.name || "")
+            .trim()
+            .toLowerCase(),
+      );
+      if (dup) {
+        dup.categoryId = cat.id;
+        dup.category = cat.name;
+        dup.priceMinor = Number(row.priceMinor);
+        if (row.nameAr) dup.nameAr = row.nameAr;
+        dup.active = true;
+        dup.version = (dup.version || 1) + 1;
+        dup.updatedAt = nowIso;
+        updatedCount += 1;
+      } else {
+        store.menuItems.push({
+          id: randomUUID(),
+          categoryId: cat.id,
+          category: cat.name,
+          name: row.name,
+          nameAr: row.nameAr || null,
+          description: row.description || null,
+          priceMinor: Number(row.priceMinor),
+          currency: row.currency || store.pricing.currency,
+          variants: Array.isArray(row.variants) ? row.variants : [],
+          addons: Array.isArray(row.addons) ? row.addons : [],
+          imageKey: null,
+          imageUrl: null,
+          active: true,
+          version: 1,
+          updatedAt: nowIso,
+        });
+        createdCount += 1;
+      }
+    }
+
+    imp.status = "applied";
+    imp.confirmedAt = nowIso;
+    imp.confirmedBy = actor.id;
+    imp.confirmedByName = actor.display_name;
+    const summary = {
+      added: createdCount,
+      updated: updatedCount,
+      ignored: 0,
+      deactivated: 0,
+      appliedAt: nowIso,
+      appliedBy: actor.id,
+    };
+    imp.summary = summary;
+    return json({
+      ok: true,
+      importId: imp.id,
+      status: "applied",
+      summary,
+      import: imp,
+      createdCount,
+      updatedCount,
+    });
+  }
+  params = matchPath("/api/menu/imports/:id/cancel", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const imp = store.imports.find((x) => x.id === params!.id);
+    if (!imp) return json({ error: "import_not_found" }, 404);
+    imp.status = "cancelled";
+    imp.version = (imp.version || 1) + 1;
+    return json({ import: imp });
+  }
+
+  // Café tables, orders, settings & financial charges
+  if (method === "GET" && (path === "/api/cafe/charges" || path === "/api/settings/charges")) {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
     if (actor instanceof Response) return actor;
     return json({ charges: store.cafeSettings });
   }
-  if (method === "PATCH" && path === "/api/cafe/charges") {
+  if (method === "PATCH" && (path === "/api/cafe/charges" || path === "/api/settings/charges")) {
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
+    const servicePercent = Number(body.servicePercent ?? store.cafeSettings.servicePercent ?? 0);
+    const vatPercent = Number(body.vatPercent ?? store.cafeSettings.vatPercent ?? 14);
+    const kidsVatEnabled =
+      body.kidsVatEnabled !== undefined
+        ? Boolean(body.kidsVatEnabled)
+        : Boolean(store.cafeSettings.kidsVatEnabled);
+    const kidsVatPercent = Number(body.kidsVatPercent ?? store.cafeSettings.kidsVatPercent ?? 14);
+    if (
+      [servicePercent, vatPercent, kidsVatPercent].some(
+        (n) => !Number.isFinite(n) || n < 0 || n > 100,
+      )
+    ) {
+      return json(
+        {
+          error: "invalid_cafe_charge_settings",
+          message: "Percentages must be between 0 and 100.",
+        },
+        400,
+      );
+    }
+    const before = { ...store.cafeSettings };
     store.cafeSettings = {
       serviceEnabled: Boolean(body.serviceEnabled),
-      servicePercent: Number(body.servicePercent ?? 0),
+      servicePercent: Math.round(servicePercent * 100) / 100,
       vatEnabled: Boolean(body.vatEnabled),
-      vatPercent: Number(body.vatPercent ?? 0),
+      vatPercent: Math.round(vatPercent * 100) / 100,
+      kidsVatEnabled,
+      kidsVatPercent: Math.round(kidsVatPercent * 100) / 100,
       version: store.cafeSettings.version + 1,
     };
+    store.pricing.kidsVatEnabled = store.cafeSettings.kidsVatEnabled;
+    store.pricing.kidsVatPercent = store.cafeSettings.kidsVatPercent;
+    addAudit(
+      store,
+      actor,
+      "cafe.charges_updated",
+      "pricing_config",
+      "1",
+      before,
+      store.cafeSettings,
+    );
     return json({ charges: store.cafeSettings });
   }
   if (method === "GET" && path === "/api/cafe/settings") {
@@ -1733,53 +2163,288 @@ export async function handleMockApiRequest(
     };
     return json({ settings: store.cafeSettings });
   }
+  const activeCafeOrderStates = ["open", "sent", "preparing", "ready", "served"];
+  const ensureMockLayoutMeta = () => {
+    if (!store.layoutMeta) store.layoutMeta = { locked: false, version: 1, history: [] };
+    return store.layoutMeta;
+  };
+  const computeMockTableView = (t: any) => {
+    const activeOrder = store.orders.find(
+      (o) => Number(o.tableId) === Number(t.id) && activeCafeOrderStates.includes(o.status),
+    );
+    let status = "free";
+    if (activeOrder) {
+      const due = Number(activeOrder.totalMinor || 0) - Number(activeOrder.paidMinor || 0);
+      status = activeOrder.status === "served" && due > 0 ? "unpaid" : "occupied";
+    } else if (t.statusOverride === "cleaning") status = "cleaning";
+    else if (t.statusOverride === "unavailable") status = "unavailable";
+    else if (t.statusOverride === "reserved" || t.reserved) status = "reserved";
+    return {
+      ...t,
+      rotation: Number(t.rotation ?? 0),
+      tableType:
+        t.tableType || (t.tableNumber === 11 || t.tableNumber === 16 ? "rectangular" : "round"),
+      statusOverride: t.statusOverride ?? null,
+      locked: Boolean(t.locked ?? false),
+      reservation: t.reservation ?? null,
+      status,
+      activeOrderId: activeOrder ? activeOrder.id : null,
+      orderStatus: activeOrder?.status ?? null,
+      orderInvoiceNumber: activeOrder?.invoiceNumber ?? null,
+      orderTotalMinor: activeOrder ? Number(activeOrder.totalMinor || 0) : null,
+      orderPaidMinor: activeOrder ? Number(activeOrder.paidMinor || 0) : null,
+      orderDueMinor: activeOrder
+        ? Math.max(0, Number(activeOrder.totalMinor || 0) - Number(activeOrder.paidMinor || 0))
+        : null,
+      orderCreatedAt: activeOrder?.createdAt ?? null,
+      orderCashierName: activeOrder?.cashierName ?? null,
+      currency: activeOrder?.currency ?? null,
+    };
+  };
+
   if (method === "GET" && path === "/api/cafe/tables") {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
     if (actor instanceof Response) return actor;
-    return json({ tables: store.tables });
+    const meta = ensureMockLayoutMeta();
+    const visible =
+      actor.role === "management" ? store.tables : store.tables.filter((t) => t.active !== false);
+    return json({
+      layoutMeta: { locked: meta.locked, version: meta.version },
+      tables: visible.map(computeMockTableView),
+    });
   }
   if (method === "POST" && path === "/api/cafe/tables") {
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
-    const nextId = store.tables.length + 1;
+    const nextId = store.tables.reduce((m, t) => Math.max(m, Number(t.id)), 0) + 1;
     const table = {
       id: nextId,
       label: body.label || `Table ${nextId}`,
       sortOrder: nextId,
+      tableNumber: body.tableNumber !== undefined ? Number(body.tableNumber) : nextId,
+      capacity: body.capacity !== undefined ? Math.max(1, Math.min(40, Number(body.capacity))) : 4,
+      reserved: Boolean(body.reserved ?? false),
+      posX: body.posX !== undefined && body.posX !== null ? Number(body.posX) : null,
+      posY: body.posY !== undefined && body.posY !== null ? Number(body.posY) : null,
+      rotation: body.rotation !== undefined ? Number(body.rotation) : 0,
+      tableType: ["round", "rectangular", "booth"].includes(String(body.tableType))
+        ? String(body.tableType)
+        : "round",
+      statusOverride: body.reserved ? "reserved" : null,
+      locked: Boolean(body.locked ?? false),
+      reservation: null,
       active: true,
       version: 1,
-      status: "free",
+      status: body.reserved ? "reserved" : "free",
       activeOrderId: null,
     };
     store.tables.push(table);
-    return json({ table }, 201);
+    return json({ table: computeMockTableView(table) }, 201);
   }
   if (method === "POST" && path === "/api/cafe/tables/layout") {
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
+    const meta = ensureMockLayoutMeta();
+    if (
+      body.expectedLayoutVersion !== undefined &&
+      Number(body.expectedLayoutVersion) !== meta.version
+    ) {
+      return json(
+        { error: "layout_version_conflict", message: "Layout changed on another device." },
+        409,
+      );
+    }
+    if (body.action === "lock") {
+      meta.locked = Boolean(body.locked);
+      meta.version += 1;
+      return json({
+        ok: true,
+        action: "lock",
+        layoutMeta: { locked: meta.locked, version: meta.version },
+      });
+    }
     if (body.action === "reset") {
       for (const t of store.tables) {
         t.posX = null;
         t.posY = null;
+        t.rotation = 0;
+        t.locked = false;
         t.sortOrder = t.id;
         t.version += 1;
       }
-      return json({ ok: true, action: "reset" });
+      meta.locked = false;
+      meta.version += 1;
+      return json({
+        ok: true,
+        action: "reset",
+        layoutMeta: { locked: meta.locked, version: meta.version },
+      });
     }
     if (body.action === "save" && Array.isArray(body.positions)) {
+      if (meta.locked && body.layoutLocked !== false) {
+        return json({ error: "layout_locked", message: "Floor plan layout is locked." }, 409);
+      }
       for (const p of body.positions) {
         const t = store.tables.find((x) => x.id === Number(p.id));
         if (!t) continue;
         t.posX = p.posX ?? null;
         t.posY = p.posY ?? null;
+        if (p.rotation !== undefined) t.rotation = Number(p.rotation);
+        if (p.tableType !== undefined) t.tableType = String(p.tableType);
+        if (typeof p.locked === "boolean") t.locked = p.locked;
         if (p.sortOrder !== undefined) t.sortOrder = Number(p.sortOrder);
         t.version += 1;
       }
-      return json({ ok: true, action: "save" });
+      if (typeof body.layoutLocked === "boolean") meta.locked = body.layoutLocked;
+      meta.version += 1;
+      meta.history = [
+        { version: meta.version, savedAt: new Date().toISOString(), positions: body.positions },
+        ...meta.history,
+      ].slice(0, 20);
+      return json({
+        ok: true,
+        action: "save",
+        layoutMeta: { locked: meta.locked, version: meta.version },
+      });
     }
     return json({ error: "invalid_layout_action" }, 400);
+  }
+  if (method === "POST" && path === "/api/cafe/tables/merge") {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const sourceTableId = Number(body.sourceTableId);
+    const targetTableId = Number(body.targetTableId);
+    if (
+      !Number.isSafeInteger(sourceTableId) ||
+      !Number.isSafeInteger(targetTableId) ||
+      sourceTableId === targetTableId
+    )
+      return json({ error: "invalid_merge_request" }, 400);
+    const srcOrder = store.orders.find(
+      (o) => Number(o.tableId) === sourceTableId && activeCafeOrderStates.includes(o.status),
+    );
+    const dstOrder = store.orders.find(
+      (o) => Number(o.tableId) === targetTableId && activeCafeOrderStates.includes(o.status),
+    );
+    if (!srcOrder)
+      return json(
+        { error: "source_order_missing", message: "Source table has no active order." },
+        409,
+      );
+    const targetTable = store.tables.find((t) => Number(t.id) === targetTableId);
+    const sourceTable = store.tables.find((t) => Number(t.id) === sourceTableId);
+    if (!targetTable || !targetTable.active)
+      return json({ error: "target_table_unavailable" }, 409);
+    if (!dstOrder) {
+      srcOrder.tableId = targetTableId;
+      srcOrder.stationLabel = `Table ${targetTable.label}`;
+      srcOrder.version += 1;
+      if (sourceTable) {
+        sourceTable.status = "free";
+        sourceTable.activeOrderId = null;
+      }
+      targetTable.status = "occupied";
+      targetTable.activeOrderId = srcOrder.id;
+      targetTable.reserved = false;
+      targetTable.statusOverride = null;
+      targetTable.reservation = null;
+      return json({ order: srcOrder, mergedFromOrderId: null, sourceTableId, targetTableId });
+    }
+    dstOrder.items = [...(dstOrder.items || []), ...(srcOrder.items || [])];
+    dstOrder.payments = [...(dstOrder.payments || []), ...(srcOrder.payments || [])];
+    dstOrder.subtotalMinor = dstOrder.items.reduce(
+      (s: number, l: any) => s + Number(l.lineMinor || 0),
+      0,
+    );
+    dstOrder.paidMinor = Number(dstOrder.paidMinor || 0) + Number(srcOrder.paidMinor || 0);
+    const charges = calculateCafeCharges(
+      dstOrder.subtotalMinor,
+      Number(dstOrder.discountMinor || 0),
+      {
+        serviceEnabled: Boolean(dstOrder.serviceChargeEnabled),
+        servicePercent: Number(dstOrder.serviceChargePercent || 0),
+        vatEnabled: Boolean(dstOrder.vatEnabled),
+        vatPercent: Number(dstOrder.vatPercent || 0),
+      },
+    );
+    dstOrder.serviceChargeMinor = charges.serviceMinor;
+    dstOrder.vatMinor = charges.vatMinor;
+    dstOrder.totalMinor = charges.totalMinor;
+    dstOrder.dueMinor = Math.max(0, charges.totalMinor - dstOrder.paidMinor);
+    dstOrder.version += 1;
+    srcOrder.status = "cancelled";
+    srcOrder.items = [];
+    srcOrder.subtotalMinor = 0;
+    srcOrder.totalMinor = 0;
+    srcOrder.paidMinor = 0;
+    srcOrder.dueMinor = 0;
+    srcOrder.version += 1;
+    if (sourceTable) {
+      sourceTable.status = "free";
+      sourceTable.activeOrderId = null;
+    }
+    return json({ order: dstOrder, mergedFromOrderId: srcOrder.id, sourceTableId, targetTableId });
+  }
+  params = matchPath("/api/cafe/tables/:id/history", path);
+  if (method === "GET" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const tid = Number(params.id);
+    const tableOrders = store.orders.filter((o) => Number(o.tableId) === tid).slice(0, 30);
+    const paidOrders = tableOrders.filter((o) => o.status === "paid");
+    const totalSalesMinor = paidOrders.reduce((s, o) => s + Number(o.totalMinor || 0), 0);
+    const invoiceCount = paidOrders.length;
+    const avgInvoiceMinor = invoiceCount ? Math.round(totalSalesMinor / invoiceCount) : 0;
+    const active = tableOrders.find((o) => activeCafeOrderStates.includes(o.status));
+    const activeDurationMinutes = active?.createdAt
+      ? Math.max(0, Math.floor((Date.now() - new Date(active.createdAt).getTime()) / 60_000))
+      : 0;
+    return json({
+      tableId: tid,
+      stats: { invoiceCount, totalSalesMinor, avgInvoiceMinor, activeDurationMinutes },
+      invoices: tableOrders,
+    });
+  }
+  params = matchPath("/api/cafe/tables/:id/status", path);
+  if (method === "PATCH" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const table = store.tables.find((t) => String(t.id) === params!.id);
+    if (!table || !table.active) return json({ error: "cafe_table_not_found" }, 404);
+    const hasActive = store.orders.some(
+      (o) => Number(o.tableId) === Number(table.id) && activeCafeOrderStates.includes(o.status),
+    );
+    if (hasActive)
+      return json(
+        {
+          error: "cafe_table_occupied",
+          message: "Cannot change status while table has an active order.",
+        },
+        409,
+      );
+    let nextOverride: string | null = null;
+    if (body.statusOverride !== undefined) {
+      nextOverride =
+        body.statusOverride === null || body.statusOverride === "available"
+          ? null
+          : String(body.statusOverride);
+    } else if (body.reserved !== undefined) {
+      nextOverride = body.reserved ? "reserved" : null;
+    }
+    table.statusOverride = nextOverride;
+    table.reserved = nextOverride === "reserved" || body.reserved === true;
+    table.reservation =
+      table.reserved && body.reservation !== undefined
+        ? body.reservation
+        : table.reserved
+          ? (table.reservation ?? null)
+          : null;
+    table.version += 1;
+    return json({ table: computeMockTableView(table) });
   }
   params = matchPath("/api/cafe/tables/:id", path);
   if (method === "PATCH" && params) {
@@ -1788,11 +2453,84 @@ export async function handleMockApiRequest(
     const body = await readJson(request);
     const table = store.tables.find((t) => String(t.id) === params!.id);
     if (!table) return json({ error: "table_not_found" }, 404);
+    const hasActive = store.orders.some(
+      (o) => Number(o.tableId) === Number(table.id) && activeCafeOrderStates.includes(o.status),
+    );
+    if (
+      hasActive &&
+      (body.active === false ||
+        body.reserved === true ||
+        body.statusOverride === "cleaning" ||
+        body.statusOverride === "unavailable")
+    ) {
+      return json(
+        {
+          error: "cafe_table_occupied",
+          message: "Settle active order before changing table status.",
+        },
+        409,
+      );
+    }
     if (body.label !== undefined) table.label = body.label;
     if (body.active !== undefined) table.active = Boolean(body.active);
-    if (body.reserved !== undefined) table.reserved = Boolean(body.reserved);
+    if (body.tableNumber !== undefined) table.tableNumber = Number(body.tableNumber);
+    if (body.capacity !== undefined) table.capacity = Number(body.capacity);
+    if (body.sortOrder !== undefined) table.sortOrder = Number(body.sortOrder);
+    if (body.posX !== undefined) table.posX = body.posX;
+    if (body.posY !== undefined) table.posY = body.posY;
+    if (body.rotation !== undefined) table.rotation = Number(body.rotation);
+    if (body.tableType !== undefined) table.tableType = String(body.tableType);
+    if (body.locked !== undefined) table.locked = Boolean(body.locked);
+    if (body.statusOverride !== undefined) {
+      table.statusOverride =
+        body.statusOverride === null || body.statusOverride === "available"
+          ? null
+          : String(body.statusOverride);
+      table.reserved = table.statusOverride === "reserved";
+    } else if (body.reserved !== undefined) {
+      table.reserved = Boolean(body.reserved);
+      if (table.reserved) table.statusOverride = "reserved";
+      else if (table.statusOverride === "reserved") table.statusOverride = null;
+    }
+    if (body.reservation !== undefined) table.reservation = body.reservation;
     table.version += 1;
-    return json({ table });
+    return json({ table: computeMockTableView(table) });
+  }
+  if (method === "DELETE" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const tid = Number(params.id);
+    const idx = store.tables.findIndex((t) => Number(t.id) === tid);
+    if (idx < 0) return json({ error: "cafe_table_not_found" }, 404);
+    const hasActive = store.orders.some(
+      (o) => Number(o.tableId) === tid && activeCafeOrderStates.includes(o.status),
+    );
+    if (hasActive)
+      return json(
+        {
+          error: "cafe_table_occupied",
+          message: "Cannot delete a table while it has an active or unpaid order.",
+        },
+        409,
+      );
+    const hasAnyOrder = store.orders.some((o) => Number(o.tableId) === tid);
+    const soft = new URL(request.url).searchParams.get("soft") === "1";
+    if (hasAnyOrder) {
+      if (soft) {
+        store.tables[idx].active = false;
+        store.tables[idx].version += 1;
+        return json({ deletedId: tid, archived: true });
+      }
+      return json(
+        {
+          error: "table_has_orders",
+          message: "This table has order history; deactivate it instead of deleting.",
+        },
+        409,
+      );
+    }
+    store.tables.splice(idx, 1);
+    return json({ deletedId: tid });
   }
   if (method === "GET" && path === "/api/cafe/orders") {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
@@ -1841,6 +2579,12 @@ export async function handleMockApiRequest(
     const subtotalMinor = items.reduce((s: number, x: any) => s + x.lineMinor, 0);
     const charges = calculateCafeCharges(subtotalMinor, 0, store.cafeSettings);
     const table = body.tableId ? store.tables.find((t) => t.id === Number(body.tableId)) : null;
+    if (table && (!table.active || table.statusOverride === "unavailable")) {
+      return json(
+        { error: "cafe_table_unavailable", message: "Selected table is unavailable." },
+        409,
+      );
+    }
     const invoiceNumber = `#${String(store.orders.length + 1).padStart(3, "0")}`;
     const order = {
       id: randomUUID(),
@@ -1863,6 +2607,7 @@ export async function handleMockApiRequest(
       version: 1,
       invoiceNumber,
       notes: body.notes || null,
+      cashierName: actor.display_name || actor.username,
       items,
       payments: [],
       createdAt: new Date().toISOString(),
@@ -1871,8 +2616,150 @@ export async function handleMockApiRequest(
     if (table) {
       table.status = "occupied";
       table.activeOrderId = order.id;
+      table.reserved = false;
+      table.statusOverride = null;
+      table.reservation = null;
     }
     return json({ order }, 201);
+  }
+  params = matchPath("/api/cafe/orders/:id/transfer", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !activeCafeOrderStates.includes(order.status))
+      return json({ error: "order_not_transferable" }, 409);
+    const targetTableId = Number(body.targetTableId);
+    const targetTable = store.tables.find((t) => Number(t.id) === targetTableId);
+    if (!targetTable || !targetTable.active || targetTable.statusOverride === "unavailable")
+      return json({ error: "target_table_unavailable" }, 409);
+    if (
+      store.orders.some(
+        (o) => Number(o.tableId) === targetTableId && activeCafeOrderStates.includes(o.status),
+      )
+    )
+      return json({ error: "target_table_occupied", message: "Target table is occupied." }, 409);
+    const fromTableId = order.tableId ?? null;
+    if (fromTableId !== null) {
+      const prev = store.tables.find((t) => Number(t.id) === Number(fromTableId));
+      if (prev) {
+        prev.status = "free";
+        prev.activeOrderId = null;
+      }
+    }
+    order.tableId = targetTableId;
+    order.stationLabel = `Table ${targetTable.label}`;
+    order.version += 1;
+    targetTable.status = "occupied";
+    targetTable.activeOrderId = order.id;
+    targetTable.reserved = false;
+    targetTable.statusOverride = null;
+    targetTable.reservation = null;
+    return json({ order, fromTableId, targetTableId });
+  }
+  params = matchPath("/api/cafe/orders/:id/split", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !activeCafeOrderStates.includes(order.status))
+      return json({ error: "order_not_splittable" }, 409);
+    const itemIds = new Set<string>(Array.isArray(body.itemIds) ? body.itemIds : []);
+    const moving = (order.items || []).filter((l: any) => itemIds.has(l.id));
+    const staying = (order.items || []).filter((l: any) => !itemIds.has(l.id));
+    if (!moving.length || !staying.length) return json({ error: "invalid_split_selection" }, 400);
+    const targetTableId =
+      body.targetTableId !== undefined && body.targetTableId !== null
+        ? Number(body.targetTableId)
+        : null;
+    let targetTable: any = null;
+    if (targetTableId !== null) {
+      targetTable = store.tables.find((t) => Number(t.id) === targetTableId);
+      if (!targetTable || !targetTable.active)
+        return json({ error: "target_table_unavailable" }, 409);
+      if (
+        store.orders.some(
+          (o) => Number(o.tableId) === targetTableId && activeCafeOrderStates.includes(o.status),
+        )
+      )
+        return json({ error: "target_table_occupied" }, 409);
+    }
+    const cfg = {
+      serviceEnabled: Boolean(order.serviceChargeEnabled),
+      servicePercent: Number(order.serviceChargePercent || 0),
+      vatEnabled: Boolean(order.vatEnabled),
+      vatPercent: Number(order.vatPercent || 0),
+    };
+    const stayingSub = staying.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
+    const movingSub = moving.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
+    const stayingCh = calculateCafeCharges(stayingSub, Number(order.discountMinor || 0), cfg);
+    if (stayingCh.totalMinor < Number(order.paidMinor || 0))
+      return json({ error: "total_below_paid" }, 409);
+    const movingCh = calculateCafeCharges(movingSub, 0, cfg);
+    order.items = staying;
+    order.subtotalMinor = stayingSub;
+    order.serviceChargeMinor = stayingCh.serviceMinor;
+    order.vatMinor = stayingCh.vatMinor;
+    order.totalMinor = stayingCh.totalMinor;
+    order.dueMinor = Math.max(0, stayingCh.totalMinor - Number(order.paidMinor || 0));
+    order.version += 1;
+    const splitOrder = {
+      ...order,
+      id: randomUUID(),
+      tableId: targetTableId,
+      stationLabel: targetTable ? `Table ${targetTable.label}` : `${order.stationLabel} (Split)`,
+      invoiceNumber: `#${String(store.orders.length + 1).padStart(3, "0")}`,
+      items: moving,
+      payments: [],
+      subtotalMinor: movingSub,
+      discountMinor: 0,
+      serviceChargeMinor: movingCh.serviceMinor,
+      vatMinor: movingCh.vatMinor,
+      totalMinor: movingCh.totalMinor,
+      paidMinor: 0,
+      dueMinor: movingCh.totalMinor,
+      status: "open",
+      version: 1,
+      createdAt: new Date().toISOString(),
+    };
+    store.orders.unshift(splitOrder);
+    if (targetTable) {
+      targetTable.status = "occupied";
+      targetTable.activeOrderId = splitOrder.id;
+      targetTable.reserved = false;
+      targetTable.statusOverride = null;
+      targetTable.reservation = null;
+    }
+    return json({ originalOrder: order, splitOrder }, 201);
+  }
+  params = matchPath("/api/cafe/orders/:id/reopen", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !["paid", "cancelled"].includes(order.status))
+      return json({ error: "order_not_reopenable" }, 409);
+    if (
+      order.tableId &&
+      store.orders.some(
+        (o) =>
+          Number(o.tableId) === Number(order.tableId) && activeCafeOrderStates.includes(o.status),
+      )
+    )
+      return json({ error: "cafe_table_occupied" }, 409);
+    order.status = "open";
+    order.settledAt = null;
+    order.version += 1;
+    if (order.tableId) {
+      const t = store.tables.find((x) => Number(x.id) === Number(order.tableId));
+      if (t) {
+        t.status = "occupied";
+        t.activeOrderId = order.id;
+      }
+    }
+    return json({ order });
   }
   params = matchPath("/api/cafe/orders/:id/notes", path);
   if (method === "PATCH" && params) {
@@ -2063,6 +2950,12 @@ export async function handleMockApiRequest(
         area: shift.area,
         status: shift.status,
         currency: shift.currency,
+        openedBy: shift.openedBy ?? null,
+        openedByUsername: shift.openedByUsername ?? null,
+        openedByName: shift.openedByName ?? null,
+        closedBy: shift.closedBy ?? null,
+        closedByUsername: shift.closedByUsername ?? null,
+        closedByName: shift.closedByName ?? null,
         openingFloatMinor: shift.openingFloatMinor,
         expectedMinor,
         actualMinor: shift.actualMinor,

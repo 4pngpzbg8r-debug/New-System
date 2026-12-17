@@ -31,7 +31,7 @@ const navMenuArtwork = "/assets/nav-menu-transparent.png";
 const navDashboardArtwork = "/assets/nav-dashboard-transparent.png";
 const navAuditArtwork = "/assets/nav-audit-transparent.png";
 
-export const cafeFloorPlanImage = "/assets/aistudio/IMG_9924_8fdaa007.jpeg";
+export const cafeFloorPlanImage = "/assets/cafe-floorplan-hd.webp";
 
 const iconPricing = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__1__1f82a625.png";
 const iconTeam = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__3__4486302c.png";

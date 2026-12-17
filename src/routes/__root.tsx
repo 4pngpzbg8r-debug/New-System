@@ -119,6 +119,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32x32.png" },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
       { rel: "shortcut icon", href: "/favicon.ico" },
+      { rel: "preload", as: "image", href: "/assets/cafe-floorplan-hd.webp" },
       {
         rel: "preconnect",
         href: "https://fonts.googleapis.com",

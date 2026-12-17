@@ -5918,6 +5918,7 @@ html.dark .kids-reg-summary-rows strong {
   display: grid;
   gap: 16px;
   min-width: 0;
+  max-width: 100%;
 }
 .kids-sessions-card,
 .kids-timeline-card {
@@ -5929,27 +5930,37 @@ html.dark .kids-reg-summary-rows strong {
   display: grid;
   gap: 12px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .kids-session-cards {
   display: grid;
   gap: 8px;
-  max-height: 330px;
+  max-height: 360px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-inline-end: 2px;
   scrollbar-width: thin;
+  min-width: 0;
+  max-width: 100%;
 }
 .kids-session-row {
   display: grid;
   grid-template-columns:
-    minmax(145px, 1.3fr) minmax(100px, 0.9fr) minmax(105px, 0.9fr)
+    minmax(0, 1.45fr) minmax(0, 0.9fr) minmax(0, 0.9fr)
     auto auto auto;
   align-items: center;
-  gap: 10px;
-  padding: 10px 13px;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 15px;
   border: 1px solid var(--border);
   background: var(--surface-2);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   transition:
     transform 0.14s ease,
     border-color 0.14s ease,
@@ -6072,20 +6083,26 @@ html.dark .kids-reg-summary-rows strong {
   display: flex;
   gap: 10px;
   overflow-x: auto;
+  overflow-y: hidden;
   padding: 2px 2px 6px;
   scrollbar-width: thin;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .kids-timeline-mini-card {
-  flex: 0 0 132px;
+  flex: 0 0 126px;
   display: grid;
   justify-items: center;
   gap: 4px;
-  padding: 11px 9px;
+  padding: 10px 8px;
   border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   cursor: pointer;
   text-align: center;
+  min-width: 0;
+  box-sizing: border-box;
   transition:
     transform 0.16s ease,
     box-shadow 0.16s ease;
@@ -6140,15 +6157,20 @@ html.dark .kids-reg-summary-rows strong {
   background: linear-gradient(180deg, #f6efe2 0%, #efe6d8 100%);
   padding: 10px 0 12px;
   scrollbar-width: thin;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
 }
 html.dark .kids-timeline-viewport {
   background: #171a22;
 }
 .kids-timeline-canvas {
   position: relative;
-  min-width: 960px;
+  min-width: 760px;
   width: 100%;
   padding-inline: 16px;
+  box-sizing: border-box;
 }
 .kids-timeline-axis {
   position: relative;
@@ -7519,8 +7541,14 @@ html[dir="rtl"] .cafe-pos-main-split {
   grid-template-columns: minmax(340px, 390px) minmax(0, 1fr);
   grid-template-areas: "invoice menu";
 }
-.cafe-menu-panel {
+.cafe-pos-primary-col {
   grid-area: menu;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+.cafe-menu-panel {
   padding: 14px 16px;
   border-radius: 22px;
   border: 1px solid var(--border);
@@ -10897,15 +10925,24 @@ html.dark .pp-topbar {
    ============================================================================ */
 .kids-pos-split {
   display: grid;
-  grid-template-columns: minmax(430px, 505px) minmax(0, 1fr);
+  grid-template-columns: minmax(350px, 425px) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
+  min-width: 0;
+  max-width: 100%;
+}
+.kids-pos-split > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .kids-reg-card {
   background: var(--pp-card-grad, var(--surface));
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
   padding: 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .kids-reg-card .control,
 .kids-reg-card input:not([type="checkbox"]),
@@ -10916,46 +10953,70 @@ html.dark .pp-topbar {
   box-shadow: var(--input-inset);
 }
 
-/* Large Tactile 3D ±30 min Duration Stepper */
+/* High-Contrast Tactile 3D ±30 min Duration Stepper */
 .kids-duration-stepper {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) 48px;
   align-items: center;
-  gap: 8px;
-  padding: 6px;
+  gap: 10px;
+  padding: 7px;
   border-radius: 16px;
-  background: var(--input);
-  border: 1px solid var(--border-control);
-  box-shadow: var(--input-inset);
+  background: linear-gradient(180deg, #eef4ff 0%, #e4ecfb 100%);
+  border: 1.5px solid #bfd3f8;
+  box-shadow: inset 0 1px 3px rgba(20, 70, 184, 0.08);
+}
+html.dark .kids-duration-stepper {
+  background: linear-gradient(180deg, #121b2f 0%, #0d1424 100%);
+  border-color: rgba(96, 165, 250, 0.34);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 .kids-duration-step-btn {
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   border-radius: 13px;
-  border: 1px solid var(--border);
-  background: var(--pp-card-grad, var(--surface));
-  color: var(--primary);
+  border: 0;
   font-size: 1.35rem;
   font-weight: 900;
   display: grid;
   place-items: center;
   cursor: pointer;
-  box-shadow: var(--shadow-small);
   transition:
     transform 0.13s ease,
     box-shadow 0.15s ease,
-    background 0.15s ease,
-    color 0.15s ease;
+    filter 0.15s ease,
+    opacity 0.15s ease;
+}
+.kids-duration-step-btn.is-minus {
+  background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 14px -4px rgba(225, 29, 72, 0.48);
+}
+.kids-duration-step-btn.is-plus {
+  background: linear-gradient(135deg, #145bff 0%, #0d3fc7 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 14px -4px rgba(20, 91, 255, 0.48);
+}
+html.dark .kids-duration-step-btn.is-minus {
+  background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px -4px rgba(244, 63, 94, 0.5);
+}
+html.dark .kids-duration-step-btn.is-plus {
+  background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px -4px rgba(59, 130, 246, 0.52);
 }
 .kids-duration-step-btn:hover:not(:disabled) {
-  background: var(--primary);
-  color: #ffffff;
-  border-color: var(--primary);
+  filter: brightness(1.08);
   transform: translateY(-1px);
 }
 .kids-duration-step-btn:active:not(:disabled) {
-  transform: scale(0.95);
-  box-shadow: var(--clay-inset);
+  transform: scale(0.94);
+}
+.kids-duration-step-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 .kids-duration-display {
   display: flex;
@@ -10963,19 +11024,34 @@ html.dark .pp-topbar {
   align-items: center;
   justify-content: center;
   text-align: center;
-  line-height: 1.15;
-  padding: 2px 4px;
+  line-height: 1.2;
+  padding: 5px 8px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(20, 91, 255, 0.16);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+html.dark .kids-duration-display {
+  background: #17233b;
+  border-color: rgba(147, 197, 253, 0.24);
 }
 .kids-duration-display strong {
-  font-size: 1.02rem;
+  font-size: 1.12rem;
   font-weight: 900;
-  color: var(--foreground);
+  color: #0f3ca8;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
+html.dark .kids-duration-display strong {
+  color: #93c5fd;
+}
 .kids-duration-display small {
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  color: var(--muted);
+  color: #475569;
+}
+html.dark .kids-duration-display small {
+  color: #cbd5e1;
 }
 
 /* Kids Current Sessions Split: Section A (Active) + Section B (Overtime/Expired) */
@@ -10983,6 +11059,8 @@ html.dark .pp-topbar {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 .kids-overtime-section {
   border-radius: 20px;
@@ -11167,10 +11245,30 @@ html.dark .kids-overtime-kpi-card.is-alert strong {
   font-variant-numeric: tabular-nums;
 }
 
+@media (max-width: 1460px) {
+  .kids-session-row {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr) auto auto auto;
+  }
+  .kids-session-row .kids-row-guardian {
+    display: none;
+  }
+}
+
 @media (max-width: 1320px) {
   .kids-pos-split {
-    grid-template-columns: minmax(390px, 455px) minmax(0, 1fr);
-    gap: 16px;
+    grid-template-columns: minmax(330px, 385px) minmax(0, 1fr);
+    gap: 15px;
+  }
+  .kids-session-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    row-gap: 6px;
+  }
+  .kids-session-row .kids-row-phone {
+    grid-column: 1 / 2;
+  }
+  .kids-session-row .kids-row-actions {
+    grid-column: 2 / -1;
+    justify-content: flex-end;
   }
 }
 
@@ -11183,6 +11281,9 @@ html.dark .kids-overtime-kpi-card.is-alert strong {
 @media (max-width: 820px) {
   .kids-modal-grid {
     grid-template-columns: 1fr;
+  }
+  .kids-session-row {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 }
 
@@ -13617,5 +13718,65 @@ html.dark .pp-pwa-modal-card {
   .app-shell,
   .auth-page {
     padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Menu Management — Balanced Primary Add & Import Action Sizing */
+.menu-form-submit-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 4px;
+}
+.menu-primary-add-btn {
+  width: auto !important;
+  min-width: 158px;
+  max-width: 280px;
+  min-height: 44px;
+  padding: 10px 22px !important;
+  font-size: 0.92rem !important;
+  font-weight: 850 !important;
+  border-radius: 13px !important;
+  box-shadow: 0 8px 18px -6px rgba(20, 91, 255, 0.36);
+}
+.menu-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .menu-form-submit-row {
+    justify-content: stretch;
+  }
+  .menu-primary-add-btn {
+    max-width: none;
+    width: 100% !important;
+  }
+}
+
+/* Cross-OS Auto-Scaling & Overflow Safety (Windows, macOS, Linux, iOS, Android) */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.app-shell,
+.app-main,
+.view-stack,
+.card,
+.form-card {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (pointer: coarse) {
+  .kids-icon-action,
+  .kids-duration-step-btn {
+    min-width: 40px;
+    min-height: 40px;
   }
 }

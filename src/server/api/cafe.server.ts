@@ -514,25 +514,56 @@ const transitions: Record<string, string[]> = {
 
 const cafeChargeSettingsSchema = z
   .object({
-    expectedVersion: z.number().int().safe().min(1),
+    expectedVersion: z.number().int().safe().min(1).optional(),
     serviceEnabled: z.boolean(),
-    servicePercent: z.number().min(0).max(100).multipleOf(0.01),
+    servicePercent: z.number().min(0).max(100),
     vatEnabled: z.boolean(),
-    vatPercent: z.number().min(0).max(100).multipleOf(0.01),
+    vatPercent: z.number().min(0).max(100),
     kidsVatEnabled: z.boolean().optional(),
-    kidsVatPercent: z.number().min(0).max(100).multipleOf(0.01).optional(),
+    kidsVatPercent: z.number().min(0).max(100).optional(),
   })
   .strict();
+
+let pricingChargeColumnsEnsured = false;
+async function ensurePricingChargeColumns() {
+  if (pricingChargeColumnsEnsured) return;
+  try {
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS cafe_service_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS cafe_service_percent NUMERIC(5,2) NOT NULL DEFAULT 12.00",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS cafe_vat_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS cafe_vat_percent NUMERIC(5,2) NOT NULL DEFAULT 14.00",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS kids_vat_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS kids_vat_percent NUMERIC(5,2) NOT NULL DEFAULT 14.00",
+    );
+    await pool.execute(
+      "ALTER TABLE pricing_config ADD COLUMN IF NOT EXISTS cafe_charges_version INTEGER NOT NULL DEFAULT 1",
+    );
+  } catch {
+    // Restricted roles still work when columns already exist.
+  }
+  pricingChargeColumnsEnsured = true;
+}
 
 function chargeSettingsView(row: RowDataPacket) {
   return {
     serviceEnabled: Boolean(row.cafe_service_enabled),
-    servicePercent: Number(row.cafe_service_percent),
+    servicePercent: Number(row.cafe_service_percent ?? 0),
     vatEnabled: Boolean(row.cafe_vat_enabled),
-    vatPercent: Number(row.cafe_vat_percent),
+    vatPercent: Number(row.cafe_vat_percent ?? 14),
     kidsVatEnabled: Boolean(row.kids_vat_enabled ?? false),
     kidsVatPercent: Number(row.kids_vat_percent ?? 14),
-    version: Number(row.cafe_charges_version),
+    version: Number(row.cafe_charges_version ?? 1),
   };
 }
 
@@ -541,6 +572,7 @@ async function getCafeChargeSettings(
 ): Promise<
   CafeChargeConfig & { version: number; kidsVatEnabled: boolean; kidsVatPercent: number }
 > {
+  await ensurePricingChargeColumns();
   const [settings] = await connection.execute<RowDataPacket[]>(
     "SELECT cafe_service_enabled,cafe_service_percent,cafe_vat_enabled,cafe_vat_percent,kids_vat_enabled,kids_vat_percent,cafe_charges_version FROM pricing_config WHERE id=1",
   );
@@ -560,12 +592,10 @@ async function handleGetCharges(_req: LegacyRequest, res: LegacyResponse, next: 
 async function handlePatchCharges(req: LegacyRequest, res: LegacyResponse, next: typeof nextError) {
   const parsed = cafeChargeSettingsSchema.safeParse(req.body);
   if (!parsed.success)
-    return res
-      .status(400)
-      .json({
-        error: "invalid_cafe_charge_settings",
-        details: parsed.error.issues.map((issue) => issue.message),
-      });
+    return res.status(400).json({
+      error: "invalid_cafe_charge_settings",
+      details: parsed.error.issues.map((issue) => issue.message),
+    });
   let key: string;
   try {
     key = requiredIdempotencyKey(req);
@@ -576,6 +606,7 @@ async function handlePatchCharges(req: LegacyRequest, res: LegacyResponse, next:
   }
   const actor = userOf(req);
   try {
+    await ensurePricingChargeColumns();
     const result = await withTransaction(async (connection) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.charges.update");
@@ -588,29 +619,35 @@ async function handlePatchCharges(req: LegacyRequest, res: LegacyResponse, next:
           "Café charge configuration is missing; apply the latest database migration.",
         );
       const before = chargeSettingsView(settings[0]);
-      if (before.version !== parsed.data.expectedVersion)
+      if (
+        parsed.data.expectedVersion !== undefined &&
+        before.version !== parsed.data.expectedVersion
+      )
         throw Object.assign(
           new Error("Café charge settings changed on another device; reload before saving."),
           { status: 409, code: "cafe_charge_version_conflict" },
         );
+      const nextServicePercent = Math.round(parsed.data.servicePercent * 100) / 100;
+      const nextVatPercent = Math.round(parsed.data.vatPercent * 100) / 100;
       const nextKidsVatEnabled = parsed.data.kidsVatEnabled ?? before.kidsVatEnabled;
-      const nextKidsVatPercent = parsed.data.kidsVatPercent ?? before.kidsVatPercent;
+      const nextKidsVatPercent =
+        Math.round((parsed.data.kidsVatPercent ?? before.kidsVatPercent) * 100) / 100;
       await connection.execute(
         "UPDATE pricing_config SET cafe_service_enabled=?,cafe_service_percent=?,cafe_vat_enabled=?,cafe_vat_percent=?,kids_vat_enabled=?,kids_vat_percent=?,cafe_charges_version=cafe_charges_version+1 WHERE id=1",
         [
           parsed.data.serviceEnabled,
-          parsed.data.servicePercent,
+          nextServicePercent,
           parsed.data.vatEnabled,
-          parsed.data.vatPercent,
+          nextVatPercent,
           nextKidsVatEnabled,
           nextKidsVatPercent,
         ],
       );
       const charges = {
         serviceEnabled: parsed.data.serviceEnabled,
-        servicePercent: parsed.data.servicePercent,
+        servicePercent: nextServicePercent,
         vatEnabled: parsed.data.vatEnabled,
-        vatPercent: parsed.data.vatPercent,
+        vatPercent: nextVatPercent,
         kidsVatEnabled: nextKidsVatEnabled,
         kidsVatPercent: nextKidsVatPercent,
         version: before.version + 1,
@@ -883,10 +920,90 @@ async function ensureCafeTableColumns() {
     );
     await pool.execute("ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS pos_x DOUBLE PRECISION");
     await pool.execute("ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS pos_y DOUBLE PRECISION");
+    await pool.execute(
+      "ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS rotation DOUBLE PRECISION NOT NULL DEFAULT 0",
+    );
+    await pool.execute(
+      "ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS table_type TEXT NOT NULL DEFAULT 'round'",
+    );
+    await pool.execute("ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS status_override TEXT");
+    await pool.execute(
+      "ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT FALSE",
+    );
+    await pool.execute("ALTER TABLE cafe_tables ADD COLUMN IF NOT EXISTS reservation_json JSONB");
+    await pool.execute(
+      "CREATE TABLE IF NOT EXISTS cafe_floor_layout_meta (id INTEGER PRIMARY KEY, layout_locked BOOLEAN NOT NULL DEFAULT FALSE, layout_version INTEGER NOT NULL DEFAULT 1, history_json JSONB NOT NULL DEFAULT '[]'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by UUID)",
+    );
+    await pool.execute(
+      "INSERT INTO cafe_floor_layout_meta (id, layout_locked, layout_version) VALUES (1, FALSE, 1) ON CONFLICT (id) DO NOTHING",
+    );
   } catch {
     // Columns may already exist under restricted roles; select still reads available fields.
   }
   cafeTableColumnsEnsured = true;
+}
+
+const VALID_TABLE_TYPES = new Set(["round", "rectangular", "booth"]);
+const VALID_STATUS_OVERRIDES = new Set(["available", "reserved", "cleaning", "unavailable"]);
+
+function normalizeTableType(raw: unknown, fallback = "round"): string {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_TABLE_TYPES.has(s) ? s : fallback;
+}
+
+function sanitizeReservation(raw: unknown): {
+  guestName: string;
+  phone: string;
+  time: string;
+  partySize: number;
+  notes: string;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const guestName = typeof obj.guestName === "string" ? obj.guestName.trim().slice(0, 80) : "";
+  const phone = typeof obj.phone === "string" ? obj.phone.trim().slice(0, 32) : "";
+  const time = typeof obj.time === "string" ? obj.time.trim().slice(0, 40) : "";
+  const notes = typeof obj.notes === "string" ? obj.notes.trim().slice(0, 240) : "";
+  const partySizeNum = Number(obj.partySize);
+  const partySize =
+    Number.isFinite(partySizeNum) && partySizeNum >= 1 && partySizeNum <= 40
+      ? Math.round(partySizeNum)
+      : 4;
+  if (!guestName && !phone && !time && !notes) return null;
+  return { guestName, phone, time, partySize, notes };
+}
+
+async function getLayoutMeta(connection: PoolConnection) {
+  try {
+    const [metaRows] = await connection.execute<RowDataPacket[]>(
+      "SELECT layout_locked, layout_version FROM cafe_floor_layout_meta WHERE id=1",
+    );
+    if (metaRows[0]) {
+      return {
+        locked: Boolean(metaRows[0].layout_locked),
+        version: Number(metaRows[0].layout_version || 1),
+      };
+    }
+  } catch {
+    // Fallback when meta table is unavailable under restricted role.
+  }
+  return { locked: false, version: 1 };
+}
+
+function computeTableStatus(
+  table: RowDataPacket,
+  order: RowDataPacket | undefined,
+): "free" | "occupied" | "unpaid" | "reserved" | "cleaning" | "unavailable" {
+  if (order) {
+    const due = Number(order.total_minor || 0) - Number(order.paid_minor || 0);
+    if (order.status === "served" && due > 0) return "unpaid";
+    return "occupied";
+  }
+  const override = typeof table.status_override === "string" ? table.status_override : null;
+  if (override === "cleaning") return "cleaning";
+  if (override === "unavailable") return "unavailable";
+  if (override === "reserved" || Boolean(table.reserved ?? false)) return "reserved";
+  return "free";
 }
 
 let cafeOrderColumnsEnsured = false;
@@ -962,7 +1079,11 @@ cafeRouter.get("/api/cafe/tables", cafeUser, async (req, res, next) => {
     const ids = (tables as any[]).map((table) => Number(table.id));
     const [orders] = ids.length
       ? await pool.execute<RowDataPacket[]>(
-          `SELECT id,table_id,status,total_minor,paid_minor,currency,created_at FROM cafe_orders WHERE table_id IN (${ids.map(() => "?").join(",")}) AND status IN (${activeStatesSql}) ORDER BY created_at DESC,id DESC`,
+          `SELECT o.id,o.table_id,o.status,o.total_minor,o.paid_minor,o.currency,o.created_at,o.invoice_number,u.display_name AS cashier_name
+           FROM cafe_orders o
+           LEFT JOIN app_users u ON u.id = o.created_by
+           WHERE o.table_id IN (${ids.map(() => "?").join(",")}) AND o.status IN (${activeStatesSql})
+           ORDER BY o.created_at DESC,o.id DESC`,
           [...ids, ...occupiedTableStates],
         )
       : [[] as RowDataPacket[]];
@@ -970,27 +1091,43 @@ cafeRouter.get("/api/cafe/tables", cafeUser, async (req, res, next) => {
     for (const order of orders as any[])
       if (!orderByTable.has(Number(order.table_id)))
         orderByTable.set(Number(order.table_id), order);
+    const layoutMeta = await getLayoutMeta(pool);
     return res.json({
+      layoutMeta,
       tables: (tables as any[]).map((table) => {
         const order = orderByTable.get(Number(table.id));
         const reserved = Boolean(table.reserved ?? false);
+        const statusOverride =
+          typeof table.status_override === "string" ? table.status_override : null;
+        const reservation = fromJson<any>(table.reservation_json, null);
+        const num =
+          table.table_number != null ? Number(table.table_number) : Number(table.sort_order);
+        const defaultType = num === 11 || num === 16 ? "rectangular" : "round";
         return {
           id: Number(table.id),
           label: String(table.label),
           sortOrder: Number(table.sort_order),
-          tableNumber:
-            table.table_number != null ? Number(table.table_number) : Number(table.sort_order),
+          tableNumber: num,
           capacity: table.capacity != null ? Number(table.capacity) : 4,
-          reserved,
+          reserved: reserved || statusOverride === "reserved",
           posX: table.pos_x == null ? null : Number(table.pos_x),
           posY: table.pos_y == null ? null : Number(table.pos_y),
+          rotation: table.rotation == null ? 0 : Number(table.rotation),
+          tableType: normalizeTableType(table.table_type, defaultType),
+          statusOverride,
+          locked: Boolean(table.locked ?? false),
+          reservation,
           active: Boolean(table.active),
           version: Number(table.version),
-          status: order ? "occupied" : reserved ? "reserved" : "free",
+          status: computeTableStatus(table, order),
           activeOrderId: order ? String(order.id) : null,
           orderStatus: order?.status ?? null,
+          orderInvoiceNumber: order?.invoice_number ?? null,
           orderTotalMinor: order ? Number(order.total_minor) : null,
+          orderPaidMinor: order ? Number(order.paid_minor) : null,
           orderDueMinor: order ? Number(order.total_minor) - Number(order.paid_minor) : null,
+          orderCreatedAt: order?.created_at ?? null,
+          orderCashierName: order?.cashier_name ?? null,
           currency: order?.currency ?? null,
           createdAt: table.created_at,
           updatedAt: table.updated_at,
@@ -1013,6 +1150,11 @@ cafeRouter.post("/api/cafe/tables", manager, async (req, res, next) => {
   const tableNumberRaw = req.body?.tableNumber;
   const capacityRaw = req.body?.capacity;
   const reservedRaw = req.body?.reserved;
+  const posXRaw = req.body?.posX;
+  const posYRaw = req.body?.posY;
+  const rotationRaw = req.body?.rotation;
+  const tableTypeRaw = req.body?.tableType;
+  const lockedRaw = req.body?.locked;
   if (!label || label.length > 48 || hasControlChars(label))
     return res.status(400).json({ error: "invalid_table_label" });
   if (
@@ -1051,9 +1193,36 @@ cafeRouter.post("/api/cafe/tables", manager, async (req, res, next) => {
       const tableNumber = tableNumberRaw !== undefined ? Number(tableNumberRaw) : nextOrder;
       const capacity = capacityRaw !== undefined ? Number(capacityRaw) : 4;
       const reserved = Boolean(reservedRaw ?? false);
+      const posX =
+        posXRaw === null || posXRaw === undefined || !Number.isFinite(Number(posXRaw))
+          ? null
+          : Math.max(4, Math.min(96, Number(posXRaw)));
+      const posY =
+        posYRaw === null || posYRaw === undefined || !Number.isFinite(Number(posYRaw))
+          ? null
+          : Math.max(8, Math.min(92, Number(posYRaw)));
+      const rotation =
+        rotationRaw !== undefined && Number.isFinite(Number(rotationRaw))
+          ? Math.max(-180, Math.min(360, Number(rotationRaw)))
+          : 0;
+      const tableType = normalizeTableType(tableTypeRaw, "round");
+      const locked = Boolean(lockedRaw ?? false);
       const [insert] = await connection.execute<any>(
-        "INSERT INTO cafe_tables (label,sort_order,table_number,capacity,reserved,active,created_by,updated_by) VALUES (?,?,?,?,?,TRUE,?,?)",
-        [label, nextOrder, tableNumber, capacity, reserved, actor.id, actor.id],
+        "INSERT INTO cafe_tables (label,sort_order,table_number,capacity,reserved,pos_x,pos_y,rotation,table_type,locked,active,created_by,updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,TRUE,?,?)",
+        [
+          label,
+          nextOrder,
+          tableNumber,
+          capacity,
+          reserved,
+          posX,
+          posY,
+          rotation,
+          tableType,
+          locked,
+          actor.id,
+          actor.id,
+        ],
       );
       const id = Number(insert.insertId);
       const response = {
@@ -1064,6 +1233,13 @@ cafeRouter.post("/api/cafe/tables", manager, async (req, res, next) => {
           tableNumber,
           capacity,
           reserved,
+          posX,
+          posY,
+          rotation,
+          tableType,
+          statusOverride: reserved ? "reserved" : null,
+          locked,
+          reservation: null,
           active: true,
           version: 1,
           status: reserved ? "reserved" : "free",
@@ -1108,6 +1284,13 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
   const capacityRaw = req.body?.capacity;
   const sortOrderRaw = req.body?.sortOrder;
   const reservedRaw = req.body?.reserved;
+  const posXRaw = req.body?.posX;
+  const posYRaw = req.body?.posY;
+  const rotationRaw = req.body?.rotation;
+  const tableTypeRaw = req.body?.tableType;
+  const statusOverrideRaw = req.body?.statusOverride;
+  const lockedRaw = req.body?.locked;
+  const reservationRaw = req.body?.reservation;
   if (
     !Number.isSafeInteger(id) ||
     id < 1 ||
@@ -1140,6 +1323,12 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
       Number(sortOrderRaw) > 9999)
   )
     return res.status(400).json({ error: "invalid_sort_order" });
+  if (
+    statusOverrideRaw !== undefined &&
+    statusOverrideRaw !== null &&
+    !VALID_STATUS_OVERRIDES.has(String(statusOverrideRaw))
+  )
+    return res.status(400).json({ error: "invalid_status_override" });
   let key: string;
   try {
     key = requiredIdempotencyKey(req);
@@ -1171,8 +1360,26 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
           code: "cafe_table_version_conflict",
         });
       const nextActive = active !== undefined ? active : Boolean(table.active);
+      const nextStatusOverride =
+        statusOverrideRaw !== undefined
+          ? statusOverrideRaw === null || statusOverrideRaw === "available"
+            ? null
+            : String(statusOverrideRaw)
+          : reservedRaw !== undefined
+            ? reservedRaw
+              ? "reserved"
+              : table.status_override === "reserved"
+                ? null
+                : (table.status_override ?? null)
+            : (table.status_override ?? null);
       const nextReserved =
-        reservedRaw !== undefined ? Boolean(reservedRaw) : Boolean(table.reserved ?? false);
+        reservedRaw !== undefined
+          ? Boolean(reservedRaw)
+          : nextStatusOverride === "reserved"
+            ? true
+            : statusOverrideRaw !== undefined
+              ? false
+              : Boolean(table.reserved ?? false);
       const nextTableNumber =
         tableNumberRaw !== undefined
           ? Number(tableNumberRaw)
@@ -1181,7 +1388,44 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
         sortOrderRaw !== undefined ? Number(sortOrderRaw) : Number(table.sort_order);
       const nextCapacity =
         capacityRaw !== undefined ? Number(capacityRaw) : Number(table.capacity ?? 4);
-      if (!nextActive || nextReserved) {
+      const nextPosX =
+        posXRaw !== undefined
+          ? posXRaw === null
+            ? null
+            : Math.max(4, Math.min(96, Number(posXRaw)))
+          : table.pos_x == null
+            ? null
+            : Number(table.pos_x);
+      const nextPosY =
+        posYRaw !== undefined
+          ? posYRaw === null
+            ? null
+            : Math.max(8, Math.min(92, Number(posYRaw)))
+          : table.pos_y == null
+            ? null
+            : Number(table.pos_y);
+      const nextRotation =
+        rotationRaw !== undefined && Number.isFinite(Number(rotationRaw))
+          ? Math.max(-180, Math.min(360, Number(rotationRaw)))
+          : Number(table.rotation ?? 0);
+      const nextTableType =
+        tableTypeRaw !== undefined
+          ? normalizeTableType(tableTypeRaw, String(table.table_type || "round"))
+          : normalizeTableType(table.table_type, "round");
+      const nextLocked =
+        lockedRaw !== undefined ? Boolean(lockedRaw) : Boolean(table.locked ?? false);
+      const nextReservation =
+        reservationRaw !== undefined
+          ? sanitizeReservation(reservationRaw)
+          : nextReserved
+            ? fromJson<any>(table.reservation_json, null)
+            : null;
+      if (
+        !nextActive ||
+        nextReserved ||
+        nextStatusOverride === "cleaning" ||
+        nextStatusOverride === "unavailable"
+      ) {
         const [orders] = await connection.execute<RowDataPacket[]>(
           `SELECT id FROM cafe_orders WHERE table_id=? AND status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
           [id, ...occupiedTableStates],
@@ -1193,7 +1437,7 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
           );
       }
       await connection.execute(
-        "UPDATE cafe_tables SET label=?,active=?,sort_order=?,table_number=?,capacity=?,reserved=?,version=version+1,updated_by=? WHERE id=?",
+        "UPDATE cafe_tables SET label=?,active=?,sort_order=?,table_number=?,capacity=?,reserved=?,pos_x=?,pos_y=?,rotation=?,table_type=?,status_override=?,locked=?,reservation_json=?,version=version+1,updated_by=? WHERE id=?",
         [
           label,
           nextActive,
@@ -1201,6 +1445,13 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
           nextTableNumber,
           nextCapacity,
           nextReserved,
+          nextPosX,
+          nextPosY,
+          nextRotation,
+          nextTableType,
+          nextStatusOverride,
+          nextLocked,
+          nextReservation ? JSON.stringify(nextReservation) : null,
           actor.id,
           id,
         ],
@@ -1214,6 +1465,14 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
           tableNumber: nextTableNumber,
           capacity: nextCapacity,
           reserved: nextReserved,
+          posX: nextPosX,
+          posY: nextPosY,
+          rotation: nextRotation,
+          tableType: nextTableType,
+          statusOverride: nextStatusOverride,
+          locked: nextLocked,
+          reservation: nextReservation,
+          status: nextStatusOverride || (nextReserved ? "reserved" : "free"),
           version: version + 1,
         },
       };
@@ -1238,6 +1497,9 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
           tableNumber: table.table_number,
           capacity: table.capacity,
           reserved: Boolean(table.reserved),
+          rotation: table.rotation,
+          tableType: table.table_type,
+          locked: Boolean(table.locked),
         },
         response.table,
       );
@@ -1258,9 +1520,21 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
 
 cafeRouter.patch("/api/cafe/tables/:id/status", cafeUser, async (req, res, next) => {
   const id = Number(req.params.id);
-  const reserved = req.body?.reserved;
+  const reservedInput = req.body?.reserved;
+  const statusOverrideInput = req.body?.statusOverride;
+  const reservationInput = req.body?.reservation;
   const expectedVersion = req.body?.expectedVersion;
-  if (!Number.isSafeInteger(id) || id < 1 || typeof reserved !== "boolean")
+  if (!Number.isSafeInteger(id) || id < 1)
+    return res.status(400).json({ error: "invalid_table_status" });
+  if (reservedInput === undefined && statusOverrideInput === undefined)
+    return res.status(400).json({ error: "invalid_table_status" });
+  if (reservedInput !== undefined && typeof reservedInput !== "boolean")
+    return res.status(400).json({ error: "invalid_table_status" });
+  if (
+    statusOverrideInput !== undefined &&
+    statusOverrideInput !== null &&
+    !VALID_STATUS_OVERRIDES.has(String(statusOverrideInput))
+  )
     return res.status(400).json({ error: "invalid_table_status" });
   let key: string;
   try {
@@ -1298,20 +1572,44 @@ cafeRouter.patch("/api/cafe/tables/:id/status", cafeUser, async (req, res, next)
       );
       if (orders.length)
         throw Object.assign(
-          new Error("Cannot change reservation while the table has an active order."),
+          new Error("Cannot change table status while the table has an active order."),
           { status: 409, code: "cafe_table_occupied" },
         );
+      let nextStatusOverride: string | null = null;
+      if (statusOverrideInput !== undefined) {
+        nextStatusOverride =
+          statusOverrideInput === null || statusOverrideInput === "available"
+            ? null
+            : String(statusOverrideInput);
+      } else if (reservedInput !== undefined) {
+        nextStatusOverride = reservedInput ? "reserved" : null;
+      }
+      const nextReserved = nextStatusOverride === "reserved" || Boolean(reservedInput === true);
+      const nextReservation =
+        nextReserved && reservationInput !== undefined
+          ? sanitizeReservation(reservationInput)
+          : nextReserved
+            ? fromJson<any>(table.reservation_json, null)
+            : null;
       await connection.execute(
-        "UPDATE cafe_tables SET reserved=?,version=version+1,updated_by=? WHERE id=?",
-        [reserved, actor.id, id],
+        "UPDATE cafe_tables SET reserved=?,status_override=?,reservation_json=?,version=version+1,updated_by=? WHERE id=?",
+        [
+          nextReserved,
+          nextStatusOverride,
+          nextReservation ? JSON.stringify(nextReservation) : null,
+          actor.id,
+          id,
+        ],
       );
       const nextVersion = Number(table.version) + 1;
       const response = {
         table: {
           id,
           label: String(table.label),
-          reserved,
-          status: reserved ? "reserved" : "free",
+          reserved: nextReserved,
+          statusOverride: nextStatusOverride,
+          reservation: nextReservation,
+          status: nextStatusOverride || (nextReserved ? "reserved" : "free"),
           version: nextVersion,
         },
       };
@@ -1330,8 +1628,12 @@ cafeRouter.patch("/api/cafe/tables/:id/status", cafeUser, async (req, res, next)
         "cafe.table_status",
         "cafe_table",
         String(id),
-        { reserved: Boolean(table.reserved) },
-        { reserved },
+        { reserved: Boolean(table.reserved), statusOverride: table.status_override ?? null },
+        {
+          reserved: nextReserved,
+          statusOverride: nextStatusOverride,
+          reservation: nextReservation,
+        },
       );
       await saveIdempotent(connection, key, actor.id, "cafe.table.status", response);
       return { response, event };
@@ -1349,7 +1651,7 @@ cafeRouter.patch("/api/cafe/tables/:id/status", cafeUser, async (req, res, next)
 
 cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
   const action = req.body?.action;
-  if (action !== "save" && action !== "reset")
+  if (action !== "save" && action !== "reset" && action !== "lock")
     return res.status(400).json({ error: "invalid_layout_action" });
   let key: string;
   try {
@@ -1366,12 +1668,71 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.table.layout");
       if (duplicate) return { response: duplicate, event: null };
+      const currentMeta = await getLayoutMeta(connection);
+      const expectedLayoutVersion = req.body?.expectedLayoutVersion;
+      if (
+        expectedLayoutVersion !== undefined &&
+        Number.isSafeInteger(Number(expectedLayoutVersion)) &&
+        Number(expectedLayoutVersion) !== currentMeta.version
+      ) {
+        throw Object.assign(
+          new Error("Floor plan layout was updated on another device; reload before saving."),
+          { status: 409, code: "layout_version_conflict" },
+        );
+      }
+      if (action === "lock") {
+        const nextLocked = Boolean(req.body?.locked);
+        try {
+          await connection.execute(
+            "UPDATE cafe_floor_layout_meta SET layout_locked=?,layout_version=layout_version+1,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1",
+            [nextLocked, actor.id],
+          );
+        } catch {
+          /* ignore if meta table restricted */
+        }
+        const layoutMeta = { locked: nextLocked, version: currentMeta.version + 1 };
+        const response = { ok: true, action, layoutMeta };
+        const event = await writeEvent(
+          connection,
+          actor.id,
+          "cafe_table",
+          "layout",
+          nextLocked ? "layout_locked" : "layout_unlocked",
+          response,
+          ["management", "cafe_cashier"],
+        );
+        await writeAudit(
+          connection,
+          actor.id,
+          nextLocked ? "cafe.table_layout_locked" : "cafe.table_layout_unlocked",
+          "cafe_table",
+          "layout",
+          currentMeta,
+          layoutMeta,
+        );
+        await saveIdempotent(connection, key, actor.id, "cafe.table.layout", response);
+        return { response, event };
+      }
       if (action === "reset") {
         await connection.execute(
-          "UPDATE cafe_tables SET pos_x=NULL,pos_y=NULL,sort_order=id,version=version+1,updated_by=?",
+          "UPDATE cafe_tables SET pos_x=NULL,pos_y=NULL,rotation=0,locked=FALSE,sort_order=id,version=version+1,updated_by=?",
           [actor.id],
         );
+        try {
+          await connection.execute(
+            "UPDATE cafe_floor_layout_meta SET layout_locked=FALSE,layout_version=layout_version+1,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1",
+            [actor.id],
+          );
+        } catch {
+          /* ignore */
+        }
       } else {
+        if (currentMeta.locked && req.body?.layoutLocked !== false) {
+          throw Object.assign(new Error("Floor plan layout is locked; unlock it before saving."), {
+            status: 409,
+            code: "layout_locked",
+          });
+        }
         const positions = Array.isArray(req.body?.positions) ? req.body.positions : [];
         for (const entry of positions) {
           const id = Number(entry?.id);
@@ -1384,24 +1745,59 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
             entry.posY === null || entry.posY === undefined
               ? null
               : Math.max(8, Math.min(92, Number(entry.posY)));
+          const rotation =
+            entry.rotation !== undefined && Number.isFinite(Number(entry.rotation))
+              ? Math.max(-180, Math.min(360, Number(entry.rotation)))
+              : null;
+          const tableType =
+            entry.tableType !== undefined && VALID_TABLE_TYPES.has(String(entry.tableType))
+              ? String(entry.tableType)
+              : null;
+          const locked = typeof entry.locked === "boolean" ? entry.locked : null;
           const sortOrder =
             entry.sortOrder !== undefined && Number.isSafeInteger(Number(entry.sortOrder))
               ? Number(entry.sortOrder)
               : null;
-          if (sortOrder !== null) {
-            await connection.execute(
-              "UPDATE cafe_tables SET pos_x=?,pos_y=?,sort_order=?,version=version+1,updated_by=? WHERE id=?",
-              [posX, posY, sortOrder, actor.id, id],
-            );
-          } else {
-            await connection.execute(
-              "UPDATE cafe_tables SET pos_x=?,pos_y=?,version=version+1,updated_by=? WHERE id=?",
-              [posX, posY, actor.id, id],
-            );
-          }
+          await connection.execute(
+            `UPDATE cafe_tables
+             SET pos_x=?,
+                 pos_y=?,
+                 rotation=COALESCE(?, rotation),
+                 table_type=COALESCE(?, table_type),
+                 locked=COALESCE(?, locked),
+                 sort_order=COALESCE(?, sort_order),
+                 version=version+1,
+                 updated_by=?
+             WHERE id=?`,
+            [posX, posY, rotation, tableType, locked, sortOrder, actor.id, id],
+          );
+        }
+        const nextLayoutLocked =
+          typeof req.body?.layoutLocked === "boolean" ? req.body.layoutLocked : currentMeta.locked;
+        try {
+          const [metaRows] = await connection.execute<RowDataPacket[]>(
+            "SELECT history_json FROM cafe_floor_layout_meta WHERE id=1",
+          );
+          const history = fromJson<any[]>(metaRows[0]?.history_json, []);
+          const nextHistory = [
+            {
+              version: currentMeta.version + 1,
+              savedAt: new Date().toISOString(),
+              savedBy: actor.id,
+              positions,
+            },
+            ...(Array.isArray(history) ? history : []),
+          ].slice(0, 20);
+          await connection.execute(
+            "UPDATE cafe_floor_layout_meta SET layout_locked=?,layout_version=layout_version+1,history_json=?,updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=1",
+            [nextLayoutLocked, JSON.stringify(nextHistory), actor.id],
+          );
+        } catch {
+          /* ignore if meta table restricted */
         }
       }
-      const response = { ok: true, action };
+      const nextMeta = await getLayoutMeta(connection);
+      const response = { ok: true, action, layoutMeta: nextMeta };
       const event = await writeEvent(
         connection,
         actor.id,
@@ -1417,8 +1813,8 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
         action === "reset" ? "cafe.table_layout_reset" : "cafe.table_layout_saved",
         "cafe_table",
         "layout",
-        null,
-        req.body,
+        currentMeta,
+        response,
       );
       await saveIdempotent(connection, key, actor.id, "cafe.table.layout", response);
       return { response, event };
@@ -1436,6 +1832,7 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
 
 cafeRouter.delete("/api/cafe/tables/:id", manager, async (req, res, next) => {
   const id = Number(req.params.id);
+  const softDeactivate = req.query.soft === "1" || req.body?.softDeactivate === true;
   if (!Number.isSafeInteger(id) || id < 1)
     return res.status(400).json({ error: "invalid_table_id" });
   let key: string;
@@ -1463,15 +1860,52 @@ cafeRouter.delete("/api/cafe/tables/:id", manager, async (req, res, next) => {
           status: 404,
           code: "cafe_table_not_found",
         });
+      const [activeOrders] = await connection.execute<RowDataPacket[]>(
+        `SELECT id FROM cafe_orders WHERE table_id=? AND status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+        [id, ...occupiedTableStates],
+      );
+      if (activeOrders.length)
+        throw Object.assign(
+          new Error("Cannot delete a table while it has an active or unpaid order."),
+          { status: 409, code: "cafe_table_occupied" },
+        );
       const [orders] = await connection.execute<RowDataPacket[]>(
         "SELECT id FROM cafe_orders WHERE table_id=? LIMIT 1 FOR UPDATE",
         [id],
       );
-      if (orders.length)
+      if (orders.length) {
+        if (softDeactivate) {
+          await connection.execute(
+            "UPDATE cafe_tables SET active=FALSE,version=version+1,updated_by=? WHERE id=?",
+            [actor.id, id],
+          );
+          const response = { deletedId: id, archived: true };
+          const event = await writeEvent(
+            connection,
+            actor.id,
+            "cafe_table",
+            String(id),
+            "deactivated",
+            { id, archived: true },
+            ["management", "cafe_cashier"],
+          );
+          await writeAudit(
+            connection,
+            actor.id,
+            "cafe.table_archived",
+            "cafe_table",
+            String(id),
+            { label: table.label, active: true },
+            { active: false },
+          );
+          await saveIdempotent(connection, key, actor.id, "cafe.table.delete", response);
+          return { response, event };
+        }
         throw Object.assign(
           new Error("This table has order history; deactivate it instead of deleting."),
           { status: 409, code: "table_has_orders" },
         );
+      }
       await connection.execute("DELETE FROM cafe_tables WHERE id=?", [id]);
       const response = { deletedId: id };
       const event = await writeEvent(
@@ -1503,6 +1937,59 @@ cafeRouter.delete("/api/cafe/tables/:id", manager, async (req, res, next) => {
         .status(error.status)
         .json({ error: error.code || "cafe_table_delete_failed", message: error.message });
     return next(error);
+  }
+});
+
+cafeRouter.get("/api/cafe/tables/:id/history", cafeUser, async (req, res, next) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1)
+    return res.status(400).json({ error: "invalid_table_id" });
+  try {
+    const [orders] = await pool.execute<RowDataPacket[]>(
+      `SELECT o.*, u.display_name AS cashier_name
+       FROM cafe_orders o
+       LEFT JOIN app_users u ON u.id = o.created_by
+       WHERE o.table_id=?
+       ORDER BY o.created_at DESC
+       LIMIT 30`,
+      [id],
+    );
+    const paidOrders = (orders as any[]).filter((o) => o.status === "paid");
+    const totalSalesMinor = paidOrders.reduce((acc, o) => acc + Number(o.total_minor || 0), 0);
+    const invoiceCount = paidOrders.length;
+    const avgInvoiceMinor = invoiceCount ? Math.round(totalSalesMinor / invoiceCount) : 0;
+    const activeOrder = (orders as any[]).find((o) => occupiedTableStates.includes(o.status));
+    const activeDurationMinutes = activeOrder?.created_at
+      ? Math.max(0, Math.floor((Date.now() - new Date(activeOrder.created_at).getTime()) / 60_000))
+      : 0;
+    return res.json({
+      tableId: id,
+      stats: {
+        invoiceCount,
+        totalSalesMinor,
+        avgInvoiceMinor,
+        activeDurationMinutes,
+      },
+      invoices: (orders as any[]).map((o) => ({
+        id: String(o.id),
+        invoiceNumber: o.invoice_number ?? null,
+        status: String(o.status),
+        subtotalMinor: Number(o.subtotal_minor || 0),
+        serviceChargeMinor: Number(o.service_charge_minor || 0),
+        vatMinor: Number(o.vat_minor || 0),
+        totalMinor: Number(o.total_minor || 0),
+        paidMinor: Number(o.paid_minor || 0),
+        dueMinor: Number(o.total_minor || 0) - Number(o.paid_minor || 0),
+        currency: String(o.currency || "EGP"),
+        paymentMethod: o.payment_method ?? null,
+        cashierName: o.cashier_name ?? null,
+        createdAt: o.created_at,
+        settledAt: o.settled_at ?? null,
+        notes: o.notes ?? null,
+      })),
+    });
+  } catch (error) {
+    next(error);
   }
 });
 
@@ -1627,11 +2114,11 @@ cafeRouter.post("/api/cafe/orders", cafeUser, async (req, res, next) => {
       const tableId = parsed.data.tableId ?? null;
       if (tableId !== null) {
         const [tableRows] = await connection.execute<RowDataPacket[]>(
-          "SELECT id,label,active FROM cafe_tables WHERE id=? FOR UPDATE",
+          "SELECT id,label,active,status_override FROM cafe_tables WHERE id=? FOR UPDATE",
           [tableId],
         );
         const table = tableRows[0];
-        if (!table || !table.active)
+        if (!table || !table.active || table.status_override === "unavailable")
           throw Object.assign(new Error("Selected Café table is unavailable."), {
             status: 409,
             code: "cafe_table_unavailable",
@@ -1647,11 +2134,11 @@ cafeRouter.post("/api/cafe/orders", cafeUser, async (req, res, next) => {
           );
         try {
           await connection.execute(
-            "UPDATE cafe_tables SET reserved=FALSE,updated_by=? WHERE id=?",
+            "UPDATE cafe_tables SET reserved=FALSE,status_override=NULL,reservation_json=NULL,updated_by=? WHERE id=?",
             [actor.id, tableId],
           );
         } catch {
-          /* ignore if reserved column missing */
+          /* ignore if optional columns missing */
         }
         stationLabel = `Table ${String(table.label)}`;
       }
@@ -2498,6 +2985,509 @@ cafeRouter.post("/api/cafe/orders/:id/refunds", manager, async (req, res, next) 
       return res
         .status(error.status)
         .json({ error: error.code || "refund_failed", message: error.message });
+    return next(error);
+  }
+});
+
+// Advanced Table Operations: Transfer, Merge, Split, Reopen
+cafeRouter.post("/api/cafe/orders/:id/transfer", cafeUser, async (req, res, next) => {
+  const orderId = typeof req.params.id === "string" ? req.params.id : "";
+  const targetTableId = Number(req.body?.targetTableId);
+  if (!UUID.test(orderId) || !Number.isSafeInteger(targetTableId) || targetTableId < 1)
+    return res.status(400).json({ error: "invalid_transfer_request" });
+  let key: string;
+  try {
+    key = requiredIdempotencyKey(req);
+  } catch (error: any) {
+    return res
+      .status(error.status || 400)
+      .json({ error: error.code || "idempotency_key_required" });
+  }
+  const actor = userOf(req);
+  try {
+    await ensureCafeTableColumns();
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.order.transfer");
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_orders WHERE id=? FOR UPDATE",
+        [orderId],
+      );
+      const order = orders[0];
+      if (!order || !occupiedTableStates.includes(order.status))
+        throw Object.assign(new Error("Only an active order can be transferred."), {
+          status: 409,
+          code: "order_not_transferable",
+        });
+      if (Number(order.table_id) === targetTableId)
+        throw Object.assign(new Error("Order is already on the selected table."), {
+          status: 400,
+          code: "same_table",
+        });
+      const [targetRows] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_tables WHERE id=? FOR UPDATE",
+        [targetTableId],
+      );
+      const targetTable = targetRows[0];
+      if (!targetTable || !targetTable.active || targetTable.status_override === "unavailable")
+        throw Object.assign(new Error("Target table is unavailable."), {
+          status: 409,
+          code: "target_table_unavailable",
+        });
+      const [existingOnTarget] = await connection.execute<RowDataPacket[]>(
+        `SELECT id FROM cafe_orders WHERE table_id=? AND status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+        [targetTableId, ...occupiedTableStates],
+      );
+      if (existingOnTarget.length)
+        throw Object.assign(
+          new Error("Target table already has an active order; use Merge Tables instead."),
+          { status: 409, code: "target_table_occupied" },
+        );
+      const fromTableId = order.table_id == null ? null : Number(order.table_id);
+      const nextStationLabel = `Table ${String(targetTable.label)}`;
+      await connection.execute(
+        "UPDATE cafe_orders SET table_id=?,station_label=?,version=version+1,updated_by=? WHERE id=?",
+        [targetTableId, nextStationLabel, actor.id, orderId],
+      );
+      await connection.execute(
+        "UPDATE cafe_tables SET reserved=FALSE,status_override=NULL,reservation_json=NULL,version=version+1,updated_by=? WHERE id=?",
+        [actor.id, targetTableId],
+      );
+      const updated = await orderView(connection, orderId);
+      const response = { order: updated, fromTableId, targetTableId };
+      const event = await writeEvent(
+        connection,
+        actor.id,
+        "cafe_table",
+        String(targetTableId),
+        "order_transferred",
+        { orderId, fromTableId, targetTableId },
+        ["management", "cafe_cashier"],
+      );
+      await writeAudit(
+        connection,
+        actor.id,
+        "order.transferred",
+        "order",
+        orderId,
+        { tableId: fromTableId },
+        { tableId: targetTableId },
+      );
+      await saveIdempotent(connection, key, actor.id, "cafe.order.transfer", response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "transfer_failed", message: error.message });
+    return next(error);
+  }
+});
+
+cafeRouter.post("/api/cafe/tables/merge", cafeUser, async (req, res, next) => {
+  const sourceTableId = Number(req.body?.sourceTableId);
+  const targetTableId = Number(req.body?.targetTableId);
+  if (
+    !Number.isSafeInteger(sourceTableId) ||
+    !Number.isSafeInteger(targetTableId) ||
+    sourceTableId < 1 ||
+    targetTableId < 1 ||
+    sourceTableId === targetTableId
+  )
+    return res.status(400).json({ error: "invalid_merge_request" });
+  let key: string;
+  try {
+    key = requiredIdempotencyKey(req);
+  } catch (error: any) {
+    return res
+      .status(error.status || 400)
+      .json({ error: error.code || "idempotency_key_required" });
+  }
+  const actor = userOf(req);
+  try {
+    await ensureCafeTableColumns();
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.tables.merge");
+      if (duplicate) return { response: duplicate, event: null };
+      const statePlaceholders = occupiedTableStates.map(() => "?").join(",");
+      const [srcOrders] = await connection.execute<RowDataPacket[]>(
+        `SELECT * FROM cafe_orders WHERE table_id=? AND status IN (${statePlaceholders}) ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [sourceTableId, ...occupiedTableStates],
+      );
+      const [dstOrders] = await connection.execute<RowDataPacket[]>(
+        `SELECT * FROM cafe_orders WHERE table_id=? AND status IN (${statePlaceholders}) ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [targetTableId, ...occupiedTableStates],
+      );
+      const srcOrder = srcOrders[0];
+      const dstOrder = dstOrders[0];
+      if (!srcOrder)
+        throw Object.assign(new Error("Source table does not have an active order to merge."), {
+          status: 409,
+          code: "source_order_missing",
+        });
+      if (!dstOrder) {
+        const [targetRows] = await connection.execute<RowDataPacket[]>(
+          "SELECT * FROM cafe_tables WHERE id=? FOR UPDATE",
+          [targetTableId],
+        );
+        const targetTable = targetRows[0];
+        if (!targetTable || !targetTable.active)
+          throw Object.assign(new Error("Target table is unavailable."), {
+            status: 409,
+            code: "target_table_unavailable",
+          });
+        await connection.execute(
+          "UPDATE cafe_orders SET table_id=?,station_label=?,version=version+1,updated_by=? WHERE id=?",
+          [targetTableId, `Table ${String(targetTable.label)}`, actor.id, srcOrder.id],
+        );
+        await connection.execute(
+          "UPDATE cafe_tables SET reserved=FALSE,status_override=NULL,reservation_json=NULL,version=version+1,updated_by=? WHERE id=?",
+          [actor.id, targetTableId],
+        );
+        const order = await orderView(connection, String(srcOrder.id));
+        const response = { order, mergedFromOrderId: null, sourceTableId, targetTableId };
+        const event = await writeEvent(
+          connection,
+          actor.id,
+          "cafe_table",
+          String(targetTableId),
+          "tables_merged",
+          { sourceTableId, targetTableId, targetOrderId: srcOrder.id },
+          ["management", "cafe_cashier"],
+        );
+        await saveIdempotent(connection, key, actor.id, "cafe.tables.merge", response);
+        return { response, event };
+      }
+      if (srcOrder.currency !== dstOrder.currency)
+        throw Object.assign(new Error("Cannot merge orders with different currencies."), {
+          status: 409,
+          code: "currency_mismatch",
+        });
+      await connection.execute("UPDATE cafe_order_items SET order_id=? WHERE order_id=?", [
+        dstOrder.id,
+        srcOrder.id,
+      ]);
+      await connection.execute(
+        "UPDATE payments SET business_id=? WHERE business_type='cafe_order' AND business_id=?",
+        [dstOrder.id, srcOrder.id],
+      );
+      const nextSubtotal = Number(dstOrder.subtotal_minor) + Number(srcOrder.subtotal_minor);
+      const nextDiscount = Number(dstOrder.discount_minor) + Number(srcOrder.discount_minor);
+      const nextPaid = Number(dstOrder.paid_minor) + Number(srcOrder.paid_minor);
+      const charges = calculateCafeCharges(nextSubtotal, nextDiscount, {
+        serviceEnabled: Boolean(dstOrder.service_charge_enabled),
+        servicePercent: Number(dstOrder.service_charge_percent),
+        vatEnabled: Boolean(dstOrder.vat_enabled),
+        vatPercent: Number(dstOrder.vat_percent),
+      });
+      await connection.execute(
+        "UPDATE cafe_orders SET subtotal_minor=?,discount_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,paid_minor=?,version=version+1,updated_by=? WHERE id=?",
+        [
+          nextSubtotal,
+          nextDiscount,
+          charges.serviceMinor,
+          charges.vatMinor,
+          charges.totalMinor,
+          nextPaid,
+          actor.id,
+          dstOrder.id,
+        ],
+      );
+      await connection.execute(
+        "UPDATE cafe_orders SET status='cancelled',subtotal_minor=0,discount_minor=0,service_charge_minor=0,vat_minor=0,total_minor=0,paid_minor=0,version=version+1,updated_by=? WHERE id=?",
+        [actor.id, srcOrder.id],
+      );
+      const merged = await orderView(connection, String(dstOrder.id));
+      const response = {
+        order: merged,
+        mergedFromOrderId: String(srcOrder.id),
+        sourceTableId,
+        targetTableId,
+      };
+      const event = await writeEvent(
+        connection,
+        actor.id,
+        "cafe_table",
+        String(targetTableId),
+        "tables_merged",
+        { sourceTableId, targetTableId, targetOrderId: dstOrder.id, sourceOrderId: srcOrder.id },
+        ["management", "cafe_cashier"],
+      );
+      await writeAudit(
+        connection,
+        actor.id,
+        "cafe.tables_merged",
+        "order",
+        String(dstOrder.id),
+        { sourceOrderId: srcOrder.id, sourceTableId },
+        { targetOrderId: dstOrder.id, targetTableId, totalMinor: charges.totalMinor },
+      );
+      await saveIdempotent(connection, key, actor.id, "cafe.tables.merge", response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "merge_failed", message: error.message });
+    return next(error);
+  }
+});
+
+cafeRouter.post("/api/cafe/orders/:id/split", cafeUser, async (req, res, next) => {
+  const orderId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!UUID.test(orderId)) return res.status(400).json({ error: "invalid_order_id" });
+  const rawItemIds = Array.isArray(req.body?.itemIds)
+    ? req.body.itemIds.filter((x: unknown) => typeof x === "string" && UUID.test(x))
+    : [];
+  const targetTableIdRaw = req.body?.targetTableId;
+  const targetTableId =
+    targetTableIdRaw === null || targetTableIdRaw === undefined ? null : Number(targetTableIdRaw);
+  if (!rawItemIds.length) return res.status(400).json({ error: "split_items_required" });
+  if (targetTableId !== null && (!Number.isSafeInteger(targetTableId) || targetTableId < 1))
+    return res.status(400).json({ error: "invalid_target_table" });
+  let key: string;
+  try {
+    key = requiredIdempotencyKey(req);
+  } catch (error: any) {
+    return res
+      .status(error.status || 400)
+      .json({ error: error.code || "idempotency_key_required" });
+  }
+  const actor = userOf(req);
+  try {
+    await ensureCafeOrderColumns();
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.order.split");
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_orders WHERE id=? FOR UPDATE",
+        [orderId],
+      );
+      const order = orders[0];
+      if (!order || !occupiedTableStates.includes(order.status))
+        throw Object.assign(new Error("Only an active order can be split."), {
+          status: 409,
+          code: "order_not_splittable",
+        });
+      const [lines] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_order_items WHERE order_id=? FOR UPDATE",
+        [orderId],
+      );
+      const itemIdSet = new Set<string>(rawItemIds);
+      const movingLines = (lines as any[]).filter((l) => itemIdSet.has(String(l.id)));
+      const stayingLines = (lines as any[]).filter((l) => !itemIdSet.has(String(l.id)));
+      if (!movingLines.length || !stayingLines.length)
+        throw Object.assign(
+          new Error(
+            "Select at least one item to split while leaving at least one item on the original invoice.",
+          ),
+          { status: 400, code: "invalid_split_selection" },
+        );
+      let nextStationLabel = `${order.station_label || "Table"} (Split)`;
+      if (targetTableId !== null) {
+        const [tRows] = await connection.execute<RowDataPacket[]>(
+          "SELECT * FROM cafe_tables WHERE id=? FOR UPDATE",
+          [targetTableId],
+        );
+        const t = tRows[0];
+        if (!t || !t.active)
+          throw Object.assign(new Error("Target table is unavailable."), {
+            status: 409,
+            code: "target_table_unavailable",
+          });
+        const [busy] = await connection.execute<RowDataPacket[]>(
+          `SELECT id FROM cafe_orders WHERE table_id=? AND status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+          [targetTableId, ...occupiedTableStates],
+        );
+        if (busy.length)
+          throw Object.assign(new Error("Target table already has an active order."), {
+            status: 409,
+            code: "target_table_occupied",
+          });
+        nextStationLabel = `Table ${String(t.label)}`;
+      }
+      const cfg: CafeChargeConfig = {
+        serviceEnabled: Boolean(order.service_charge_enabled),
+        servicePercent: Number(order.service_charge_percent),
+        vatEnabled: Boolean(order.vat_enabled),
+        vatPercent: Number(order.vat_percent),
+      };
+      const stayingSubtotal = stayingLines.reduce((s, l) => s + Number(l.line_minor || 0), 0);
+      const movingSubtotal = movingLines.reduce((s, l) => s + Number(l.line_minor || 0), 0);
+      const stayingCharges = calculateCafeCharges(
+        stayingSubtotal,
+        Math.min(Number(order.discount_minor || 0), stayingSubtotal),
+        cfg,
+      );
+      if (stayingCharges.totalMinor < Number(order.paid_minor || 0))
+        throw Object.assign(
+          new Error("Remaining invoice total cannot be less than the amount already paid."),
+          { status: 409, code: "total_below_paid" },
+        );
+      const movingCharges = calculateCafeCharges(movingSubtotal, 0, cfg);
+      const newOrderId = randomUUID();
+      const newInvoiceNumber = await allocateCafeInvoiceNumber(connection);
+      await connection.execute(
+        "INSERT INTO cafe_orders (id,station_label,status,subtotal_minor,discount_minor,total_minor,paid_minor,currency,shift_id,version,created_by,updated_by,idempotency_key,table_id,invoice_number,service_charge_enabled,service_charge_percent,service_charge_minor,vat_enabled,vat_percent,vat_minor) VALUES (?,?,'open',?,0,?,0,?,?,1,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+          newOrderId,
+          nextStationLabel,
+          movingSubtotal,
+          movingCharges.totalMinor,
+          order.currency,
+          order.shift_id,
+          actor.id,
+          actor.id,
+          idempotencyForPayment(key, "split"),
+          targetTableId,
+          newInvoiceNumber,
+          cfg.serviceEnabled,
+          cfg.servicePercent,
+          movingCharges.serviceMinor,
+          cfg.vatEnabled,
+          cfg.vatPercent,
+          movingCharges.vatMinor,
+        ],
+      );
+      for (const line of movingLines) {
+        await connection.execute("UPDATE cafe_order_items SET order_id=? WHERE id=?", [
+          newOrderId,
+          line.id,
+        ]);
+      }
+      await connection.execute(
+        "UPDATE cafe_orders SET subtotal_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?",
+        [
+          stayingSubtotal,
+          stayingCharges.serviceMinor,
+          stayingCharges.vatMinor,
+          stayingCharges.totalMinor,
+          actor.id,
+          orderId,
+        ],
+      );
+      if (targetTableId !== null) {
+        await connection.execute(
+          "UPDATE cafe_tables SET reserved=FALSE,status_override=NULL,reservation_json=NULL,version=version+1,updated_by=? WHERE id=?",
+          [actor.id, targetTableId],
+        );
+      }
+      const response = {
+        originalOrder: await orderView(connection, orderId),
+        splitOrder: await orderView(connection, newOrderId),
+      };
+      const event = await writeEvent(
+        connection,
+        actor.id,
+        "order",
+        orderId,
+        "split",
+        { originalOrderId: orderId, splitOrderId: newOrderId, targetTableId },
+        ["management", "cafe_cashier"],
+      );
+      await writeAudit(
+        connection,
+        actor.id,
+        "order.split",
+        "order",
+        orderId,
+        { lineCount: lines.length },
+        { splitOrderId: newOrderId, movedCount: movingLines.length, targetTableId },
+      );
+      await saveIdempotent(connection, key, actor.id, "cafe.order.split", response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.status(201).json(result.response);
+  } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "split_failed", message: error.message });
+    return next(error);
+  }
+});
+
+cafeRouter.post("/api/cafe/orders/:id/reopen", manager, async (req, res, next) => {
+  const orderId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!UUID.test(orderId)) return res.status(400).json({ error: "invalid_order_id" });
+  let key: string;
+  try {
+    key = requiredIdempotencyKey(req);
+  } catch (error: any) {
+    return res
+      .status(error.status || 400)
+      .json({ error: error.code || "idempotency_key_required" });
+  }
+  const actor = userOf(req);
+  try {
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.order.reopen");
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_orders WHERE id=? FOR UPDATE",
+        [orderId],
+      );
+      const order = orders[0];
+      if (!order || !["paid", "cancelled"].includes(order.status))
+        throw Object.assign(new Error("Only a closed or cancelled invoice can be reopened."), {
+          status: 409,
+          code: "order_not_reopenable",
+        });
+      if (order.table_id != null) {
+        const [busy] = await connection.execute<RowDataPacket[]>(
+          `SELECT id FROM cafe_orders WHERE table_id=? AND status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1 FOR UPDATE`,
+          [order.table_id, ...occupiedTableStates],
+        );
+        if (busy.length)
+          throw Object.assign(
+            new Error("Cannot reopen invoice because its table already has an active order."),
+            { status: 409, code: "cafe_table_occupied" },
+          );
+      }
+      await connection.execute(
+        "UPDATE cafe_orders SET status='open',settled_at=NULL,version=version+1,updated_by=? WHERE id=?",
+        [actor.id, orderId],
+      );
+      const response = { order: await orderView(connection, orderId) };
+      const event = await writeEvent(
+        connection,
+        actor.id,
+        "order",
+        orderId,
+        "reopened",
+        { id: orderId, tableId: order.table_id },
+        ["management", "cafe_cashier"],
+      );
+      await writeAudit(
+        connection,
+        actor.id,
+        "order.reopened",
+        "order",
+        orderId,
+        { status: order.status },
+        { status: "open" },
+      );
+      await saveIdempotent(connection, key, actor.id, "cafe.order.reopen", response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "reopen_failed", message: error.message });
     return next(error);
   }
 });

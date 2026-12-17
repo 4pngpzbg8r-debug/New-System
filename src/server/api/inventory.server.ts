@@ -401,12 +401,10 @@ register("GET", "/api/inventory/export.csv", async (req, res, next) => {
 register("POST", "/api/inventory", async (req, res, next) => {
   const parsed = itemSchema.safeParse(req.body);
   if (!parsed.success)
-    return res
-      .status(400)
-      .json({
-        error: "invalid_inventory_item",
-        details: parsed.error.issues.map((x) => x.message),
-      });
+    return res.status(400).json({
+      error: "invalid_inventory_item",
+      details: parsed.error.issues.map((x) => x.message),
+    });
   const key = parseKey(req, res);
   if (!key) return;
   const actor = req.actor;
@@ -774,12 +772,10 @@ register("PUT", "/api/inventory/recipes/:menuItemId", async (req, res, next) => 
   const menuItemId = typeof req.params.menuItemId === "string" ? req.params.menuItemId : "";
   const parsed = recipeSchema.safeParse(req.body);
   if (!z.string().uuid().safeParse(menuItemId).success || !parsed.success)
-    return res
-      .status(400)
-      .json({
-        error: "invalid_recipe",
-        details: parsed.success ? [] : parsed.error.issues.map((x) => x.message),
-      });
+    return res.status(400).json({
+      error: "invalid_recipe",
+      details: parsed.success ? [] : parsed.error.issues.map((x) => x.message),
+    });
   if (
     new Set(parsed.data.lines.map((line) => line.inventoryItemId)).size !== parsed.data.lines.length
   )

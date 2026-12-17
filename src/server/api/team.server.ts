@@ -392,20 +392,16 @@ managementRouter.get("/api/team/users", manager, async (_req, res, next) => {
 managementRouter.post("/api/team/local-users", manager, async (req, res, next) => {
   const parsed = localUserSchema.safeParse(req.body);
   if (!parsed.success)
-    return res
-      .status(400)
-      .json({
-        error: "invalid_local_user",
-        details: parsed.error.issues.map((issue) => issue.message),
-      });
+    return res.status(400).json({
+      error: "invalid_local_user",
+      details: parsed.error.issues.map((issue) => issue.message),
+    });
   const actor = userOf(req);
   if (parsed.data.role === "management" && !actor.is_owner)
-    return res
-      .status(403)
-      .json({
-        error: "owner_required",
-        message: "Only the PLAYPAUSE owner can create another management account.",
-      });
+    return res.status(403).json({
+      error: "owner_required",
+      message: "Only the PLAYPAUSE owner can create another management account.",
+    });
   let customPermissions: CustomPermissionsMap | null = null;
   if (parsed.data.permissions !== undefined) {
     try {
@@ -418,13 +414,11 @@ managementRouter.post("/api/team/local-users", manager, async (req, res, next) =
         ([k, v]) => v === true && OWNER_ONLY_PERMISSIONS.has(k as any),
       );
       if (touchesOwnerPerm) {
-        return res
-          .status(403)
-          .json({
-            error: "owner_required",
-            message:
-              "Only the PLAYPAUSE owner can grant administrative employee or system-settings permissions.",
-          });
+        return res.status(403).json({
+          error: "owner_required",
+          message:
+            "Only the PLAYPAUSE owner can grant administrative employee or system-settings permissions.",
+        });
       }
     }
   }
@@ -551,12 +545,10 @@ managementRouter.post("/api/team/users/:id/local-password", manager, async (req,
     return res.status(400).json({ error: "invalid_local_password_reset" });
   const actor = userOf(req);
   if (!actor.is_owner && id === actor.id)
-    return res
-      .status(403)
-      .json({
-        error: "self_service_password_change_required",
-        message: "Change your own password through your authenticated account settings.",
-      });
+    return res.status(403).json({
+      error: "self_service_password_change_required",
+      message: "Change your own password through your authenticated account settings.",
+    });
 
   let key: string;
   try {
@@ -692,12 +684,10 @@ managementRouter.patch("/api/team/users/:id", manager, async (req, res, next) =>
   }
   const actor = userOf(req);
   if (id === actor.id && hasPermissionsField) {
-    return res
-      .status(403)
-      .json({
-        error: "self_permission_edit_forbidden",
-        message: "You cannot modify your own permissions.",
-      });
+    return res.status(403).json({
+      error: "self_permission_edit_forbidden",
+      message: "You cannot modify your own permissions.",
+    });
   }
   try {
     const result = await withTransaction(async (connection) => {
@@ -943,13 +933,11 @@ managementRouter.post("/api/team/invites", manager, async (req, res, next) => {
       return { id, expires, event };
     });
     publishCommittedEvent(result.event);
-    return res
-      .status(201)
-      .json({
-        invite: { id: result.id, email, role: parsed.data.role, expiresAt: result.expires },
-        token,
-        acceptancePath: `/auth/accept-invite?token=${encodeURIComponent(token)}`,
-      });
+    return res.status(201).json({
+      invite: { id: result.id, email, role: parsed.data.role, expiresAt: result.expires },
+      token,
+      acceptancePath: `/auth/accept-invite?token=${encodeURIComponent(token)}`,
+    });
   } catch (error: any) {
     if (error?.status)
       return res

@@ -65,7 +65,6 @@ const quickShortcuts: Array<{
   { key: "inventory", page: "inventory", icon: Boxes, images: shortcutAssets.inventory },
   { key: "auditLog", page: "audit", icon: PenLine, images: shortcutAssets.audit },
   { key: "team", page: "team", icon: ShieldCheck, images: shortcutAssets.team },
-  { key: "messages", page: "messages", icon: Sparkles, images: shortcutAssets.messages },
   { key: "settings", page: "settings", icon: RefreshCw, images: shortcutAssets.settings },
 ];
 
@@ -348,10 +347,6 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
   const topMenuItems = summary?.topMenuItems || data.report?.topMenuItems || [];
   const expandedInsights =
     summary?.expandedInsights || data.report?.expandedInsights || data.report?.insights || [];
-  const unreadMessagesCount = useMemo(
-    () => (data.messages || []).filter((m: any) => m.unread && m.senderId !== user.id).length,
-    [data.messages, user.id],
-  );
   const shortcutBadges = useMemo<
     Partial<Record<Target, { count: number; tone: "info" | "warning" | "danger" | "success" }>>
   >(() => {
@@ -370,7 +365,6 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
       const hasZero = lowStockItems.some((item: any) => Number(item.quantity) <= 0);
       out.inventory = { count: lowStockItems.length, tone: hasZero ? "danger" : "warning" };
     }
-    if (unreadMessagesCount > 0) out.messages = { count: unreadMessagesCount, tone: "danger" };
     return out;
   }, [
     kidsOverview.insideChildren,
@@ -378,7 +372,6 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
     openOrders.length,
     openShifts.length,
     lowStockItems,
-    unreadMessagesCount,
   ]);
 
   // Donut segments for Cash vs InstaPay vs Card/Other (Ref 7 vibrant ring palette)
@@ -1597,7 +1590,7 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
                     <b>{shift.area === "kids" ? text("kids") : text("cafe")}</b>
                     <small>
                       {shift.openedByUsername || shift.openedByName
-                        ? `${shift.openedByUsername || shift.openedByName} · `
+                        ? `${lang === "ar" ? "فُتحت بواسطة" : "Opened by"}: ${shift.openedByUsername || shift.openedByName} · `
                         : ""}
                       {formatDate(shift.openedAt || shift.opened_at, lang)} · {shift.currency}
                     </small>

@@ -1246,12 +1246,10 @@ kidsRouter.post("/api/kids/tickets", kidsUser, async (req, res, next) => {
       .status(400)
       .json({ error: "invalid_ticket", details: parsed.error.issues.map((x) => x.message) });
   if (parsed.data.siblingNames && parsed.data.siblingNames.length !== parsed.data.siblings)
-    return res
-      .status(400)
-      .json({
-        error: "sibling_names_mismatch",
-        message: "Provide one name for each sibling, or omit sibling names.",
-      });
+    return res.status(400).json({
+      error: "sibling_names_mismatch",
+      message: "Provide one name for each sibling, or omit sibling names.",
+    });
   let key: string;
   try {
     key = requiredIdempotencyKey(req);
@@ -1683,12 +1681,10 @@ kidsRouter.post("/api/kids/tickets/:id/adjust-duration", kidsUser, async (req, r
   const ticketId = id.safeParse(req.params.id);
   const parsed = durationAdjustInput.safeParse(req.body);
   if (!ticketId.success || !parsed.success) {
-    return res
-      .status(400)
-      .json({
-        error: "invalid_duration_adjustment",
-        details: parsed.success ? [] : parsed.error.issues.map((x) => x.message),
-      });
+    return res.status(400).json({
+      error: "invalid_duration_adjustment",
+      details: parsed.success ? [] : parsed.error.issues.map((x) => x.message),
+    });
   }
   const actor = userOf(req);
   const input = parsed.data;
@@ -1705,12 +1701,10 @@ kidsRouter.post("/api/kids/tickets/:id/adjust-duration", kidsUser, async (req, r
       const currentMinutes = Number(ticket.duration_minutes);
       const revisedMinutes = currentMinutes + input.deltaMinutes;
       if (revisedMinutes < 30 || revisedMinutes > 24 * 60) {
-        return res
-          .status(400)
-          .json({
-            error: "duration_limit",
-            message: "Ticket duration must stay between 30 minutes and 24 hours.",
-          });
+        return res.status(400).json({
+          error: "duration_limit",
+          message: "Ticket duration must stay between 30 minutes and 24 hours.",
+        });
       }
       const snapshot = fromJson<any>(ticket.pricing_snapshot, {});
       const [cfgRows] = await pool.query<RowDataPacket[]>(
@@ -2018,13 +2012,11 @@ kidsRouter.post("/api/kids/tickets/:id/adjust-duration", kidsUser, async (req, r
     return res.json(result.response);
   } catch (error: any) {
     if (error?.status)
-      return res
-        .status(error.status)
-        .json({
-          error: error.code || "ticket_adjust_failed",
-          message: error.message,
-          ...(error.details ? { details: error.details } : {}),
-        });
+      return res.status(error.status).json({
+        error: error.code || "ticket_adjust_failed",
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      });
     if (error?.name === "PricingError")
       return res.status(409).json({ error: "pricing_not_ready", message: error.message });
     return next(error);

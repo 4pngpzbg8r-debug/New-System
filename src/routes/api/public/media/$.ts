@@ -25,15 +25,35 @@ export const Route = createFileRoute("/api/public/media/$")({
           return Response.json({ error: "invalid_media_key" }, { status: 400 });
         }
         try {
+          const { getLocalMedia, MEDIA_BUCKET } = await import("@/server/api/storage.server");
+          const local = getLocalMedia(key);
+          if (local) {
+            return new Response(new Uint8Array(local.bytes), {
+              headers: {
+                "Content-Type": inferImageMime(key, local.contentType),
+                "Cache-Control": "public, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+              },
+            });
+          }
+
+          const { isDatabaseConfigured } = await import("@/server/db.server");
+          if (!isDatabaseConfigured()) {
+            const { handleMockApiRequest } = await import("@/server/api/mock.server");
+            return await handleMockApiRequest("GET", `/api/media/${key}`, request);
+          }
+
           const { getSupabaseAdmin, isSupabaseConfigured } =
             await import("@/server/supabase.server");
           if (!isSupabaseConfigured()) {
             const { handleMockApiRequest } = await import("@/server/api/mock.server");
             return await handleMockApiRequest("GET", `/api/media/${key}`, request);
           }
-          const { MEDIA_BUCKET } = await import("@/server/api/storage.server");
           const { data, error } = await getSupabaseAdmin().storage.from(MEDIA_BUCKET).download(key);
-          if (error || !data) return Response.json({ error: "media_not_found" }, { status: 404 });
+          if (error || !data) {
+            const { handleMockApiRequest } = await import("@/server/api/mock.server");
+            return await handleMockApiRequest("GET", `/api/media/${key}`, request);
+          }
           return new Response(data, {
             headers: {
               "Content-Type": inferImageMime(key, data.type),

@@ -28,6 +28,7 @@ import {
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
 import {
   brandAssets,
+  cafeFloorPlanImage,
   isPaddedMenuPhoto,
   resolveCategoryPhoto,
   resolveMenuItemPhoto,
@@ -35,6 +36,9 @@ import {
 import Cafe3DFloorPlan, {
   mapPosTablesTo3DFloor,
   type CafeTable,
+  type TableHistoryData,
+  type TableReservation,
+  type TableSeatingType,
 } from "./components/Cafe3DFloorPlan.js";
 import { enqueueSafeOperation, isOfflineTransportError } from "./offlineQueue.js";
 import {
@@ -146,8 +150,21 @@ export function CafeView({
 
   // Layout editor state for management
   const [editLayoutMode, setEditLayoutMode] = useState(false);
+  const [layoutMeta, setLayoutMeta] = useState<{ locked: boolean; version: number }>({
+    locked: false,
+    version: 1,
+  });
   const [draftPositions, setDraftPositions] = useState<
-    Record<number, { posX: number; posY: number }>
+    Record<
+      number,
+      {
+        posX: number;
+        posY: number;
+        rotation?: number;
+        type?: TableSeatingType;
+        locked?: boolean;
+      }
+    >
   >({});
   const [layoutBusy, setLayoutBusy] = useState(false);
 
@@ -428,6 +445,12 @@ export function CafeView({
         return merged.length ? merged : prevOrders;
       });
       setTables(nextTables);
+      if (tableResult?.layoutMeta) {
+        setLayoutMeta({
+          locked: Boolean(tableResult.layoutMeta.locked),
+          version: Number(tableResult.layoutMeta.version || 1),
+        });
+      }
       setLoadError("");
     } catch (error: any) {
       setLoadError(
@@ -1218,10 +1241,25 @@ export function CafeView({
     if (!canEditTables) return;
     const nextMode = typeof forceNext === "boolean" ? forceNext : !editLayoutMode;
     if (nextMode) {
-      const initial: Record<number, { posX: number; posY: number }> = {};
+      const initial: Record<
+        number,
+        {
+          posX: number;
+          posY: number;
+          rotation?: number;
+          type?: TableSeatingType;
+          locked?: boolean;
+        }
+      > = {};
       floorPlanTables.forEach((t) => {
         if (t.backendId !== undefined) {
-          initial[t.backendId] = { posX: t.xPercent, posY: t.yPercent };
+          initial[t.backendId] = {
+            posX: t.xPercent,
+            posY: t.yPercent,
+            rotation: t.rotation ?? 0,
+            type: t.type,
+            locked: Boolean(t.locked),
+          };
         }
       });
       setDraftPositions(initial);
@@ -1232,28 +1270,106 @@ export function CafeView({
   };
 
   const handleFloorPlanUpdateTables = (updated: CafeTable[]) => {
-    const nextDraft: Record<number, { posX: number; posY: number }> = {};
+    const nextDraft: Record<
+      number,
+      {
+        posX: number;
+        posY: number;
+        rotation?: number;
+        type?: TableSeatingType;
+        locked?: boolean;
+      }
+    > = {};
     for (const t of updated) {
       if (t.backendId !== undefined) {
-        nextDraft[t.backendId] = { posX: t.xPercent, posY: t.yPercent };
+        nextDraft[t.backendId] = {
+          posX: t.xPercent,
+          posY: t.yPercent,
+          rotation: t.rotation ?? 0,
+          type: t.type,
+          locked: Boolean(t.locked),
+        };
       }
     }
     setDraftPositions(nextDraft);
   };
 
-  const handleQuickAddTable = async () => {
+  const handleToggleLayoutLock = async (nextLocked: boolean) => {
     if (!canEditTables) return;
+    setLayoutBusy(true);
+    try {
+      const res = await api<any>("/api/public/cafe/tables/layout", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({ action: "lock", locked: nextLocked }),
+      });
+      if (res?.layoutMeta) {
+        setLayoutMeta({
+          locked: Boolean(res.layoutMeta.locked),
+          version: Number(res.layoutMeta.version || layoutMeta.version),
+        });
+      } else {
+        setLayoutMeta((prev) => ({ ...prev, locked: nextLocked }));
+      }
+      notify(
+        nextLocked
+          ? txt(lang, "Floor layout locked.", "تم قفل مخطط الصالة.")
+          : txt(lang, "Floor layout unlocked.", "تم فتح قفل مخطط الصالة."),
+        "success",
+      );
+      await load();
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not update layout lock.", "تعذر تحديث قفل المخطط."),
+        "error",
+      );
+    } finally {
+      setLayoutBusy(false);
+    }
+  };
+
+  const handleQuickAddTable = async (draft?: {
+    label: string;
+    seats: number;
+    type: TableSeatingType;
+    xPercent: number;
+    yPercent: number;
+    rotation?: number;
+  }) => {
+    if (!canEditTables) return;
+    if (layoutMeta.locked) {
+      notify(
+        txt(
+          lang,
+          "Unlock the floor layout first to add tables.",
+          "افتح قفل المخطط أولاً لإضافة طاولة.",
+        ),
+        "warning",
+      );
+      return;
+    }
     const existingNums = tables
       .map((t: any) => Number(String(t.tableNumber ?? t.label ?? t.id).replace(/\D/g, "")))
       .filter((n) => Number.isFinite(n) && n > 0);
     const nextNum = (existingNums.length ? Math.max(...existingNums) : tables.length) + 1;
-    const label = `T${nextNum}`;
+    const label = (draft?.label || String(nextNum)).trim();
+    const numericMatch = label.match(/\d+/);
+    const tableNumber = numericMatch ? Number(numericMatch[0]) : nextNum;
+    const capacity = draft?.seats ? Math.max(1, Math.min(40, draft.seats)) : 4;
     setLayoutBusy(true);
     try {
       const created = await api<any>("/api/public/cafe/tables", {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey() },
-        body: JSON.stringify({ label, tableNumber: nextNum, capacity: 4 }),
+        body: JSON.stringify({
+          label,
+          tableNumber,
+          capacity,
+          posX: draft?.xPercent,
+          posY: draft?.yPercent,
+          tableType: draft?.type || "round",
+          rotation: draft?.rotation ?? 0,
+        }),
       });
       notify(txt(lang, `Table ${label} added.`, `تمت إضافة الطاولة ${label}.`), "success");
       await Promise.all([refresh(), load()]);
@@ -1265,8 +1381,74 @@ export function CafeView({
     }
   };
 
+  const handleRenameTable = async (
+    table: CafeTable,
+    nextLabel: string,
+    nextSeats: number,
+    meta?: { type?: TableSeatingType; rotation?: number; locked?: boolean },
+  ) => {
+    if (!canEditTables || table.backendId === undefined) return;
+    const rawTable = tables.find((t: any) => Number(t.id) === table.backendId);
+    if (!rawTable) return;
+    setTables((prev) =>
+      prev.map((t: any) =>
+        Number(t.id) === table.backendId
+          ? {
+              ...t,
+              label: nextLabel,
+              capacity: nextSeats,
+              tableType: meta?.type ?? t.tableType,
+              rotation: meta?.rotation ?? t.rotation,
+              locked: meta?.locked ?? t.locked,
+            }
+          : t,
+      ),
+    );
+    try {
+      const saved = await api<any>(`/api/public/cafe/tables/${table.backendId}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({
+          label: nextLabel,
+          active: rawTable.active !== false,
+          capacity: nextSeats,
+          tableType: meta?.type ?? rawTable.tableType,
+          rotation: meta?.rotation ?? rawTable.rotation,
+          locked: meta?.locked ?? rawTable.locked,
+          expectedVersion: Number(rawTable.version || 1),
+        }),
+      });
+      if (saved?.table) {
+        setTables((prev) =>
+          prev.map((t: any) => (Number(t.id) === table.backendId ? { ...t, ...saved.table } : t)),
+        );
+      }
+      notify(
+        txt(lang, `Table updated to ${nextLabel}.`, `تم تحديث الترابيزة إلى ${nextLabel}.`),
+        "success",
+      );
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not rename table.", "تعذر تعديل اسم أو رقم الترابيزة."),
+        "error",
+      );
+      void load();
+    }
+  };
+
   const handleQuickDeleteTable = async (table: CafeTable) => {
     if (!canEditTables || table.backendId === undefined) return;
+    if (layoutMeta.locked) {
+      notify(
+        txt(
+          lang,
+          "Unlock the floor layout first to remove tables.",
+          "افتح قفل المخطط أولاً لحذف طاولة.",
+        ),
+        "warning",
+      );
+      return;
+    }
     setLayoutBusy(true);
     try {
       await api(`/api/public/cafe/tables/${table.backendId}`, {
@@ -1279,12 +1461,37 @@ export function CafeView({
       );
       await Promise.all([refresh(), load()]);
     } catch (error: any) {
+      const errCode = String(error?.code || error?.message || "");
+      if (errCode.includes("table_has_orders")) {
+        try {
+          await api(`/api/public/cafe/tables/${table.backendId}?soft=1`, {
+            method: "DELETE",
+            headers: { "Idempotency-Key": idempotencyKey() },
+          });
+          notify(
+            txt(
+              lang,
+              `Table ${table.label} archived (order history preserved).`,
+              `تمت أرشفة الطاولة ${table.label} مع الاحتفاظ بالسجل المالي.`,
+            ),
+            "success",
+          );
+          await Promise.all([refresh(), load()]);
+          return;
+        } catch (softErr: any) {
+          notify(
+            softErr?.message || txt(lang, "Could not archive table.", "تعذر أرشفة الطاولة."),
+            "error",
+          );
+          return;
+        }
+      }
       notify(
         error?.message ||
           txt(
             lang,
-            "Table has order history; deactivate it in Manage Tables.",
-            "الطاولة مرتبطة بطلبات سابقة؛ يمكنك تعطيلها من إدارة الطاولات.",
+            "Cannot remove a table with an active or unpaid order.",
+            "لا يمكن حذف طاولة عليها فاتورة مفتوحة أو غير مسددة.",
           ),
         "warning",
       );
@@ -1325,6 +1532,176 @@ export function CafeView({
     }
   };
 
+  const handleChangeTableStatus = async (
+    table: CafeTable,
+    nextStatus: "available" | "reserved" | "cleaning" | "unavailable",
+    reservation?: TableReservation | null,
+  ) => {
+    if (table.backendId === undefined) return;
+    const tid = table.backendId;
+    const rawTable = tables.find((t: any) => Number(t.id) === tid);
+    setReservedTableIds((prev) =>
+      nextStatus === "reserved"
+        ? prev.includes(tid)
+          ? prev
+          : [...prev, tid]
+        : prev.filter((id) => id !== tid),
+    );
+    setTables((prev) =>
+      prev.map((t: any) =>
+        Number(t.id) === tid
+          ? {
+              ...t,
+              reserved: nextStatus === "reserved",
+              statusOverride: nextStatus === "available" ? null : nextStatus,
+              reservation:
+                nextStatus === "reserved" ? (reservation ?? t.reservation ?? null) : null,
+            }
+          : t,
+      ),
+    );
+    try {
+      await api(`/api/public/cafe/tables/${tid}/status`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({
+          statusOverride: nextStatus === "available" ? null : nextStatus,
+          reserved: nextStatus === "reserved",
+          reservation: nextStatus === "reserved" ? reservation || null : null,
+          expectedVersion: rawTable ? Number(rawTable.version || 1) : undefined,
+        }),
+      });
+      notify(
+        txt(lang, `Table ${table.label} status updated.`, `تم تحديث حالة الطاولة ${table.label}.`),
+        "success",
+      );
+      await load();
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not update table status.", "تعذر تحديث حالة الطاولة."),
+        "error",
+      );
+      await load();
+    }
+  };
+
+  const handleTransferOrder = async (table: CafeTable, targetTableId: number) => {
+    if (!guardFinancialOnline()) return;
+    const orderId = table.activeOrderId || table.orderSummary?.orderId;
+    if (!orderId) return;
+    setBusy(true);
+    try {
+      await api(`/api/public/cafe/orders/${orderId}/transfer`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({ targetTableId }),
+      });
+      if (table.backendId !== undefined) {
+        latestServerOrderRef.current.set(table.backendId, null);
+        latestOrderByTableRef.current.set(table.backendId, null);
+      }
+      setSelectedTableId(String(targetTableId));
+      notify(
+        txt(lang, "Order transferred to target table.", "تم نقل الفاتورة إلى الطاولة المختارة."),
+        "success",
+      );
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not transfer table order.", "تعذر نقل الفاتورة."),
+        "error",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMergeTables = async (sourceTable: CafeTable, targetTableId: number) => {
+    if (!guardFinancialOnline() || sourceTable.backendId === undefined) return;
+    setBusy(true);
+    try {
+      await api("/api/public/cafe/tables/merge", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({
+          sourceTableId: sourceTable.backendId,
+          targetTableId,
+        }),
+      });
+      latestServerOrderRef.current.set(sourceTable.backendId, null);
+      latestOrderByTableRef.current.set(sourceTable.backendId, null);
+      setSelectedTableId(String(targetTableId));
+      notify(
+        txt(lang, "Tables merged into a single invoice.", "تم دمج الطاولتين في فاتورة واحدة."),
+        "success",
+      );
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(error?.message || txt(lang, "Could not merge tables.", "تعذر دمج الطاولات."), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSplitOrder = async (
+    table: CafeTable,
+    itemIds: string[],
+    targetTableId: number | null,
+  ) => {
+    if (!guardFinancialOnline()) return;
+    const orderId = table.activeOrderId || table.orderSummary?.orderId;
+    if (!orderId || itemIds.length === 0) return;
+    setBusy(true);
+    try {
+      await api(`/api/public/cafe/orders/${orderId}/split`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({ itemIds, targetTableId }),
+      });
+      notify(txt(lang, "Invoice split successfully.", "تم تقسيم الفاتورة بنجاح."), "success");
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not split invoice.", "تعذر تقسيم الفاتورة."),
+        "error",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReopenOrder = async (orderId: string) => {
+    if (!guardFinancialOnline() || !canEditTables) return;
+    setBusy(true);
+    try {
+      await api(`/api/public/cafe/orders/${orderId}/reopen`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+      });
+      notify(
+        txt(lang, "Invoice reopened on table.", "تمت إعادة فتح الفاتورة على الطاولة."),
+        "success",
+      );
+      await Promise.all([refresh(), load()]);
+    } catch (error: any) {
+      notify(
+        error?.message || txt(lang, "Could not reopen invoice.", "تعذر إعادة فتح الفاتورة."),
+        "error",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLoadTableHistory = async (tableId: number): Promise<TableHistoryData | null> => {
+    try {
+      const res = await api<TableHistoryData>(`/api/public/cafe/tables/${tableId}/history`);
+      return res;
+    } catch {
+      return null;
+    }
+  };
+
   const saveTableLayout = async () => {
     if (!canEditTables) return;
     setLayoutBusy(true);
@@ -1333,12 +1710,25 @@ export function CafeView({
         id: Number(idStr),
         posX: coords.posX,
         posY: coords.posY,
+        rotation: coords.rotation,
+        tableType: coords.type,
+        locked: coords.locked,
       }));
-      await api("/api/public/cafe/tables/layout", {
+      const res = await api<any>("/api/public/cafe/tables/layout", {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey() },
-        body: JSON.stringify({ action: "save", positions }),
+        body: JSON.stringify({
+          action: "save",
+          positions,
+          expectedLayoutVersion: layoutMeta.version,
+        }),
       });
+      if (res?.layoutMeta) {
+        setLayoutMeta({
+          locked: Boolean(res.layoutMeta.locked),
+          version: Number(res.layoutMeta.version || layoutMeta.version + 1),
+        });
+      }
       notify(txt(lang, "Table layout saved.", "تم حفظ تخطيط الطاولات."), "success");
       setEditLayoutMode(false);
       await Promise.all([refresh(), load()]);
@@ -1347,6 +1737,7 @@ export function CafeView({
         error.message || txt(lang, "Could not save table layout.", "تعذر حفظ تخطيط الطاولات."),
         "error",
       );
+      void load();
     } finally {
       setLayoutBusy(false);
     }
@@ -1356,17 +1747,23 @@ export function CafeView({
     if (!canEditTables) return;
     setLayoutBusy(true);
     try {
-      await api("/api/public/cafe/tables/layout", {
+      const res = await api<any>("/api/public/cafe/tables/layout", {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey() },
         body: JSON.stringify({ action: "reset" }),
       });
+      if (res?.layoutMeta) {
+        setLayoutMeta({
+          locked: Boolean(res.layoutMeta.locked),
+          version: Number(res.layoutMeta.version || layoutMeta.version + 1),
+        });
+      }
       setDraftPositions({});
       setEditLayoutMode(false);
       notify(
         txt(
           lang,
-          "Restored default 16-table RTL layout.",
+          "Restored default 16-table layout.",
           "تمت استعادة التخطيط الافتراضي لـ 16 طاولة.",
         ),
         "success",
@@ -1612,265 +2009,269 @@ export function CafeView({
       )}
       {loadError && <Alert kind="warning">{loadError}</Alert>}
 
-      {/* Interactive 3D Café Tables + Enlarged Shift Profits Action */}
-      <section className="cafe-floorplan-card">
-        <div className="cafe-floorplan-toolbar">
-          <SectionTitle>
-            <Table2 size={17} />
-            {txt(lang, "Interactive 3D Café Tables", "طاولات المقهى التفاعلية")}
-          </SectionTitle>
-
-          <div className="cafe-toolbar-utilities">
-            <div
-              className="cafe-floor-filter-bar"
-              role="group"
-              aria-label={txt(lang, "Filter tables by status", "تصفية الطاولات حسب الحالة")}
-            >
-              {[
-                {
-                  id: "all" as const,
-                  label: txt(lang, "All", "الكل"),
-                  count: floorStats.total,
-                  tone: "all",
-                },
-                {
-                  id: "free" as const,
-                  label: text("availableTable"),
-                  count: floorStats.free,
-                  tone: "free",
-                },
-                {
-                  id: "occupied" as const,
-                  label: text("occupiedTable"),
-                  count: floorStats.occupied,
-                  tone: "occupied",
-                },
-                {
-                  id: "reserved" as const,
-                  label: text("reservedTable"),
-                  count: floorStats.reserved,
-                  tone: "reserved",
-                },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={`cafe-filter-pill tone-${tab.tone}${tableFilter === tab.id ? " is-active" : ""}`}
-                  aria-pressed={tableFilter === tab.id}
-                  onClick={() => setTableFilter(tab.id)}
-                >
-                  <i className="cafe-filter-dot" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  <b>{tab.count}</b>
-                </button>
-              ))}
-            </div>
-
-            <div className="inline-actions" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className="cafe-shift-profits-cta"
-                onClick={() => void openShiftSummaryModal()}
-              >
-                <BarChart3 size={18} />
-                <span>{text("shiftRevenueToday")}</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-quiet"
-                style={{ minHeight: 38, padding: "6px 12px", fontSize: "0.78rem" }}
-                onClick={() => {
-                  setShowOrdersSection(true);
-                  ordersSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-                }}
-              >
-                <ShoppingCart size={14} />
-                <span>
-                  {txt(lang, "Open Orders", "الطلبات المفتوحة")} ({activeOrderList.length})
-                </span>
-              </button>
-
-              {(menuSearch || category !== "all" || tableFilter !== "all") && (
-                <button
-                  type="button"
-                  className="btn btn-quiet"
-                  style={{ minHeight: 38, padding: "6px 11px", fontSize: "0.78rem" }}
-                  onClick={handleResetFilters}
-                >
-                  <RotateCcw size={14} />
-                  <span>{text("resetAction")}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <Cafe3DFloorPlan
-          floorImageSrc="/cafe-3d-floorplan.jpg"
-          tables={floorPlanTables}
-          selectedTableId={selectedTableId}
-          lang={lang === "en" ? "en" : "ar"}
-          statusFilter={tableFilter}
-          canEditLayout={canEditTables}
-          editLayoutMode={editLayoutMode}
-          onToggleEditLayout={(next) => toggleEditLayoutMode(next)}
-          onSelectTable={(table) => setSelectedTableId(String(table.backendId ?? table.id))}
-          onUpdateTables={handleFloorPlanUpdateTables}
-          onAddTable={() => void handleQuickAddTable()}
-          onDeleteTable={(table) => void handleQuickDeleteTable(table)}
-          onToggleReserve={(table) => {
-            if (table.backendId !== undefined) toggleReservedTable(table.backendId);
-          }}
-          onUpdateSeats={(table, seats) => void handleQuickUpdateSeats(table, seats)}
-          onSaveLayout={() => void saveTableLayout()}
-          onResetLayout={() => void resetTableLayout()}
-          onOpenTableManager={() => setShowTableSettings(true)}
-          fmt={fmt}
-          currency={currency}
-          layoutBusy={layoutBusy}
-        />
-      </section>
-
-      {/* Main Café POS Split: Left Category Bar + Scrollable 3D Product Grid | Right Sticky Live Invoice */}
+      {/* Main Café POS Split: Primary Column (Interactive 3D Floor Plan + Menu Grid) | Sticky Live Invoice */}
       <div className="cafe-pos-main-split">
-        <section className="cafe-menu-panel" ref={menuPanelRef}>
-          {/* Single Horizontal 3D Matte Category Bar Above Products */}
-          <div className="cafe-cat-strip" role="tablist" aria-label={text("category")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={category === "all"}
-              className={`cafe-cat-card${category === "all" ? " active" : ""}`}
-              onClick={() => setCategory("all")}
-            >
-              <span className="cafe-cat-thumb">
-                <img src={brandAssets.menuCover} alt={txt(lang, "All", "الكل")} loading="lazy" />
-              </span>
-              <span>{txt(lang, "All Menu", "الكل")}</span>
-            </button>
-            {sortedCategories.map((cat: any) => {
-              const catPhoto = categoryPhotoMap.get(String(cat.id)) || brandAssets.menuCover;
-              const label = lang === "ar" ? cat.nameAr || cat.name : cat.name || cat.nameAr;
-              return (
-                <button
-                  type="button"
-                  role="tab"
-                  key={cat.id}
-                  aria-selected={category === cat.id}
-                  className={`cafe-cat-card${category === cat.id ? " active" : ""}`}
-                  onClick={() => setCategory(cat.id)}
-                >
-                  <span className="cafe-cat-thumb">
-                    <img
-                      src={catPhoto}
-                      alt={label}
-                      loading="lazy"
-                      className={isPaddedMenuPhoto(catPhoto) ? "pp-menu-crop" : undefined}
-                    />
-                  </span>
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div className="cafe-pos-primary-col">
+          {/* Interactive 3D Café Tables + Shift Profits Action */}
+          <section className="cafe-floorplan-card">
+            <div className="cafe-floorplan-toolbar">
+              <SectionTitle>
+                <Table2 size={17} />
+                {txt(lang, "Interactive 3D Café Tables", "مخطط طاولات المقهى ثلاثي الأبعاد")}
+              </SectionTitle>
 
-          {filteredMenu.length === 0 ? (
-            <EmptyState
-              title={txt(lang, "No matching menu items", "لا توجد أصناف مطابقة")}
-              detail={txt(
-                lang,
-                "Managers can add products or bulk-import the PDF/Excel menu.",
-                "يمكن للمدير إضافة الأصناف أو استيرادها من القائمة.",
-              )}
-            />
-          ) : (
-            <div className="cafe-products-scroll">
-              <div className="cafe-products-grid is-enlarged">
-                {filteredMenu.map((product: any) => {
-                  const catObj = categoryMap.get(String(product.categoryId));
-                  const photoUrl = resolveMenuItemPhoto({
-                    imageUrl: product.imageUrl,
-                    name: product.name,
-                    nameAr: product.nameAr,
-                    categoryName: catObj?.name || catObj?.nameAr || "",
-                  });
-                  const cartQty = productQtyMap.get(product.id) || 0;
-                  const displayName = lang === "ar" ? product.nameAr || product.name : product.name;
+              <div className="cafe-toolbar-utilities">
+                <div className="inline-actions" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="cafe-shift-profits-cta"
+                    onClick={() => void openShiftSummaryModal()}
+                  >
+                    <BarChart3 size={18} />
+                    <span>{text("shiftRevenueToday")}</span>
+                  </button>
 
-                  return (
-                    <article
-                      key={product.id}
-                      className={`cafe-product-card cafe-product-card-3d${cartQty > 0 ? " in-cart" : ""}`}
+                  <button
+                    type="button"
+                    className="btn btn-quiet"
+                    style={{ minHeight: 38, padding: "6px 12px", fontSize: "0.78rem" }}
+                    onClick={() => {
+                      setShowOrdersSection(true);
+                      ordersSectionRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                    }}
+                  >
+                    <ShoppingCart size={14} />
+                    <span>
+                      {txt(lang, "Open Orders", "الطلبات المفتوحة")} ({activeOrderList.length})
+                    </span>
+                  </button>
+
+                  {(menuSearch || category !== "all" || tableFilter !== "all") && (
+                    <button
+                      type="button"
+                      className="btn btn-quiet"
+                      style={{ minHeight: 38, padding: "6px 11px", fontSize: "0.78rem" }}
+                      onClick={handleResetFilters}
                     >
-                      {cartQty > 0 && (
-                        <span className="cafe-card-selected-check" aria-hidden="true">
-                          <Check size={12} strokeWidth={3} />
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        className="cafe-product-thumb cafe-product-media"
-                        onClick={() => handleProductClick(product)}
-                        aria-label={displayName}
-                      >
-                        {photoUrl ? (
-                          <img
-                            src={photoUrl}
-                            alt={displayName}
-                            loading="lazy"
-                            className={isPaddedMenuPhoto(photoUrl) ? "pp-menu-crop" : undefined}
-                          />
-                        ) : (
-                          <Coffee size={28} />
-                        )}
-                      </button>
-
-                      <div
-                        className="cafe-product-info"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => handleProductClick(product)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            handleProductClick(product);
-                          }
-                        }}
-                      >
-                        <b className="cafe-product-title-royal">{displayName}</b>
-                        <strong className="cafe-product-price-bold">
-                          {fmt(product.priceMinor, product.currency)}
-                        </strong>
-                      </div>
-
-                      <div className="cafe-card-stepper">
-                        <button
-                          type="button"
-                          aria-label={`Remove one ${displayName}`}
-                          disabled={!selectedTable || !selectedShift || cartQty === 0}
-                          onClick={() => handleProductStep(product, -1)}
-                        >
-                          <Minus size={12} />
-                        </button>
-                        <b>{cartQty || 0}</b>
-                        <button
-                          type="button"
-                          aria-label={`Add one ${displayName}`}
-                          disabled={!selectedTable || !selectedShift}
-                          onClick={() => handleProductStep(product, 1)}
-                        >
-                          <Plus size={12} />
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
+                      <RotateCcw size={14} />
+                      <span>{text("resetAction")}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          )}
-        </section>
+
+            <Cafe3DFloorPlan
+              floorImageSrc={cafeFloorPlanImage}
+              tables={floorPlanTables}
+              selectedTableId={selectedTableId}
+              lang={lang === "en" ? "en" : "ar"}
+              statusFilter={tableFilter}
+              canEditLayout={canEditTables}
+              editLayoutMode={editLayoutMode}
+              layoutLocked={layoutMeta.locked}
+              onToggleEditLayout={(next) => toggleEditLayoutMode(next)}
+              onToggleLayoutLock={(nextLocked) => void handleToggleLayoutLock(nextLocked)}
+              onSelectTable={(table) => setSelectedTableId(String(table.backendId ?? table.id))}
+              onUpdateTables={handleFloorPlanUpdateTables}
+              onLayoutChange={handleFloorPlanUpdateTables}
+              onAddTable={(draft) => void handleQuickAddTable(draft)}
+              onRenameTable={(table, nextLabel, nextSeats, meta) =>
+                void handleRenameTable(table, nextLabel, nextSeats, meta)
+              }
+              onDeleteTable={(table) => void handleQuickDeleteTable(table)}
+              onToggleReserve={(table) => {
+                if (table.backendId !== undefined) toggleReservedTable(table.backendId);
+              }}
+              onChangeTableStatus={(table, nextStatus, reservation) =>
+                void handleChangeTableStatus(table, nextStatus, reservation)
+              }
+              onUpdateSeats={(table, seats) => void handleQuickUpdateSeats(table, seats)}
+              onAddItemForTable={(table) => {
+                setSelectedTableId(String(table.backendId ?? table.id));
+                menuPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+              onPrintTableOrder={(table) => {
+                const liveOrder =
+                  table.backendId !== undefined ? liveTableOrderMap.get(table.backendId) : null;
+                if (liveOrder) {
+                  setReceiptPreviewOrder(liveOrder);
+                }
+              }}
+              onSettleTableOrder={(table) => {
+                const liveOrder =
+                  table.backendId !== undefined ? liveTableOrderMap.get(table.backendId) : null;
+                if (liveOrder) {
+                  setSelectedTableId(String(table.backendId));
+                  setPayOrder(liveOrder);
+                  setPayAmount(
+                    moneyMajorString(
+                      Number(liveOrder.dueMinor ?? liveOrder.totalMinor ?? 0),
+                      liveOrder.currency || currency,
+                    ),
+                  );
+                }
+              }}
+              onTransferOrder={(table, targetTableId) => handleTransferOrder(table, targetTableId)}
+              onMergeTables={(sourceTable, targetTableId) =>
+                handleMergeTables(sourceTable, targetTableId)
+              }
+              onSplitOrder={(table, itemIds, targetTableId) =>
+                handleSplitOrder(table, itemIds, targetTableId)
+              }
+              onReopenOrder={(orderId) => handleReopenOrder(orderId)}
+              onLoadTableHistory={(tableId) => handleLoadTableHistory(tableId)}
+              onSaveLayout={() => void saveTableLayout()}
+              onResetLayout={() => void resetTableLayout()}
+              onOpenTableManager={() => setShowTableSettings(true)}
+              fmt={fmt}
+              currency={currency}
+              layoutBusy={layoutBusy}
+            />
+          </section>
+
+          <section className="cafe-menu-panel" ref={menuPanelRef}>
+            {/* Single Horizontal 3D Matte Category Bar Above Products */}
+            <div className="cafe-cat-strip" role="tablist" aria-label={text("category")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={category === "all"}
+                className={`cafe-cat-card${category === "all" ? " active" : ""}`}
+                onClick={() => setCategory("all")}
+              >
+                <span className="cafe-cat-thumb">
+                  <img src={brandAssets.menuCover} alt={txt(lang, "All", "الكل")} loading="lazy" />
+                </span>
+                <span>{txt(lang, "All Menu", "الكل")}</span>
+              </button>
+              {sortedCategories.map((cat: any) => {
+                const catPhoto = categoryPhotoMap.get(String(cat.id)) || brandAssets.menuCover;
+                const label = lang === "ar" ? cat.nameAr || cat.name : cat.name || cat.nameAr;
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    key={cat.id}
+                    aria-selected={category === cat.id}
+                    className={`cafe-cat-card${category === cat.id ? " active" : ""}`}
+                    onClick={() => setCategory(cat.id)}
+                  >
+                    <span className="cafe-cat-thumb">
+                      <img
+                        src={catPhoto}
+                        alt={label}
+                        loading="lazy"
+                        className={isPaddedMenuPhoto(catPhoto) ? "pp-menu-crop" : undefined}
+                      />
+                    </span>
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredMenu.length === 0 ? (
+              <EmptyState
+                title={txt(lang, "No matching menu items", "لا توجد أصناف مطابقة")}
+                detail={txt(
+                  lang,
+                  "Managers can add products or bulk-import the PDF/Excel menu.",
+                  "يمكن للمدير إضافة الأصناف أو استيرادها من القائمة.",
+                )}
+              />
+            ) : (
+              <div className="cafe-products-scroll">
+                <div className="cafe-products-grid is-enlarged">
+                  {filteredMenu.map((product: any) => {
+                    const catObj = categoryMap.get(String(product.categoryId));
+                    const photoUrl = resolveMenuItemPhoto({
+                      imageUrl: product.imageUrl,
+                      name: product.name,
+                      nameAr: product.nameAr,
+                      categoryName: catObj?.name || catObj?.nameAr || "",
+                    });
+                    const cartQty = productQtyMap.get(product.id) || 0;
+                    const displayName =
+                      lang === "ar" ? product.nameAr || product.name : product.name;
+
+                    return (
+                      <article
+                        key={product.id}
+                        className={`cafe-product-card cafe-product-card-3d${cartQty > 0 ? " in-cart" : ""}`}
+                      >
+                        {cartQty > 0 && (
+                          <span className="cafe-card-selected-check" aria-hidden="true">
+                            <Check size={12} strokeWidth={3} />
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          className="cafe-product-thumb cafe-product-media"
+                          onClick={() => handleProductClick(product)}
+                          aria-label={displayName}
+                        >
+                          {photoUrl ? (
+                            <img
+                              src={photoUrl}
+                              alt={displayName}
+                              loading="lazy"
+                              className={isPaddedMenuPhoto(photoUrl) ? "pp-menu-crop" : undefined}
+                            />
+                          ) : (
+                            <Coffee size={28} />
+                          )}
+                        </button>
+
+                        <div
+                          className="cafe-product-info"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => handleProductClick(product)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleProductClick(product);
+                            }
+                          }}
+                        >
+                          <b className="cafe-product-title-royal">{displayName}</b>
+                          <strong className="cafe-product-price-bold">
+                            {fmt(product.priceMinor, product.currency)}
+                          </strong>
+                        </div>
+
+                        <div className="cafe-card-stepper">
+                          <button
+                            type="button"
+                            aria-label={`Remove one ${displayName}`}
+                            disabled={!selectedTable || !selectedShift || cartQty === 0}
+                            onClick={() => handleProductStep(product, -1)}
+                          >
+                            <Minus size={12} />
+                          </button>
+                          <b>{cartQty || 0}</b>
+                          <button
+                            type="button"
+                            aria-label={`Add one ${displayName}`}
+                            disabled={!selectedTable || !selectedShift}
+                            onClick={() => handleProductStep(product, 1)}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
 
         {/* Right Sticky Live Invoice Panel (Always Right Side in RTL & LTR) */}
         <aside className="cafe-invoice-panel">
@@ -2287,12 +2688,14 @@ export function CafeView({
               <div className="stack">
                 <div className="ticket-drawer-specs">
                   <div className="ticket-drawer-spec-row">
-                    <span>{text("staff")}</span>
+                    <span>{txt(lang, "Opened by", "فُتحت بواسطة")}</span>
                     <strong>
-                      {selectedShift.openedByName ||
+                      {shiftSummaryStats?.openedByUsername ||
                         selectedShift.openedByUsername ||
-                        user.name ||
-                        user.username}
+                        shiftSummaryStats?.openedByName ||
+                        selectedShift.openedByName ||
+                        user.username ||
+                        user.name}
                     </strong>
                   </div>
                   <div className="ticket-drawer-spec-row">

@@ -280,6 +280,74 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     }
   }, [drawerTicket?.id, drawerTicket?.notes]);
 
+  const computeLocalQuote = (
+    durationMinutes: number,
+    siblingCount: number,
+    companionCount: number,
+    selectedMembershipId: string,
+  ) => {
+    const pricing = data.bootstrap?.pricing;
+    if (!pricing) return null;
+    const intervalMinutes = Math.max(15, Number(pricing.intervalMinutes || 60));
+    const intervals = Math.max(1, Math.ceil(durationMinutes / intervalMinutes));
+    const rawRates: any[] = Array.isArray(pricing.intervalRates)
+      ? pricing.intervalRates
+      : Array.isArray(pricing.durationRates)
+        ? pricing.durationRates
+        : [];
+    const enabledRates = rawRates
+      .filter((r: any) => r && r.enabled !== false)
+      .sort((a: any, b: any) => Number(a.interval || 0) - Number(b.interval || 0));
+    const exact = enabledRates.find((r: any) => Number(r.interval) === intervals);
+    const fallbackUnit = Number(enabledRates[0]?.priceMinor ?? pricing.baseHourMinor ?? 9000);
+    const childBase = exact ? Number(exact.priceMinor || 0) : fallbackUnit * intervals;
+    const siblingPct = Math.max(0, Math.min(100, Number(pricing.siblingDiscountPercent ?? 0)));
+    const siblingUnit = Math.max(0, childBase - Math.round((childBase * siblingPct) / 100));
+    const siblingsTotal = siblingCount * siblingUnit;
+    const freeCompanions = Math.max(0, Number(pricing.companionFreeCount ?? 1));
+    const companionFeeMinor = Math.max(0, Number(pricing.companionFeeMinor ?? 0));
+    const companionTotal = Math.max(0, companionCount - freeCompanions) * companionFeeMinor;
+    const baseMinor = childBase + siblingsTotal + companionTotal;
+    let discountMinor = 0;
+    const appliedOffers: any[] = [];
+    if (selectedMembershipId && pricing.membershipEnabled !== false) {
+      const m = members.find(
+        (item: any) => item.id === selectedMembershipId && item.status === "active",
+      );
+      if (m) {
+        const pct = Number(
+          m.planSnapshot?.discountPercent ?? pricing.membershipDiscountPercent ?? 0,
+        );
+        discountMinor = Math.round((baseMinor * pct) / 100);
+        if (discountMinor > 0) {
+          appliedOffers.push({
+            id: m.id,
+            name: m.planName || "Membership",
+            kind: "membership",
+            discountMinor,
+          });
+        }
+      }
+    }
+    const subtotalAfterDiscount = Math.max(0, baseMinor - discountMinor);
+    const cafeCharges = data.bootstrap?.cafeCharges;
+    const vatEnabled = Boolean(cafeCharges?.kidsVatEnabled ?? pricing.kidsVatEnabled ?? false);
+    const vatPercent = Number(cafeCharges?.kidsVatPercent ?? pricing.kidsVatPercent ?? 14);
+    const vatMinor = vatEnabled ? Math.round((subtotalAfterDiscount * vatPercent) / 100) : 0;
+    return {
+      currency,
+      durationMinutes,
+      baseMinor,
+      discountMinor,
+      vatEnabled,
+      vatPercent,
+      vatMinor,
+      totalMinor: subtotalAfterDiscount + vatMinor,
+      appliedOffers,
+      localEstimate: true,
+    };
+  };
+
   useEffect(() => {
     const durationMinutes = Number(duration);
     const siblingCount = Number(siblings);
@@ -302,6 +370,16 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
       return;
     }
 
+    const immediateQuote = computeLocalQuote(
+      durationMinutes,
+      siblingCount,
+      companionCount,
+      membershipId,
+    );
+    if (immediateQuote) {
+      setQuote(immediateQuote);
+    }
+
     let current = true;
     setQuoteError("");
     const timer = window.setTimeout(() => {
@@ -316,21 +394,36 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
         }),
       })
         .then((result) => {
-          if (current) setQuote(result.quote);
+          if (current && result?.quote) {
+            setQuote(result.quote);
+            setQuoteError("");
+          }
         })
         .catch((error: any) => {
-          if (current)
+          if (!current) return;
+          if (!immediateQuote) {
             setQuoteError(
               error.message ||
                 (lang === "ar" ? "تعذر تحديث معاينة السعر." : "Could not update price preview."),
             );
+          }
         });
-    }, 260);
+    }, 180);
     return () => {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [companions, customerId, duration, lang, membershipId, priceReady, siblings]);
+  }, [
+    companions,
+    customerId,
+    data.bootstrap?.cafeCharges,
+    data.bootstrap?.pricing,
+    duration,
+    lang,
+    membershipId,
+    priceReady,
+    siblings,
+  ]);
 
   useEffect(() => {
     try {
@@ -649,13 +742,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     setSiblingNames((previous) =>
       Array.from({ length: count }, (_, index) => previous[index] || ""),
     );
-    setQuote(null);
-  };
-
-  const adjustAge = (delta: number) => {
-    const current = childAge === "" ? 0 : Math.max(0, Number(childAge) || 0);
-    const next = Math.max(1, Math.min(18, current + delta));
-    setChildAge(String(next));
   };
 
   const stepDuration = (deltaMinutes: number) => {
@@ -666,7 +752,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     );
     if (next !== current) {
       setDuration(String(next));
-      setQuote(null);
     }
   };
 
@@ -1087,26 +1172,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                     autoComplete="off"
                   />
                 </Field>
-                <Field label={lang === "ar" ? "العمر (اختياري)" : "Age (optional)"}>
-                  <div className="kids-age-stepper">
-                    <button type="button" aria-label="Decrease age" onClick={() => adjustAge(-1)}>
-                      −
-                    </button>
-                    <input
-                      type="number"
-                      min="0"
-                      max="120"
-                      step="1"
-                      inputMode="numeric"
-                      placeholder="—"
-                      value={childAge}
-                      onChange={(event) => setChildAge(event.target.value)}
-                    />
-                    <button type="button" aria-label="Increase age" onClick={() => adjustAge(1)}>
-                      +
-                    </button>
-                  </div>
-                </Field>
                 <Field label={text("parent")}>
                   <Input
                     value={parentName}
@@ -1122,6 +1187,18 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                     type="tel"
                     maxLength={40}
                     autoComplete="tel"
+                  />
+                </Field>
+                <Field label={lang === "ar" ? "العمر (اختياري)" : "Age (optional)"}>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="120"
+                    step="1"
+                    inputMode="numeric"
+                    placeholder="—"
+                    value={childAge}
+                    onChange={(event) => setChildAge(event.target.value)}
                   />
                 </Field>
                 <Field label={text("customer")}>
@@ -1174,12 +1251,12 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                     >
                       <button
                         type="button"
-                        className="kids-duration-step-btn"
+                        className="kids-duration-step-btn is-minus"
                         aria-label={lang === "ar" ? "تقليل 30 دقيقة" : "Decrease by 30 minutes"}
                         disabled={Number(duration) <= MIN_DURATION_MINUTES}
                         onClick={() => stepDuration(-30)}
                       >
-                        <Minus size={18} />
+                        <Minus size={18} strokeWidth={2.8} />
                       </button>
                       <div className="kids-duration-display">
                         <strong>{durationLabel(Number(duration || 60), lang)}</strong>
@@ -1189,12 +1266,12 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
                       </div>
                       <button
                         type="button"
-                        className="kids-duration-step-btn"
+                        className="kids-duration-step-btn is-plus"
                         aria-label={lang === "ar" ? "زيادة 30 دقيقة" : "Increase by 30 minutes"}
                         disabled={Number(duration) >= MAX_DURATION_MINUTES}
                         onClick={() => stepDuration(30)}
                       >
-                        <Plus size={18} />
+                        <Plus size={18} strokeWidth={2.8} />
                       </button>
                     </div>
                   </Field>

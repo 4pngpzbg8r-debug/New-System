@@ -300,9 +300,25 @@ async function bootstrap(request: Request): Promise<Response> {
 
   let openOrdersRaw: any[] = [];
   if (role === "management" || role === "cafe_cashier") {
-    const categories = await rows(
-      "SELECT id, name, name_ar, sort_order FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
-    );
+    let categoriesRaw: any[];
+    try {
+      categoriesRaw = await rows(
+        "SELECT id, name, name_ar, sort_order, image_key, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
+      );
+    } catch {
+      categoriesRaw = await rows(
+        "SELECT id, name, name_ar, sort_order, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
+      );
+    }
+    const categories = categoriesRaw.map((c: any) => ({
+      id: c.id,
+      name: c.name,
+      nameAr: c.name_ar ?? null,
+      sortOrder: Number(c.sort_order ?? 0),
+      active: Boolean(c.active ?? true),
+      imageKey: c.image_key || null,
+      imageUrl: c.image_key ? publicImageUrl(String(c.image_key)) : null,
+    }));
     const items = await rows(
       "SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name",
     );
