@@ -1813,12 +1813,13 @@ export async function handleMockApiRequest(
         candidates = res.candidates;
         summary = { method: "spreadsheet", sheets: res.sheetCount };
       } else {
-        const extracted = await extractMenuDocument(bytes);
+        const isPlainText = ext === "txt" || /^text\/plain/i.test(uploadFile.type || "");
+        const extracted = await extractMenuDocument(bytes, isPlainText);
         candidates = parseMenuText(extracted.text, currency);
         summary = {
-          method: extracted.method,
-          pages: extracted.pages,
-          ocrApplied: extracted.ocrApplied,
+          method: extracted.textExtractor,
+          pages: extracted.pageCount,
+          ocrApplied: extracted.ocrUsed,
         };
       }
     } catch (error: any) {
@@ -3192,7 +3193,7 @@ export async function handleMockApiRequest(
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
     const item = store.inventory.find((x) => x.id === params!.id);
-    if (!item) return err(404, "not_found", "Inventory item not found.");
+    if (!item) return json({ error: "not_found", message: "Inventory item not found." }, 404);
     item.alertUnacknowledged = false;
     return json({ item });
   }

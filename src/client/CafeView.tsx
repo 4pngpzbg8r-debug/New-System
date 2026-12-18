@@ -1587,7 +1587,7 @@ export function CafeView({
 
   const handleTransferOrder = async (table: CafeTable, targetTableId: number) => {
     if (!guardFinancialOnline()) return;
-    const orderId = table.activeOrderId || table.orderSummary?.orderId;
+    const orderId = table.orderId || table.order?.id;
     if (!orderId) return;
     setBusy(true);
     try {
@@ -1649,7 +1649,7 @@ export function CafeView({
     targetTableId: number | null,
   ) => {
     if (!guardFinancialOnline()) return;
-    const orderId = table.activeOrderId || table.orderSummary?.orderId;
+    const orderId = table.orderId || table.order?.id;
     if (!orderId || itemIds.length === 0) return;
     setBusy(true);
     try {
