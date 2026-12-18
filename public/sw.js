@@ -1,4 +1,4 @@
-const CACHE_NAME = "playpause-os-shell-v1";
+const CACHE_NAME = "playpause-os-shell-v2";
 const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/pwa-192x192.png",
@@ -54,6 +54,30 @@ self.addEventListener("fetch", (event) => {
   // Navigation requests: network-first with cached shell fallback for offline launches
   if (request.mode === "navigate" && url.origin === self.location.origin) {
     event.respondWith(
+      fetch(request, { cache: "no-store" })
+        .then((response) => {
+          if (response && response.ok && response.type === "basic") {
+            const copy = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((cached) => cached || caches.match("/"))),
+    );
+    return;
+  }
+
+  // Static same-origin assets: network-first so newly published builds always appear immediately,
+  // with cache fallback when offline.
+  const isStaticSameOrigin =
+    url.origin === self.location.origin &&
+    /\.(?:js|css|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname);
+
+  if (isStaticSameOrigin) {
+    event.respondWith(
       fetch(request)
         .then((response) => {
           if (response && response.ok && response.type === "basic") {
@@ -65,21 +89,16 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() =>
-          caches.match(request).then((cached) => cached || caches.match("/")),
-        ),
+        .catch(() => caches.match(request)),
     );
     return;
   }
 
-  // Static same-origin assets & Google Fonts: stale-while-revalidate
-  const isStaticSameOrigin =
-    url.origin === self.location.origin &&
-    /\.(?:js|css|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname);
+  // Google Fonts: cache-first with background revalidation
   const isGoogleFont =
     url.origin === "https://fonts.googleapis.com" || url.origin === "https://fonts.gstatic.com";
 
-  if (isStaticSameOrigin || isGoogleFont) {
+  if (isGoogleFont) {
     event.respondWith(
       caches.match(request).then((cached) => {
         const networkFetch = fetch(request)

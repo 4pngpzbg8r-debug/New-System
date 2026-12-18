@@ -11,10 +11,23 @@ export function registerPlayPauseServiceWorker(): void {
   if (swRegistered || typeof window === "undefined" || !("serviceWorker" in navigator)) return;
   swRegistered = true;
 
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloadedForUpdate = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloadedForUpdate) return;
+    reloadedForUpdate = true;
+    window.location.reload();
+  });
+
   const register = () => {
-    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
-      swRegistered = false;
-    });
+    void navigator.serviceWorker
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then((registration) => {
+        void registration.update().catch(() => undefined);
+      })
+      .catch(() => {
+        swRegistered = false;
+      });
   };
 
   if (document.readyState === "complete") {

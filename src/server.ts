@@ -84,7 +84,7 @@ export default {
       if (pathname === "/manifest.webmanifest" && normalized.ok) {
         const headers = new Headers(normalized.headers);
         headers.set("content-type", "application/manifest+json; charset=utf-8");
-        headers.set("cache-control", "public, max-age=3600");
+        headers.set("cache-control", "no-cache, must-revalidate");
         return new Response(normalized.body, {
           status: normalized.status,
           statusText: normalized.statusText,
@@ -96,6 +96,16 @@ export default {
         headers.set("content-type", "application/javascript; charset=utf-8");
         headers.set("cache-control", "no-cache, no-store, must-revalidate");
         headers.set("service-worker-allowed", "/");
+        return new Response(normalized.body, {
+          status: normalized.status,
+          statusText: normalized.statusText,
+          headers,
+        });
+      }
+      const contentType = normalized.headers.get("content-type") ?? "";
+      if (contentType.includes("text/html")) {
+        const headers = new Headers(normalized.headers);
+        headers.set("cache-control", "no-cache, no-store, must-revalidate");
         return new Response(normalized.body, {
           status: normalized.status,
           statusText: normalized.statusText,
