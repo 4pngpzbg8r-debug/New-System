@@ -1,11 +1,15 @@
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  data?: Record<string, any>;
+  activeOrderId?: string | null;
+  constructor(status: number, code: string, message: string, data?: Record<string, any>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.data = data;
+    this.activeOrderId = typeof data?.activeOrderId === "string" ? data.activeOrderId : null;
   }
 }
 
@@ -172,12 +176,17 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const result = type.includes("json")
     ? await response.json().catch(() => ({}))
     : await response.text();
-  if (!response.ok)
+  if (!response.ok) {
+    if (storageKey && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+      clearPending(storageKey);
+    }
     throw new ApiError(
       response.status,
       result?.error || "request_failed",
       result?.message || result?.details?.join?.(" ") || `Request failed (${response.status}).`,
+      typeof result === "object" && result !== null ? (result as Record<string, any>) : undefined,
     );
+  }
   if (storageKey) clearPending(storageKey);
   return result as T;
 }

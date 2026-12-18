@@ -671,4 +671,333 @@ describe("PLAYPAUSE enhancements v2 — menu parser, charges, media, shifts, ori
     );
     expect(cashierReopenRes.status).toBe(403);
   });
+
+  it("returns dailyTrends with kids check-ins and cafe revenue trends in /api/reports/daily", async () => {
+    const token = await loginStandalone();
+    const today = new Date().toISOString().slice(0, 10);
+    const res = await handleMockApiRequest(
+      "GET",
+      "/api/reports/daily",
+      new Request(`http://localhost:3000/api/reports/daily?from=${today}&to=${today}&businessType=all`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(Array.isArray(body.dailyTrends)).toBe(true);
+    // Single-day query expands visual trend chart to 7-day rolling window
+    expect(body.dailyTrends).toHaveLength(7);
+    expect(body.trendRange?.expandedFromSingleDay).toBe(true);
+    const todayPoint = body.dailyTrends[body.dailyTrends.length - 1];
+    expect(todayPoint.day).toBe(today);
+    expect(typeof todayPoint.kidsCheckins).toBe("number");
+    expect(typeof todayPoint.cafeRevenueMinor).toBe("number");
+    // Grouped ticket/order counts match Postgres schema ({ status, count }[])
+    for (const row of body.tickets || []) {
+      expect(typeof row.status).toBe("string");
+      expect(typeof row.count).toBe("number");
+    }
+    for (const row of body.orders || []) {
+      expect(typeof row.status).toBe("string");
+      expect(typeof row.count).toBe("number");
+    }
+  });
+
+  it("merges repeat 1-click cafe item clicks (including items with default variant) onto one invoice line", async () => {
+    const { buildOptimisticOrderWithLine } = await import("../client/posHelpers.js");
+    const product = {
+      id: "espresso-1",
+      name: "Espresso",
+      nameAr: "إسبريسو",
+      priceMinor: 4500,
+      currency: "EGP",
+      variants: [
+        { name: "Single", priceMinor: 0 },
+        { name: "Double", priceMinor: 1500 },
+      ],
+      addons: [],
+    };
+    const table = { id: 1, label: "1" };
+    const charges = { serviceEnabled: false, servicePercent: 0, vatEnabled: false, vatPercent: 0 };
+
+    const first = buildOptimisticOrderWithLine(null, {
+      table,
+      product,
+      quantity: 1,
+      variant: "Single",
+      addons: [],
+      notes: null,
+      currency: "EGP",
+      shiftId: "shift-1",
+      charges,
+    });
+    expect(first.order.items).toHaveLength(1);
+    expect(first.order.items[0].quantity).toBe(1);
+
+    const second = buildOptimisticOrderWithLine(first.order, {
+      table,
+      product,
+      quantity: 1,
+      variant: "Single",
+      addons: [],
+      notes: null,
+      currency: "EGP",
+      shiftId: "shift-1",
+      charges,
+    });
+    expect(second.order.items).toHaveLength(1);
+    expect(second.order.items[0].quantity).toBe(2);
+    expect(second.matchedExistingLine).toBeTruthy();
+  });
+
+  it("handles full cafe ordering and table lifecycle: create, 409 activeOrderId, add item, edit qty, served edits, delete last item frees table, pay, refund", async () => {
+    const token = await loginStandalone();
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const menuRes = await handleMockApiRequest(
+      "GET",
+      "/api/menu",
+      new Request("http://localhost:3000/api/menu", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(menuRes.status).toBe(200);
+    const menuData = (await menuRes.json()) as any;
+    const itemA = menuData.items[0];
+    const itemB = menuData.items[1] || menuData.items[0];
+    expect(itemA?.id).toBeTruthy();
+
+    // 1. Create order on table 7 -> table 7 becomes occupied
+    const createRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          tableId: 7,
+          items: [{ menuItemId: itemA.id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const createdOrder = ((await createRes.json()) as any).order;
+    expect(createdOrder.tableId).toBe(7);
+    expect(createdOrder.items).toHaveLength(1);
+    expect(createdOrder.items[0].quantity).toBe(1);
+
+    // 2. Duplicate POST /api/cafe/orders on occupied table 7 returns 409 with activeOrderId
+    const dupRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          tableId: 7,
+          items: [{ menuItemId: itemB.id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(dupRes.status).toBe(409);
+    const dupBody = (await dupRes.json()) as any;
+    expect(dupBody.error).toBe("cafe_table_occupied");
+    expect(dupBody.activeOrderId).toBe(createdOrder.id);
+
+    // 3. Add a 2nd item via POST /api/cafe/orders/:id/items
+    const addRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${createdOrder.id}/items`,
+      new Request(`http://localhost:3000/api/cafe/orders/${createdOrder.id}/items`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          expectedVersion: createdOrder.version,
+          items: [{ menuItemId: itemB.id, quantity: 2 }],
+        }),
+      }),
+    );
+    expect(addRes.status).toBe(200);
+    const afterAdd = ((await addRes.json()) as any).order;
+    expect(afterAdd.items).toHaveLength(2);
+    expect(afterAdd.version).toBe(createdOrder.version + 1);
+    expect(afterAdd.subtotalMinor).toBeGreaterThan(createdOrder.subtotalMinor);
+
+    // 4. Increment first item quantity via PATCH /api/cafe/orders/:id/items/:itemId
+    const firstLine = afterAdd.items[0];
+    const patchItemRes = await handleMockApiRequest(
+      "PATCH",
+      `/api/cafe/orders/${afterAdd.id}/items/${firstLine.id}`,
+      new Request(`http://localhost:3000/api/cafe/orders/${afterAdd.id}/items/${firstLine.id}`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          expectedVersion: afterAdd.version,
+          quantity: 3,
+        }),
+      }),
+    );
+    expect(patchItemRes.status).toBe(200);
+    const afterPatch = ((await patchItemRes.json()) as any).order;
+    expect(afterPatch.items.find((x: any) => x.id === firstLine.id).quantity).toBe(3);
+
+    // 5. Advance order to "served" and confirm adding/editing items is still allowed
+    const serveRes = await handleMockApiRequest(
+      "PATCH",
+      `/api/cafe/orders/${afterPatch.id}/status`,
+      new Request(`http://localhost:3000/api/cafe/orders/${afterPatch.id}/status`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          expectedVersion: afterPatch.version,
+          status: "served",
+        }),
+      }),
+    );
+    expect(serveRes.status).toBe(200);
+    const servedOrder = ((await serveRes.json()) as any).order;
+    expect(servedOrder.status).toBe("served");
+
+    const addWhileServedRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${servedOrder.id}/items`,
+      new Request(`http://localhost:3000/api/cafe/orders/${servedOrder.id}/items`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          expectedVersion: servedOrder.version,
+          items: [{ menuItemId: itemA.id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(addWhileServedRes.status).toBe(200);
+    const afterServedAdd = ((await addWhileServedRes.json()) as any).order;
+    expect(afterServedAdd.items).toHaveLength(3);
+
+    // 6. Remove one line via DELETE /api/cafe/orders/:id/items/:itemId
+    const lineToRemove = afterServedAdd.items[2];
+    const delLineRes = await handleMockApiRequest(
+      "DELETE",
+      `/api/cafe/orders/${afterServedAdd.id}/items/${lineToRemove.id}`,
+      new Request(
+        `http://localhost:3000/api/cafe/orders/${afterServedAdd.id}/items/${lineToRemove.id}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+          body: JSON.stringify({ expectedVersion: afterServedAdd.version }),
+        },
+      ),
+    );
+    expect(delLineRes.status).toBe(200);
+    const afterDelLineBody = (await delLineRes.json()) as any;
+    expect(afterDelLineBody.cleared).toBe(false);
+    expect(afterDelLineBody.order.items).toHaveLength(2);
+
+    // 7. Pay in full -> receiptSnapshot populated and table 7 freed
+    const payOrder = afterDelLineBody.order;
+    const payRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${payOrder.id}/payments`,
+      new Request(`http://localhost:3000/api/cafe/orders/${payOrder.id}/payments`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          method: "cash",
+          amountMinor: payOrder.dueMinor ?? payOrder.totalMinor,
+        }),
+      }),
+    );
+    expect([200, 201]).toContain(payRes.status);
+    const paidOrder = ((await payRes.json()) as any).order;
+    expect(paidOrder.status).toBe("paid");
+    expect(paidOrder.receiptSnapshot).toBeTruthy();
+    expect(paidOrder.receiptSnapshot.totalMinor).toBe(paidOrder.totalMinor);
+
+    const tablesAfterPayRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const table7AfterPay = ((await tablesAfterPayRes.json()) as any).tables.find(
+      (t: any) => Number(t.id) === 7,
+    );
+    expect(table7AfterPay.status).toBe("free");
+    expect(table7AfterPay.activeOrderId).toBeNull();
+
+    // 8. Refund paid order via POST /api/cafe/orders/:id/refunds
+    const refundRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${paidOrder.id}/refunds`,
+      new Request(`http://localhost:3000/api/cafe/orders/${paidOrder.id}/refunds`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          amountMinor: paidOrder.totalMinor,
+          method: "cash",
+          reason: "Customer changed mind",
+        }),
+      }),
+    );
+    expect([200, 201]).toContain(refundRes.status);
+    const refundedOrder = ((await refundRes.json()) as any).order;
+    expect(refundedOrder.status).toBe("refunded");
+
+    // 9. Deleting the LAST unpaid item on a fresh order clears the order and frees the table
+    const freshRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          tableId: 8,
+          items: [{ menuItemId: itemA.id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(freshRes.status).toBe(201);
+    const freshOrder = ((await freshRes.json()) as any).order;
+
+    const clearLastRes = await handleMockApiRequest(
+      "DELETE",
+      `/api/cafe/orders/${freshOrder.id}/items/${freshOrder.items[0].id}`,
+      new Request(
+        `http://localhost:3000/api/cafe/orders/${freshOrder.id}/items/${freshOrder.items[0].id}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+          body: JSON.stringify({ expectedVersion: freshOrder.version }),
+        },
+      ),
+    );
+    expect(clearLastRes.status).toBe(200);
+    const clearedBody = (await clearLastRes.json()) as any;
+    expect(clearedBody.cleared).toBe(true);
+    expect(clearedBody.order.status).toBe("cancelled");
+    expect(clearedBody.order.items).toHaveLength(0);
+
+    const tablesAfterClearRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const table8AfterClear = ((await tablesAfterClearRes.json()) as any).tables.find(
+      (t: any) => Number(t.id) === 8,
+    );
+    expect(table8AfterClear.status).toBe("free");
+    expect(table8AfterClear.activeOrderId).toBeNull();
+  });
 });
+
+

@@ -749,6 +749,93 @@ async function dailyReport(request: Request): Promise<Response> {
 
   const dayCount =
     Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+  // When viewing a single day, expand the visual trend chart window to a 7-day rolling series ending on `to`
+  const trendExpanded = from === to;
+  const trendFrom = trendExpanded
+    ? new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10)
+    : from;
+  const trendTo = to;
+  const trendStart = businessDateWindow(trendFrom, timezone).start;
+  const trendEnd = endWindow.end;
+
+  const [trendDailyPayments, trendDailyKids, trendDailyCafeOrders] = await Promise.all([
+    rows(
+      `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,
+              business_type,
+              SUM(CASE WHEN kind='refund' THEN -amount_minor WHEN kind='payment' THEN amount_minor ELSE 0 END)::bigint AS net_minor
+       FROM payments
+       WHERE created_at >= ? AND created_at < ? AND kind IN ('payment', 'refund')
+       GROUP BY day, business_type
+       ORDER BY day`,
+      [timezone, trendStart, trendEnd],
+    ),
+    rows(
+      `SELECT to_char(started_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,
+              COUNT(*)::int AS checkins,
+              COALESCE(SUM(1 + GREATEST(0, COALESCE(siblings, 0))), 0)::int AS children
+       FROM kids_tickets
+       WHERE started_at >= ? AND started_at < ? AND status <> 'cancelled'
+       GROUP BY day
+       ORDER BY day`,
+      [timezone, trendStart, trendEnd],
+    ),
+    rows(
+      `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,
+              COUNT(*)::int AS orders_count
+       FROM cafe_orders
+       WHERE created_at >= ? AND created_at < ? AND status <> 'cancelled'
+       GROUP BY day
+       ORDER BY day`,
+      [timezone, trendStart, trendEnd],
+    ),
+  ]);
+
+  const trendByDay = new Map<
+    string,
+    {
+      day: string;
+      kidsCheckins: number;
+      kidsChildren: number;
+      cafeRevenueMinor: number;
+      kidsRevenueMinor: number;
+      cafeOrders: number;
+    }
+  >();
+  {
+    const startMs = Date.parse(`${trendFrom}T00:00:00Z`);
+    const endMs = Date.parse(`${trendTo}T00:00:00Z`);
+    for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+      const dayIso = new Date(ms).toISOString().slice(0, 10);
+      trendByDay.set(dayIso, {
+        day: dayIso,
+        kidsCheckins: 0,
+        kidsChildren: 0,
+        cafeRevenueMinor: 0,
+        kidsRevenueMinor: 0,
+        cafeOrders: 0,
+      });
+    }
+    for (const row of trendDailyPayments as any[]) {
+      const entry = trendByDay.get(String(row.day));
+      if (!entry) continue;
+      const net = Number(row.net_minor || 0);
+      if (row.business_type === "cafe_order") entry.cafeRevenueMinor += net;
+      if (row.business_type === "kids_ticket") entry.kidsRevenueMinor += net;
+    }
+    for (const row of trendDailyKids as any[]) {
+      const entry = trendByDay.get(String(row.day));
+      if (!entry) continue;
+      entry.kidsCheckins = Number(row.checkins || 0);
+      entry.kidsChildren = Number(row.children || 0);
+    }
+    for (const row of trendDailyCafeOrders as any[]) {
+      const entry = trendByDay.get(String(row.day));
+      if (!entry) continue;
+      entry.cafeOrders = Number(row.orders_count || 0);
+    }
+  }
+  const dailyTrends = Array.from(trendByDay.values());
+
   const priorToDate = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000)
     .toISOString()
     .slice(0, 10);
@@ -870,6 +957,8 @@ async function dailyReport(request: Request): Promise<Response> {
       totalMinor: Number(x.total_minor),
       count: Number(x.count),
     })),
+    dailyTrends,
+    trendRange: { from: trendFrom, to: trendTo, expandedFromSingleDay: trendExpanded },
     previousPayments: previousPaymentResult,
     previousFrom: priorFromDate,
     previousTo: priorToDate,

@@ -2259,9 +2259,11 @@ cafeRouter.post("/api/cafe/orders", cafeUser, async (req, res, next) => {
     return res.status(result.event ? 201 : 200).json(result.response);
   } catch (error: any) {
     if (error?.status)
-      return res
-        .status(error.status)
-        .json({ error: error.code || "order_create_failed", message: error.message });
+      return res.status(error.status).json({
+        error: error.code || "order_create_failed",
+        message: error.message,
+        ...(error.activeOrderId ? { activeOrderId: error.activeOrderId } : {}),
+      });
     return next(error);
   }
 });
@@ -2374,7 +2376,7 @@ cafeRouter.post("/api/cafe/orders/:id/items", cafeUser, async (req, res, next) =
         [orderId],
       );
       const order = orders[0];
-      if (!order || !["open", "sent", "preparing", "ready"].includes(order.status))
+      if (!order || !occupiedTableStates.includes(order.status))
         throw Object.assign(new Error("Only an active, unsettled invoice can be changed."), {
           status: 409,
           code: "order_not_editable",
@@ -2495,7 +2497,7 @@ cafeRouter.patch("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, res
         [orderId],
       );
       const order = orders[0];
-      if (!order || !["open", "sent", "preparing", "ready"].includes(order.status))
+      if (!order || !occupiedTableStates.includes(order.status))
         throw Object.assign(new Error("Only an active, unsettled invoice can be edited."), {
           status: 409,
           code: "order_not_editable",
@@ -2616,7 +2618,7 @@ cafeRouter.delete("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, re
         [orderId],
       );
       const order = orders[0];
-      if (!order || !["open", "sent", "preparing", "ready"].includes(order.status))
+      if (!order || !occupiedTableStates.includes(order.status))
         throw Object.assign(new Error("Only an active, unsettled invoice can be edited."), {
           status: 409,
           code: "order_not_editable",
@@ -2657,28 +2659,42 @@ cafeRouter.delete("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, re
           code: "total_below_paid",
         });
       await connection.execute("DELETE FROM cafe_order_items WHERE id=?", [itemId]);
-      await connection.execute(
-        "UPDATE cafe_orders SET subtotal_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?",
-        [
-          nextSubtotal,
-          charges.serviceMinor,
-          charges.vatMinor,
-          charges.totalMinor,
-          actor.id,
-          orderId,
-        ],
+      const [remainingRows] = await connection.execute<RowDataPacket[]>(
+        "SELECT COUNT(*)::int AS cnt FROM cafe_order_items WHERE order_id=?",
+        [orderId],
       );
-      const response = { order: await orderView(connection, orderId) };
+      const remainingCount = Number(remainingRows[0]?.cnt || 0);
+      const shouldClearOrder = remainingCount === 0 && Number(order.paid_minor) === 0;
+      if (shouldClearOrder) {
+        await connection.execute(
+          "UPDATE cafe_orders SET status='cancelled',subtotal_minor=0,discount_minor=0,service_charge_minor=0,vat_minor=0,total_minor=0,version=version+1,updated_by=? WHERE id=?",
+          [actor.id, orderId],
+        );
+      } else {
+        await connection.execute(
+          "UPDATE cafe_orders SET subtotal_minor=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?",
+          [
+            nextSubtotal,
+            charges.serviceMinor,
+            charges.vatMinor,
+            charges.totalMinor,
+            actor.id,
+            orderId,
+          ],
+        );
+      }
+      const response = { order: await orderView(connection, orderId), cleared: shouldClearOrder };
       const event = await writeEvent(connection, actor.id, "order", orderId, "item_removed", {
         id: orderId,
         itemId,
-        totalMinor: charges.totalMinor,
+        totalMinor: shouldClearOrder ? 0 : charges.totalMinor,
+        cleared: shouldClearOrder,
         version: Number(order.version) + 1,
       });
       await writeAudit(
         connection,
         actor.id,
-        "order.item_removed",
+        shouldClearOrder ? "order.cleared_empty" : "order.item_removed",
         "order",
         orderId,
         {
@@ -2687,7 +2703,7 @@ cafeRouter.delete("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, re
           quantity: Number(line.quantity),
           lineMinor: Number(line.line_minor),
         },
-        { totalMinor: charges.totalMinor },
+        { totalMinor: shouldClearOrder ? 0 : charges.totalMinor, cleared: shouldClearOrder },
       );
       await saveIdempotent(connection, key, actor.id, "cafe.order.remove_item", response);
       return { response, event };

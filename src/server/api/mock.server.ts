@@ -2546,51 +2546,127 @@ export async function handleMockApiRequest(
     if (!order) return json({ error: "order_not_found" }, 404);
     return json({ order });
   }
+  const buildMockOrderLines = (rawItems: any[]) => {
+    const out: any[] = [];
+    for (const line of rawItems || []) {
+      const mi = store.menuItems.find((m) => m.id === line.menuItemId);
+      if (!mi || mi.active === false) {
+        return {
+          error: json(
+            {
+              error: "menu_item_unavailable",
+              message: "Menu item is unavailable; refresh the menu.",
+            },
+            409,
+          ),
+        };
+      }
+      const qty = Math.max(1, Math.min(30, Math.round(Number(line.quantity || 1))));
+      const variants = Array.isArray(mi.variants) ? mi.variants : [];
+      const resolvedVariant =
+        line.variant || (variants.length > 0 ? String(variants[0].name) : null);
+      const variantObj = resolvedVariant
+        ? variants.find((v: any) => v.name === resolvedVariant)
+        : null;
+      if (resolvedVariant && variants.length > 0 && !variantObj) {
+        return {
+          error: json(
+            { error: "invalid_variant", message: "Selected variant is not available." },
+            400,
+          ),
+        };
+      }
+      const variantExtra = Number(variantObj?.priceMinor || 0);
+      const addonsList: string[] = Array.isArray(line.addons) ? line.addons : [];
+      const addonsExtra = addonsList.reduce(
+        (acc: number, a: string) =>
+          acc + Number(mi.addons?.find((x: any) => x.name === a)?.priceMinor || 0),
+        0,
+      );
+      const unitMinor = Number(mi.priceMinor || 0) + variantExtra + addonsExtra;
+      out.push({
+        id: randomUUID(),
+        menuItemId: mi.id,
+        name: mi.name || "Item",
+        nameAr: mi.nameAr || null,
+        category: mi.category || "Menu",
+        quantity: qty,
+        unitMinor,
+        lineMinor: unitMinor * qty,
+        modifiers: [
+          resolvedVariant ? { type: "variant", name: resolvedVariant, priceMinor: variantExtra } : null,
+          ...addonsList.map((a: string) => ({
+            type: "addon",
+            name: a,
+            priceMinor: Number(mi.addons?.find((x: any) => x.name === a)?.priceMinor || 0),
+          })),
+        ].filter(Boolean),
+        notes: typeof line.notes === "string" && line.notes.trim() ? line.notes.trim() : null,
+      });
+    }
+    return { items: out };
+  };
+
+  const recalcMockOrder = (order: any) => {
+    const subtotalMinor = (order.items || []).reduce(
+      (s: number, l: any) => s + Number(l.lineMinor || 0),
+      0,
+    );
+    const discountMinor = Math.min(Number(order.discountMinor || 0), subtotalMinor);
+    const charges = calculateCafeCharges(subtotalMinor, discountMinor, {
+      serviceEnabled: Boolean(order.serviceChargeEnabled),
+      servicePercent: Number(order.serviceChargePercent || 0),
+      vatEnabled: Boolean(order.vatEnabled),
+      vatPercent: Number(order.vatPercent || 0),
+    });
+    return { subtotalMinor, discountMinor, charges };
+  };
+
   if (method === "POST" && path === "/api/cafe/orders") {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
     if (actor instanceof Response) return actor;
     const openShift = store.shifts.find((s) => s.area === "cafe" && s.status === "open");
     if (!openShift)
-      return json({ error: "shift_required", message: "Open a Café shift first." }, 409);
+      return json({ error: "cafe_shift_required", message: "Open a Café shift first." }, 409);
     const body = await readJson(request);
-    const items = (body.items || []).map((line: any) => {
-      const mi = store.menuItems.find((m) => m.id === line.menuItemId);
-      const variantExtra = mi?.variants?.find((v: any) => v.name === line.variant)?.priceMinor || 0;
-      const addonsExtra = (line.addons || []).reduce(
-        (acc: number, a: string) =>
-          acc + (mi?.addons?.find((x: any) => x.name === a)?.priceMinor || 0),
-        0,
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      return json({ error: "invalid_order", message: "Order must include at least one item." }, 400);
+    }
+    const table =
+      body.tableId !== undefined && body.tableId !== null
+        ? store.tables.find((t) => Number(t.id) === Number(body.tableId))
+        : null;
+    if (body.tableId !== undefined && body.tableId !== null) {
+      if (!table || !table.active || table.statusOverride === "unavailable") {
+        return json(
+          { error: "cafe_table_unavailable", message: "Selected table is unavailable." },
+          409,
+        );
+      }
+      const existingActive = store.orders.find(
+        (o) => Number(o.tableId) === Number(table.id) && activeCafeOrderStates.includes(o.status),
       );
-      const unitMinor = (mi?.priceMinor || 0) + variantExtra + addonsExtra;
-      return {
-        id: randomUUID(),
-        menuItemId: line.menuItemId,
-        name: mi?.name || "Item",
-        category: mi?.category || "Menu",
-        quantity: line.quantity,
-        unitMinor,
-        lineMinor: unitMinor * line.quantity,
-        modifiers: [
-          line.variant ? { type: "variant", name: line.variant } : null,
-          ...(line.addons || []).map((a: string) => ({ type: "addon", name: a })),
-        ].filter(Boolean),
-        notes: line.notes || null,
-      };
-    });
+      if (existingActive) {
+        return json(
+          {
+            error: "cafe_table_occupied",
+            message: "This table already has an active order; reopen that order instead.",
+            activeOrderId: existingActive.id,
+          },
+          409,
+        );
+      }
+    }
+    const built = buildMockOrderLines(body.items);
+    if ("error" in built && built.error) return built.error;
+    const items = built.items || [];
     const subtotalMinor = items.reduce((s: number, x: any) => s + x.lineMinor, 0);
     const charges = calculateCafeCharges(subtotalMinor, 0, store.cafeSettings);
-    const table = body.tableId ? store.tables.find((t) => t.id === Number(body.tableId)) : null;
-    if (table && (!table.active || table.statusOverride === "unavailable")) {
-      return json(
-        { error: "cafe_table_unavailable", message: "Selected table is unavailable." },
-        409,
-      );
-    }
     const invoiceNumber = `#${String(store.orders.length + 1).padStart(3, "0")}`;
     const order = {
       id: randomUUID(),
-      tableId: table ? table.id : null,
-      stationLabel: table ? table.label : body.stationLabel || "Takeaway",
+      tableId: table ? Number(table.id) : null,
+      stationLabel: table ? `Table ${table.label}` : body.stationLabel || "Takeaway",
       status: "open",
       subtotalMinor,
       discountMinor: 0,
@@ -2607,7 +2683,7 @@ export async function handleMockApiRequest(
       shiftId: openShift.id,
       version: 1,
       invoiceNumber,
-      notes: body.notes || null,
+      notes: typeof body.notes === "string" && body.notes.trim() ? body.notes.trim() : null,
       cashierName: actor.display_name || actor.username,
       items,
       payments: [],
@@ -2623,6 +2699,180 @@ export async function handleMockApiRequest(
     }
     return json({ order }, 201);
   }
+
+  params = matchPath("/api/cafe/orders/:id/items", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !activeCafeOrderStates.includes(order.status)) {
+      return json(
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be changed." },
+        409,
+      );
+    }
+    if (body.version !== undefined && Number(body.version) !== Number(order.version)) {
+      return json(
+        {
+          error: "order_version_conflict",
+          message: "This order changed on another device; refresh it before editing.",
+        },
+        409,
+      );
+    }
+    const built = buildMockOrderLines(body.items || []);
+    if ("error" in built && built.error) return built.error;
+    const addedItems = built.items || [];
+    if (addedItems.length === 0) {
+      return json({ error: "invalid_order_update" }, 400);
+    }
+    order.items = [...(order.items || []), ...addedItems];
+    const { subtotalMinor, discountMinor, charges } = recalcMockOrder(order);
+    order.subtotalMinor = subtotalMinor;
+    order.discountMinor = discountMinor;
+    order.serviceChargeMinor = charges.serviceMinor;
+    order.vatMinor = charges.vatMinor;
+    order.totalMinor = charges.totalMinor;
+    order.dueMinor = Math.max(0, charges.totalMinor - Number(order.paidMinor || 0));
+    order.version = Number(order.version || 1) + 1;
+    if (order.tableId) {
+      const t = store.tables.find((x) => Number(x.id) === Number(order.tableId));
+      if (t) {
+        t.status = "occupied";
+        t.activeOrderId = order.id;
+      }
+    }
+    return json({ order });
+  }
+
+  params = matchPath("/api/cafe/orders/:id/items/:itemId", path);
+  if (method === "PATCH" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !activeCafeOrderStates.includes(order.status)) {
+      return json(
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
+        409,
+      );
+    }
+    if (body.version !== undefined && Number(body.version) !== Number(order.version)) {
+      return json(
+        {
+          error: "order_version_conflict",
+          message: "This order changed on another device; refresh it before editing.",
+        },
+        409,
+      );
+    }
+    const line = (order.items || []).find((l: any) => l.id === params!.itemId);
+    if (!line) return json({ error: "order_item_not_found" }, 404);
+    const nextQty =
+      body.quantity !== undefined
+        ? Math.max(1, Math.min(30, Math.round(Number(body.quantity))))
+        : Number(line.quantity);
+    const prevQty = line.quantity;
+    const prevLineMinor = line.lineMinor;
+    line.quantity = nextQty;
+    line.lineMinor = Number(line.unitMinor) * nextQty;
+    if (body.notes !== undefined) {
+      line.notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim() : null;
+    }
+    const { subtotalMinor, discountMinor, charges } = recalcMockOrder(order);
+    if (charges.totalMinor < Number(order.paidMinor || 0)) {
+      line.quantity = prevQty;
+      line.lineMinor = prevLineMinor;
+      return json(
+        {
+          error: "total_below_paid",
+          message: "Order total cannot drop below the already paid amount.",
+        },
+        409,
+      );
+    }
+    order.subtotalMinor = subtotalMinor;
+    order.discountMinor = discountMinor;
+    order.serviceChargeMinor = charges.serviceMinor;
+    order.vatMinor = charges.vatMinor;
+    order.totalMinor = charges.totalMinor;
+    order.dueMinor = Math.max(0, charges.totalMinor - Number(order.paidMinor || 0));
+    order.version = Number(order.version || 1) + 1;
+    return json({ order });
+  }
+
+  params = matchPath("/api/cafe/orders/:id/items/:itemId", path);
+  if (method === "DELETE" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order || !activeCafeOrderStates.includes(order.status)) {
+      return json(
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
+        409,
+      );
+    }
+    const versionParam = Number(search.get("version"));
+    if (
+      Number.isSafeInteger(versionParam) &&
+      versionParam >= 1 &&
+      versionParam !== Number(order.version)
+    ) {
+      return json(
+        {
+          error: "order_version_conflict",
+          message: "This order changed on another device; refresh it before editing.",
+        },
+        409,
+      );
+    }
+    const idx = (order.items || []).findIndex((l: any) => l.id === params!.itemId);
+    if (idx < 0) return json({ error: "order_item_not_found" }, 404);
+    const nextItems = (order.items || []).filter((l: any) => l.id !== params!.itemId);
+    const nextSubtotal = nextItems.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
+    const nextDiscount = Math.min(Number(order.discountMinor || 0), nextSubtotal);
+    const charges = calculateCafeCharges(nextSubtotal, nextDiscount, {
+      serviceEnabled: Boolean(order.serviceChargeEnabled),
+      servicePercent: Number(order.serviceChargePercent || 0),
+      vatEnabled: Boolean(order.vatEnabled),
+      vatPercent: Number(order.vatPercent || 0),
+    });
+    if (charges.totalMinor < Number(order.paidMinor || 0)) {
+      return json(
+        { error: "total_below_paid", message: "Cannot remove item below already paid amount." },
+        409,
+      );
+    }
+    order.items = nextItems;
+    const cleared = nextItems.length === 0 && Number(order.paidMinor || 0) === 0;
+    if (cleared) {
+      order.status = "cancelled";
+      order.subtotalMinor = 0;
+      order.discountMinor = 0;
+      order.serviceChargeMinor = 0;
+      order.vatMinor = 0;
+      order.totalMinor = 0;
+      order.dueMinor = 0;
+      if (order.tableId) {
+        const t = store.tables.find((x) => Number(x.id) === Number(order.tableId));
+        if (t && t.activeOrderId === order.id) {
+          t.status = "free";
+          t.activeOrderId = null;
+        }
+      }
+    } else {
+      order.subtotalMinor = nextSubtotal;
+      order.discountMinor = nextDiscount;
+      order.serviceChargeMinor = charges.serviceMinor;
+      order.vatMinor = charges.vatMinor;
+      order.totalMinor = charges.totalMinor;
+      order.dueMinor = Math.max(0, charges.totalMinor - Number(order.paidMinor || 0));
+    }
+    order.version = Number(order.version || 1) + 1;
+    return json({ order, cleared });
+  }
+
   params = matchPath("/api/cafe/orders/:id/transfer", path);
   if (method === "POST" && params) {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
@@ -2780,10 +3030,19 @@ export async function handleMockApiRequest(
     const body = await readJson(request);
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order) return json({ error: "order_not_found" }, 404);
+    if (body.status === "cancelled" && Number(order.paidMinor || 0) > 0) {
+      return json(
+        {
+          error: "refund_required_before_cancel",
+          message: "Refund the paid amount before cancelling the order.",
+        },
+        409,
+      );
+    }
     order.status = body.status;
     order.version += 1;
     if (["cancelled"].includes(order.status) && order.tableId) {
-      const t = store.tables.find((x) => x.id === order.tableId);
+      const t = store.tables.find((x) => Number(x.id) === Number(order.tableId));
       if (t) {
         t.status = "free";
         t.activeOrderId = null;
@@ -2799,7 +3058,17 @@ export async function handleMockApiRequest(
     const body = await readJson(request);
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order) return json({ error: "order_not_found" }, 404);
-    const amountMinor = Number(body.amountMinor || order.totalMinor - order.paidMinor);
+    if (!activeCafeOrderStates.includes(order.status)) {
+      return json({ error: "order_not_payable" }, 409);
+    }
+    const due = Math.max(0, Number(order.totalMinor) - Number(order.paidMinor));
+    const amountMinor = Number(body.amountMinor ?? due);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > due) {
+      return json(
+        { error: "overpayment_rejected", message: "Payment cannot exceed the outstanding amount." },
+        400,
+      );
+    }
     order.paidMinor += amountMinor;
     order.dueMinor = Math.max(0, order.totalMinor - order.paidMinor);
     const payment = {
@@ -2828,8 +3097,35 @@ export async function handleMockApiRequest(
       order.settledAt = new Date().toISOString();
       order.invoiceNumber =
         order.invoiceNumber || `#${String(store.orders.length).padStart(3, "0")}`;
+      order.receiptSnapshot = {
+        schemaVersion: 1,
+        brand: "PLAYPAUSE",
+        invoiceNumber: order.invoiceNumber,
+        orderId: order.id,
+        issuedAt: order.settledAt,
+        stationLabel: order.stationLabel,
+        tableLabel: order.stationLabel,
+        cashierName: actor.display_name || actor.username,
+        shiftId: order.shiftId,
+        paymentMethod: order.paymentMethod,
+        createdAt: order.createdAt,
+        currency: order.currency,
+        subtotalMinor: order.subtotalMinor,
+        discountMinor: order.discountMinor,
+        serviceEnabled: order.serviceChargeEnabled,
+        serviceRatePercent: order.serviceChargePercent,
+        serviceMinor: order.serviceChargeMinor,
+        vatEnabled: order.vatEnabled,
+        vatRatePercent: order.vatPercent,
+        taxMinor: order.vatMinor,
+        totalMinor: order.totalMinor,
+        paidMinor: order.paidMinor,
+        dueMinor: 0,
+        items: order.items,
+        payments: order.payments,
+      };
       if (order.tableId) {
-        const t = store.tables.find((x) => x.id === order.tableId);
+        const t = store.tables.find((x) => Number(x.id) === Number(order.tableId));
         if (t) {
           t.status = "free";
           t.activeOrderId = null;
@@ -2837,7 +3133,49 @@ export async function handleMockApiRequest(
       }
     }
     order.version += 1;
-    return json({ order });
+    return json({ order, paidMinor: amountMinor });
+  }
+  params = matchPath("/api/cafe/orders/:id/refunds", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order) return json({ error: "order_not_found" }, 404);
+    const amountMinor = Number(body.amountMinor || 0);
+    if (
+      !Number.isSafeInteger(amountMinor) ||
+      amountMinor <= 0 ||
+      amountMinor > Number(order.paidMinor || 0)
+    ) {
+      return json({ error: "invalid_refund_amount" }, 400);
+    }
+    order.paidMinor = Math.max(0, Number(order.paidMinor) - amountMinor);
+    order.dueMinor = Math.max(0, Number(order.totalMinor) - order.paidMinor);
+    if (order.paidMinor === 0) order.status = "refunded";
+    const refundEntry = {
+      id: randomUUID(),
+      kind: "refund",
+      method: body.method || "cash",
+      amountMinor,
+      currency: order.currency,
+      reason: body.reason || "",
+      createdAt: new Date().toISOString(),
+    };
+    order.payments.push(refundEntry);
+    store.payments.push({
+      id: refundEntry.id,
+      business_type: "cafe_order",
+      business_id: order.id,
+      shift_id: order.shiftId,
+      kind: "refund",
+      amountMinor,
+      currency: order.currency,
+      method: refundEntry.method,
+      createdAt: refundEntry.createdAt,
+    });
+    order.version += 1;
+    return json({ order, refundedMinor: amountMinor });
   }
 
   // Shifts
@@ -3412,11 +3750,13 @@ export async function handleMockApiRequest(
     const from = search.get("from") || today;
     const to = search.get("to") || from;
     const businessType = search.get("businessType") || "all";
+    const isKidsOnly = businessType === "kids" || businessType === "kids_ticket";
+    const isCafeOnly = businessType === "cafe" || businessType === "cafe_order";
     const filteredPayments = store.payments.filter((p) => {
       const d = String(p.createdAt || today).slice(0, 10);
       if (d < from || d > to) return false;
-      if (businessType === "kids" && p.business_type !== "kids_ticket") return false;
-      if (businessType === "cafe" && p.business_type !== "cafe_order") return false;
+      if (isKidsOnly && p.business_type !== "kids_ticket") return false;
+      if (isCafeOnly && p.business_type !== "cafe_order") return false;
       return true;
     });
     const groupedMap = new Map<string, any>();
@@ -3436,12 +3776,12 @@ export async function handleMockApiRequest(
       groupedMap.set(k, existing);
 
       const day = String(p.createdAt || today).slice(0, 10);
-      const dk = `${day}|${p.business_type}|${p.kind}|${p.method}|${p.currency}`;
+      const dk = `${day}|${p.business_type}|${p.kind}|${p.currency}`;
       const dExisting = dailyMap.get(dk) || {
         day,
+        businessType: p.business_type,
         business_type: p.business_type,
         kind: p.kind,
-        method: p.method,
         currency: p.currency,
         totalMinor: 0,
         count: 0,
@@ -3452,6 +3792,91 @@ export async function handleMockApiRequest(
     }
     const paymentRows = Array.from(groupedMap.values());
     const dailyPayments = Array.from(dailyMap.values()).sort((a, b) => a.day.localeCompare(b.day));
+
+    // Build dailyTrends covering 7-day rolling window on single-day view or full [from..to] range
+    const trendExpanded = from === to;
+    const trendFrom = trendExpanded
+      ? new Date(Date.parse(`${to}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10)
+      : from;
+    const trendTo = to;
+    const trendByDay = new Map<
+      string,
+      {
+        day: string;
+        kidsCheckins: number;
+        kidsChildren: number;
+        cafeRevenueMinor: number;
+        kidsRevenueMinor: number;
+        cafeOrders: number;
+      }
+    >();
+    const startMs = Date.parse(`${trendFrom}T00:00:00Z`);
+    const endMs = Date.parse(`${trendTo}T00:00:00Z`);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs) {
+      const maxSpanEnd = Math.min(endMs, startMs + 366 * 86_400_000);
+      for (let ms = startMs; ms <= maxSpanEnd; ms += 86_400_000) {
+        const dayIso = new Date(ms).toISOString().slice(0, 10);
+        trendByDay.set(dayIso, {
+          day: dayIso,
+          kidsCheckins: 0,
+          kidsChildren: 0,
+          cafeRevenueMinor: 0,
+          kidsRevenueMinor: 0,
+          cafeOrders: 0,
+        });
+      }
+    }
+    for (const p of store.payments) {
+      const dayIso = String(p.createdAt || today).slice(0, 10);
+      const entry = trendByDay.get(dayIso);
+      if (!entry) continue;
+      const sign = p.kind === "refund" ? -1 : p.kind === "payment" ? 1 : 0;
+      const delta = sign * Number(p.amountMinor || 0);
+      if (p.business_type === "cafe_order") entry.cafeRevenueMinor += delta;
+      if (p.business_type === "kids_ticket") entry.kidsRevenueMinor += delta;
+    }
+    for (const t of store.tickets) {
+      if (t.status === "cancelled") continue;
+      const dayIso = String(t.businessDate || t.startedAt || "").slice(0, 10);
+      const entry = trendByDay.get(dayIso);
+      if (!entry) continue;
+      entry.kidsCheckins += 1;
+      const siblingsCount = Array.isArray(t.siblings)
+        ? t.siblings.length
+        : Math.max(0, Number(t.siblings || 0));
+      entry.kidsChildren += 1 + siblingsCount;
+    }
+    for (const o of store.orders) {
+      if (o.status === "cancelled") continue;
+      const dayIso = String(o.createdAt || "").slice(0, 10);
+      const entry = trendByDay.get(dayIso);
+      if (!entry) continue;
+      entry.cafeOrders += 1;
+    }
+    const dailyTrends = Array.from(trendByDay.values());
+
+    // Group ticket & order status counts consistently with Postgres dailyReport
+    const ticketCountMap = new Map<string, number>();
+    if (!isCafeOnly) {
+      for (const t of store.tickets) {
+        const d = String(t.businessDate || t.startedAt || "").slice(0, 10);
+        if (d >= from && d <= to) {
+          const st = String(t.status || "active");
+          ticketCountMap.set(st, (ticketCountMap.get(st) || 0) + 1);
+        }
+      }
+    }
+    const orderCountMap = new Map<string, number>();
+    if (!isKidsOnly) {
+      for (const o of store.orders) {
+        const d = String(o.createdAt || "").slice(0, 10);
+        if (d >= from && d <= to) {
+          const st = String(o.status || "open");
+          orderCountMap.set(st, (orderCountMap.get(st) || 0) + 1);
+        }
+      }
+    }
+
     const netTotal = filteredPayments.reduce(
       (acc, p) => acc + (p.kind === "refund" ? -p.amountMinor : p.amountMinor),
       0,
@@ -3469,19 +3894,13 @@ export async function handleMockApiRequest(
       businessType,
       payments: paymentRows,
       dailyPayments,
+      dailyTrends,
+      trendRange: { from: trendFrom, to: trendTo, expandedFromSingleDay: trendExpanded },
       previousPayments: [],
       previousFrom: from,
       previousTo: to,
-      tickets: store.tickets.filter(
-        (t) =>
-          String(t.businessDate || t.startedAt || "").slice(0, 10) >= from &&
-          String(t.businessDate || t.startedAt || "").slice(0, 10) <= to,
-      ),
-      orders: store.orders.filter(
-        (o) =>
-          String(o.createdAt || "").slice(0, 10) >= from &&
-          String(o.createdAt || "").slice(0, 10) <= to,
-      ),
+      tickets: Array.from(ticketCountMap.entries()).map(([status, count]) => ({ status, count })),
+      orders: Array.from(orderCountMap.entries()).map(([status, count]) => ({ status, count })),
       cashMovements: store.cashMovements,
       inventoryMovements: store.inventoryMovements,
       inventory: { lowStock, outOfStock },

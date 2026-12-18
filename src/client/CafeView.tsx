@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BarChart3,
   Calendar,
@@ -119,6 +119,118 @@ function tableDisplayNumber(table: any): string {
   return raw || String(table?.id ?? "");
 }
 
+interface CafeProductCardProps {
+  product: any;
+  photoUrl: string | null;
+  cartQty: number;
+  displayName: string;
+  priceText: string;
+  hasOptions: boolean;
+  disabled: boolean;
+  lang: string;
+  onQuickAdd: (product: any) => void;
+  onStep: (product: any, delta: number) => void;
+  onCustomize: (product: any) => void;
+}
+
+const CafeProductCard = memo(function CafeProductCard({
+  product,
+  photoUrl,
+  cartQty,
+  displayName,
+  priceText,
+  hasOptions,
+  disabled,
+  lang,
+  onQuickAdd,
+  onStep,
+  onCustomize,
+}: CafeProductCardProps) {
+  return (
+    <article
+      className={`cafe-product-card cafe-product-card-3d${cartQty > 0 ? " in-cart" : ""}`}
+    >
+      {cartQty > 0 && (
+        <span className="cafe-card-selected-check" aria-hidden="true">
+          <Check size={12} strokeWidth={3} />
+        </span>
+      )}
+
+      {hasOptions && (
+        <button
+          type="button"
+          className="cafe-card-customize-btn"
+          title={lang === "ar" ? "تخصيص الحجم أو الإضافات" : "Customize size or add-ons"}
+          aria-label={
+            lang === "ar" ? `تخصيص ${displayName}` : `Customize ${displayName}`
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            onCustomize(product);
+          }}
+        >
+          <Settings2 size={12} />
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="cafe-product-thumb cafe-product-media"
+        onClick={() => onQuickAdd(product)}
+        aria-label={displayName}
+      >
+        {photoUrl ? (
+          <img
+            src={photoUrl}
+            alt={displayName}
+            loading="lazy"
+            decoding="async"
+            className={isPaddedMenuPhoto(photoUrl) ? "pp-menu-crop" : undefined}
+          />
+        ) : (
+          <Coffee size={28} />
+        )}
+      </button>
+
+      <div
+        className="cafe-product-info"
+        role="button"
+        tabIndex={0}
+        onClick={() => onQuickAdd(product)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onQuickAdd(product);
+          }
+        }}
+      >
+        <b className="cafe-product-title-royal">{displayName}</b>
+        <strong className="cafe-product-price-bold">{priceText}</strong>
+      </div>
+
+      <div className="cafe-card-stepper">
+        <button
+          type="button"
+          aria-label={`Remove one ${displayName}`}
+          disabled={disabled || cartQty === 0}
+          onClick={() => onStep(product, -1)}
+        >
+          <Minus size={12} />
+        </button>
+        <b>{cartQty || 0}</b>
+        <button
+          type="button"
+          aria-label={`Add one ${displayName}`}
+          disabled={disabled}
+          onClick={() => onStep(product, 1)}
+        >
+          <Plus size={12} />
+        </button>
+      </div>
+    </article>
+  );
+});
+
 export function CafeView({
   user,
   data,
@@ -212,6 +324,8 @@ export function CafeView({
   const latestOrderByTableRef = useRef<Map<number, any>>(new Map());
   const latestServerOrderRef = useRef<Map<number, any>>(new Map());
   const tempToRealLineIdRef = useRef<Map<string, string>>(new Map());
+  const selectedTableIdRef = useRef(selectedTableId);
+  selectedTableIdRef.current = selectedTableId;
   const refreshTimerRef = useRef<number | null>(null);
   const ordersSectionRef = useRef<HTMLDivElement | null>(null);
   const menuPanelRef = useRef<HTMLElement | null>(null);
@@ -422,27 +536,40 @@ export function CafeView({
       const nextTables: any[] = tableResult.tables || [];
 
       for (const t of nextTables) {
-        if (tableQueueRef.current.pending(`table:${t.id}`) === 0) {
-          const matchedOrder = t.activeOrderId
-            ? nextOrders.find((o: any) => o.id === t.activeOrderId) || null
-            : null;
-          latestServerOrderRef.current.set(t.id, matchedOrder);
-          latestOrderByTableRef.current.set(t.id, matchedOrder);
+        const tid = Number(t.id);
+        if (tableQueueRef.current.pending(`table:${tid}`) === 0) {
+          const matchedOrder =
+            (t.activeOrderId ? nextOrders.find((o: any) => o.id === t.activeOrderId) : null) ||
+            nextOrders.find((o: any) => Number(o.tableId) === tid && activeStates.includes(o.status)) ||
+            null;
+          latestServerOrderRef.current.set(tid, matchedOrder);
+          latestOrderByTableRef.current.set(tid, matchedOrder);
+          if (String(tid) === selectedTableIdRef.current) {
+            setSelectedTableOrder(matchedOrder);
+          }
         }
       }
 
-      setOrders((prevOrders) => {
+      setOrders(() => {
         const merged = [...nextOrders];
         for (const [tid, optOrder] of latestOrderByTableRef.current.entries()) {
-          if (tableQueueRef.current.pending(`table:${tid}`) > 0 && optOrder) {
-            const idx = merged.findIndex(
-              (o) => o.tableId === tid && activeStates.includes(o.status),
-            );
-            if (idx >= 0) merged[idx] = optOrder;
-            else merged.unshift(optOrder);
+          if (tableQueueRef.current.pending(`table:${tid}`) > 0) {
+            if (optOrder) {
+              const idx = merged.findIndex(
+                (o) => Number(o.tableId) === Number(tid) && activeStates.includes(o.status),
+              );
+              if (idx >= 0) merged[idx] = optOrder;
+              else merged.unshift(optOrder);
+            } else {
+              for (let i = merged.length - 1; i >= 0; i -= 1) {
+                if (Number(merged[i]?.tableId) === Number(tid) && activeStates.includes(merged[i]?.status)) {
+                  merged.splice(i, 1);
+                }
+              }
+            }
           }
         }
-        return merged.length ? merged : prevOrders;
+        return merged;
       });
       setTables(nextTables);
       if (tableResult?.layoutMeta) {
@@ -464,27 +591,30 @@ export function CafeView({
   }, []);
 
   useEffect(() => {
-    if (!data.orders?.length) return;
+    if (!data.orders) return;
     for (const o of data.orders) {
+      const tid = o.tableId != null ? Number(o.tableId) : null;
       if (
-        o.tableId &&
+        tid !== null &&
         activeStates.includes(o.status) &&
-        tableQueueRef.current.pending(`table:${o.tableId}`) === 0
+        tableQueueRef.current.pending(`table:${tid}`) === 0
       ) {
-        latestServerOrderRef.current.set(o.tableId, o);
-        latestOrderByTableRef.current.set(o.tableId, o);
+        latestServerOrderRef.current.set(tid, o);
+        latestOrderByTableRef.current.set(tid, o);
       }
     }
-    setOrders((prev) => {
+    setOrders(() => {
       const merged = [...data.orders];
       for (const [tid, optOrder] of latestOrderByTableRef.current.entries()) {
         if (tableQueueRef.current.pending(`table:${tid}`) > 0 && optOrder) {
-          const idx = merged.findIndex((o) => o.tableId === tid && activeStates.includes(o.status));
+          const idx = merged.findIndex(
+            (o) => Number(o.tableId) === Number(tid) && activeStates.includes(o.status),
+          );
           if (idx >= 0) merged[idx] = optOrder;
           else merged.unshift(optOrder);
         }
       }
-      return merged.length ? merged : prev;
+      return merged;
     });
   }, [data.orders]);
 
@@ -570,50 +700,67 @@ export function CafeView({
     return true;
   };
 
-  const applyOrderState = (tableId: number, nextOrder: any | null) => {
-    latestOrderByTableRef.current.set(tableId, nextOrder);
+  const applyOrderState = (rawTableId: number, nextOrder: any | null) => {
+    const tableId = Number(rawTableId);
+    const normalizedOrder =
+      nextOrder && activeStates.includes(nextOrder.status) ? nextOrder : null;
+    latestOrderByTableRef.current.set(tableId, normalizedOrder);
 
     const hasOpenItems = Boolean(
-      nextOrder && activeStates.includes(nextOrder.status) && (nextOrder.items?.length || 0) > 0,
+      normalizedOrder && (normalizedOrder.items?.length || 0) > 0,
     );
     setTables((prev) =>
       prev.map((t) =>
-        t.id === tableId
+        Number(t.id) === tableId
           ? {
               ...t,
-              status: hasOpenItems ? "occupied" : "free",
+              status: hasOpenItems
+                ? normalizedOrder?.status === "served" && Number(normalizedOrder?.dueMinor || 0) > 0
+                  ? "unpaid"
+                  : "occupied"
+                : t.statusOverride && t.statusOverride !== "available"
+                  ? t.statusOverride
+                  : "free",
               occupied: hasOpenItems,
-              activeOrderId:
-                nextOrder && activeStates.includes(nextOrder.status) ? nextOrder.id : null,
-              activeOrderTotalMinor: nextOrder ? nextOrder.totalMinor : 0,
-              orderTotalMinor: nextOrder ? nextOrder.totalMinor : 0,
-              activeOrderItemCount: nextOrder
-                ? (nextOrder.items || []).reduce(
-                    (s: number, i: any) => s + Number(i.quantity || 0),
-                    0,
-                  )
-                : 0,
+              reserved: hasOpenItems ? false : t.reserved,
+              statusOverride: hasOpenItems ? null : t.statusOverride,
+              activeOrderId: hasOpenItems && normalizedOrder ? normalizedOrder.id : null,
+              activeOrderTotalMinor: hasOpenItems && normalizedOrder ? normalizedOrder.totalMinor : 0,
+              orderTotalMinor: hasOpenItems && normalizedOrder ? normalizedOrder.totalMinor : 0,
+              orderDueMinor: hasOpenItems && normalizedOrder ? normalizedOrder.dueMinor : 0,
+              activeOrderItemCount:
+                hasOpenItems && normalizedOrder
+                  ? (normalizedOrder.items || []).reduce(
+                      (s: number, i: any) => s + Number(i.quantity || 0),
+                      0,
+                    )
+                  : 0,
             }
           : t,
       ),
     );
 
     setOrders((prev) => {
-      if (!nextOrder)
-        return prev.filter((o) => !(o.tableId === tableId && activeStates.includes(o.status)));
+      if (!normalizedOrder || !hasOpenItems) {
+        return prev.filter(
+          (o) => !(Number(o.tableId) === tableId && activeStates.includes(o.status)),
+        );
+      }
       const idx = prev.findIndex(
-        (o) => o.id === nextOrder.id || (o.tableId === tableId && activeStates.includes(o.status)),
+        (o) =>
+          o.id === normalizedOrder.id ||
+          (Number(o.tableId) === tableId && activeStates.includes(o.status)),
       );
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = nextOrder;
+        copy[idx] = normalizedOrder;
         return copy;
       }
-      return [nextOrder, ...prev];
+      return [normalizedOrder, ...prev];
     });
 
-    if (String(tableId) === selectedTableId) {
-      setSelectedTableOrder(nextOrder);
+    if (String(tableId) === selectedTableIdRef.current) {
+      setSelectedTableOrder(hasOpenItems ? normalizedOrder : null);
     }
 
     if (hasOpenItems && reservedSet.has(tableId)) {
@@ -657,26 +804,51 @@ export function CafeView({
       );
       return;
     }
-    if (!selectedTable || !selectedTable.active) {
+    const table =
+      (selectedTable && selectedTable.active ? selectedTable : null) ||
+      orderTablesRtlRows(tables).find(
+        (t: any) => t.active && t.statusOverride !== "unavailable" && t.status !== "unavailable",
+      ) ||
+      null;
+    if (!table) {
       notify(txt(lang, "Select an active table first.", "اختر طاولة نشطة أولاً."), "error");
       return;
     }
+    if (table.statusOverride === "unavailable" || table.status === "unavailable") {
+      notify(
+        txt(
+          lang,
+          `Table ${tableDisplayNumber(table)} is marked unavailable. Change its status or select another table.`,
+          `الطاولة ${tableDisplayNumber(table)} غير متاحة حالياً. غيّر حالتها أو اختر طاولة أخرى.`,
+        ),
+        "warning",
+      );
+      return;
+    }
+    if (String(table.id) !== selectedTableId) {
+      setSelectedTableId(String(table.id));
+    }
 
-    const table = selectedTable;
-    const tableId = table.id;
+    const tableId = Number(table.id);
     const queueKey = `table:${tableId}`;
     const tempLineId = `opt-line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const currentOpt =
       latestOrderByTableRef.current.get(tableId) ||
-      (selectedExistingOrder?.tableId === tableId ? selectedExistingOrder : null);
+      (selectedExistingOrder && Number(selectedExistingOrder.tableId) === tableId
+        ? selectedExistingOrder
+        : null);
 
-    const isSimple = !line.variant && line.addons.length === 0 && !line.notes;
-    if (isSimple && currentOpt) {
-      const existingSimple = (currentOpt.items || []).find(
-        (l: any) =>
-          l.menuItemId === product.id && (!l.modifiers || l.modifiers.length === 0) && !l.notes,
+    const isMergeable = line.addons.length === 0 && !line.notes;
+    const matchesVariantMod = (l: any) => {
+      const mods = Array.isArray(l?.modifiers) ? l.modifiers : [];
+      if (!line.variant) return mods.length === 0;
+      return mods.length === 1 && mods[0]?.type === "variant" && mods[0]?.name === line.variant;
+    };
+    if (isMergeable && currentOpt) {
+      const existingMatch = (currentOpt.items || []).find(
+        (l: any) => l.menuItemId === product.id && matchesVariantMod(l) && !l.notes,
       );
-      if (existingSimple && Number(existingSimple.quantity) + line.quantity > 30) {
+      if (existingMatch && Number(existingMatch.quantity) + line.quantity > 30) {
         notify(
           txt(lang, "Maximum 30 units per line.", "الحد الأقصى 30 وحدة للصنف الواحد."),
           "warning",
@@ -716,68 +888,105 @@ export function CafeView({
       notes: line.notes,
     };
 
+    const appendToServerOrder = async (targetOrder: any): Promise<any> => {
+      if (isMergeable) {
+        const targetLineId = matchedExistingLine
+          ? tempToRealLineIdRef.current.get(matchedExistingLine.id) || matchedExistingLine.id
+          : null;
+        const serverLine =
+          (targetLineId && (targetOrder.items || []).find((l: any) => l.id === targetLineId)) ||
+          (targetOrder.items || []).find(
+            (l: any) => l.menuItemId === product.id && matchesVariantMod(l) && !l.notes,
+          );
+        if (serverLine) {
+          const nextQty = Math.min(30, Number(serverLine.quantity) + line.quantity);
+          return api<any>(`/api/public/cafe/orders/${targetOrder.id}/items/${serverLine.id}`, {
+            method: "PATCH",
+            headers: { "Idempotency-Key": idempotencyKey() },
+            body: JSON.stringify({ quantity: nextQty, version: targetOrder.version }),
+          });
+        }
+      }
+      const prevIds = new Set((targetOrder.items || []).map((l: any) => l.id));
+      const res = await api<any>(`/api/public/cafe/orders/${targetOrder.id}/items`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({ items: [payloadItem], version: targetOrder.version }),
+      });
+      const createdLine = (res?.order?.items || []).find((l: any) => !prevIds.has(l.id));
+      if (createdLine?.id) tempToRealLineIdRef.current.set(tempLineId, createdLine.id);
+      return res;
+    };
+
     void tableQueueRef.current.enqueue(queueKey, async () => {
       try {
-        const serverOrder = latestServerOrderRef.current.get(tableId) || null;
+        let serverOrder = latestServerOrderRef.current.get(tableId) || null;
+        if (serverOrder && !activeStates.includes(serverOrder.status)) {
+          serverOrder = null;
+          latestServerOrderRef.current.set(tableId, null);
+        }
         let saved: any;
 
         if (!serverOrder) {
-          saved = await api<any>("/api/public/cafe/orders", {
-            method: "POST",
-            headers: { "Idempotency-Key": idempotencyKey() },
-            body: JSON.stringify({
-              items: [payloadItem],
-              tableId,
-              stationLabel: table.label,
-              notes: draftedOrderNotes,
-            }),
-          });
-          preOrderNotesByTableRef.current.delete(tableId);
-          if (saved?.order?.items?.[0]?.id) {
-            tempToRealLineIdRef.current.set(tempLineId, saved.order.items[0].id);
-          }
-        } else if (isSimple) {
-          const targetLineId = matchedExistingLine
-            ? tempToRealLineIdRef.current.get(matchedExistingLine.id) || matchedExistingLine.id
-            : null;
-          const serverLine =
-            (targetLineId && (serverOrder.items || []).find((l: any) => l.id === targetLineId)) ||
-            (serverOrder.items || []).find(
-              (l: any) =>
-                l.menuItemId === product.id &&
-                (!l.modifiers || l.modifiers.length === 0) &&
-                !l.notes,
-            );
-
-          if (serverLine) {
-            const nextQty = Math.min(30, Number(serverLine.quantity) + line.quantity);
-            saved = await api<any>(
-              `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}`,
-              {
-                method: "PATCH",
-                headers: { "Idempotency-Key": idempotencyKey() },
-                body: JSON.stringify({ quantity: nextQty, version: serverOrder.version }),
-              },
-            );
-          } else {
-            const prevIds = new Set((serverOrder.items || []).map((l: any) => l.id));
-            saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items`, {
+          try {
+            saved = await api<any>("/api/public/cafe/orders", {
               method: "POST",
               headers: { "Idempotency-Key": idempotencyKey() },
-              body: JSON.stringify({ items: [payloadItem], version: serverOrder.version }),
+              body: JSON.stringify({
+                items: [payloadItem],
+                tableId,
+                stationLabel: table.label,
+                notes: draftedOrderNotes,
+              }),
             });
-            const createdLine = (saved?.order?.items || []).find((l: any) => !prevIds.has(l.id));
-            if (createdLine?.id) tempToRealLineIdRef.current.set(tempLineId, createdLine.id);
+            preOrderNotesByTableRef.current.delete(tableId);
+            if (saved?.order?.items?.[0]?.id) {
+              tempToRealLineIdRef.current.set(tempLineId, saved.order.items[0].id);
+            }
+          } catch (createErr: any) {
+            const errCode = String(createErr?.code || createErr?.error || "");
+            if (createErr?.status === 409 && errCode === "cafe_table_occupied") {
+              // Auto-recover: fetch the existing active order on this table and append item seamlessly
+              const activeId = createErr?.activeOrderId;
+              let recovered: any = null;
+              if (activeId) {
+                const fetched = await api<any>(`/api/public/cafe/orders/${activeId}`);
+                recovered = fetched?.order || null;
+              } else {
+                const allRes = await api<any>("/api/public/cafe/orders");
+                recovered =
+                  (allRes?.orders || []).find(
+                    (o: any) => Number(o.tableId) === tableId && activeStates.includes(o.status),
+                  ) || null;
+              }
+              if (recovered && activeStates.includes(recovered.status)) {
+                latestServerOrderRef.current.set(tableId, recovered);
+                saved = await appendToServerOrder(recovered);
+              } else {
+                throw createErr;
+              }
+            } else {
+              throw createErr;
+            }
           }
         } else {
-          const prevIds = new Set((serverOrder.items || []).map((l: any) => l.id));
-          saved = await api<any>(`/api/public/cafe/orders/${serverOrder.id}/items`, {
-            method: "POST",
-            headers: { "Idempotency-Key": idempotencyKey() },
-            body: JSON.stringify({ items: [payloadItem], version: serverOrder.version }),
-          });
-          const createdLine = (saved?.order?.items || []).find((l: any) => !prevIds.has(l.id));
-          if (createdLine?.id) tempToRealLineIdRef.current.set(tempLineId, createdLine.id);
+          try {
+            saved = await appendToServerOrder(serverOrder);
+          } catch (mutErr: any) {
+            const errCode = String(mutErr?.code || mutErr?.error || "");
+            if (mutErr?.status === 409 && errCode === "order_version_conflict") {
+              // Auto-recover from stale version once
+              const fresh = await api<any>(`/api/public/cafe/orders/${serverOrder.id}`);
+              if (fresh?.order && activeStates.includes(fresh.order.status)) {
+                latestServerOrderRef.current.set(tableId, fresh.order);
+                saved = await appendToServerOrder(fresh.order);
+              } else {
+                throw mutErr;
+              }
+            } else {
+              throw mutErr;
+            }
+          }
         }
 
         if (saved?.order) {
@@ -807,41 +1016,71 @@ export function CafeView({
     const queueKey = `table:${tableId}`;
 
     const nextOpt = buildOptimisticOrderWithQty(order, line.id, delta);
-    applyOrderState(tableId, nextOpt);
+    const willBeEmpty =
+      (nextOpt.items?.length || 0) === 0 && Number(nextOpt.paidMinor || 0) === 0;
+    applyOrderState(tableId, willBeEmpty ? null : nextOpt);
+
+    const runUpdate = async (serverOrder: any) => {
+      const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
+      const serverLine =
+        (serverOrder.items || []).find((l: any) => l.id === realLineId) ||
+        (serverOrder.items || []).find(
+          (l: any) =>
+            l.menuItemId === line.menuItemId &&
+            JSON.stringify(l.modifiers || []) === JSON.stringify(line.modifiers || []) &&
+            (l.notes || null) === (line.notes || null),
+        );
+      if (!serverLine) return null;
+
+      const nextQty = Number(serverLine.quantity) + delta;
+      if (nextQty <= 0) {
+        return api<any>(
+          `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`,
+          {
+            method: "DELETE",
+            headers: { "Idempotency-Key": idempotencyKey() },
+          },
+        );
+      }
+      return api<any>(`/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({
+          quantity: Math.min(30, nextQty),
+          version: serverOrder.version,
+        }),
+      });
+    };
 
     void tableQueueRef.current.enqueue(queueKey, async () => {
       try {
         const serverOrder = latestServerOrderRef.current.get(tableId);
         if (!serverOrder) return;
-        const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
-        const serverLine = (serverOrder.items || []).find((l: any) => l.id === realLineId);
-        if (!serverLine) return;
-
-        const nextQty = Number(serverLine.quantity) + delta;
         let saved: any;
-        if (nextQty <= 0) {
-          saved = await api<any>(
-            `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`,
-            {
-              method: "DELETE",
-              headers: { "Idempotency-Key": idempotencyKey() },
-            },
-          );
-        } else {
-          saved = await api<any>(
-            `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}`,
-            {
-              method: "PATCH",
-              headers: { "Idempotency-Key": idempotencyKey() },
-              body: JSON.stringify({
-                quantity: Math.min(30, nextQty),
-                version: serverOrder.version,
-              }),
-            },
-          );
+        try {
+          saved = await runUpdate(serverOrder);
+        } catch (err: any) {
+          const code = String(err?.code || err?.error || "");
+          if (err?.status === 409 && code === "order_version_conflict") {
+            const fresh = await api<any>(`/api/public/cafe/orders/${serverOrder.id}`);
+            if (fresh?.order && activeStates.includes(fresh.order.status)) {
+              latestServerOrderRef.current.set(tableId, fresh.order);
+              saved = await runUpdate(fresh.order);
+            } else {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
         }
 
-        if (saved?.order) {
+        if (saved?.cleared || saved?.order?.status === "cancelled") {
+          latestServerOrderRef.current.set(tableId, null);
+          if (tableQueueRef.current.pending(queueKey) <= 1) {
+            applyOrderState(tableId, null);
+            scheduleBackgroundRefresh();
+          }
+        } else if (saved?.order) {
           latestServerOrderRef.current.set(tableId, saved.order);
           if (tableQueueRef.current.pending(queueKey) <= 1) {
             applyOrderState(tableId, saved.order);
@@ -868,24 +1107,59 @@ export function CafeView({
     const queueKey = `table:${tableId}`;
 
     const nextOpt = buildOptimisticOrderWithQty(order, line.id, -Number(line.quantity || 1));
-    applyOrderState(tableId, nextOpt);
+    const willBeEmpty =
+      (nextOpt.items?.length || 0) === 0 && Number(nextOpt.paidMinor || 0) === 0;
+    applyOrderState(tableId, willBeEmpty ? null : nextOpt);
+
+    const runDelete = async (serverOrder: any) => {
+      const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
+      const serverLine =
+        (serverOrder.items || []).find((l: any) => l.id === realLineId) ||
+        (serverOrder.items || []).find(
+          (l: any) =>
+            l.menuItemId === line.menuItemId &&
+            JSON.stringify(l.modifiers || []) === JSON.stringify(line.modifiers || []) &&
+            (l.notes || null) === (line.notes || null),
+        );
+      if (!serverLine) return null;
+      return api<any>(
+        `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`,
+        {
+          method: "DELETE",
+          headers: { "Idempotency-Key": idempotencyKey() },
+        },
+      );
+    };
 
     void tableQueueRef.current.enqueue(queueKey, async () => {
       try {
         const serverOrder = latestServerOrderRef.current.get(tableId);
         if (!serverOrder) return;
-        const realLineId = tempToRealLineIdRef.current.get(line.id) || line.id;
-        const serverLine = (serverOrder.items || []).find((l: any) => l.id === realLineId);
-        if (!serverLine) return;
+        let saved: any;
+        try {
+          saved = await runDelete(serverOrder);
+        } catch (err: any) {
+          const code = String(err?.code || err?.error || "");
+          if (err?.status === 409 && code === "order_version_conflict") {
+            const fresh = await api<any>(`/api/public/cafe/orders/${serverOrder.id}`);
+            if (fresh?.order && activeStates.includes(fresh.order.status)) {
+              latestServerOrderRef.current.set(tableId, fresh.order);
+              saved = await runDelete(fresh.order);
+            } else {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
+        }
 
-        const saved = await api<any>(
-          `/api/public/cafe/orders/${serverOrder.id}/items/${serverLine.id}?version=${serverOrder.version}`,
-          {
-            method: "DELETE",
-            headers: { "Idempotency-Key": idempotencyKey() },
-          },
-        );
-        if (saved?.order) {
+        if (saved?.cleared || saved?.order?.status === "cancelled") {
+          latestServerOrderRef.current.set(tableId, null);
+          if (tableQueueRef.current.pending(queueKey) <= 1) {
+            applyOrderState(tableId, null);
+            scheduleBackgroundRefresh();
+          }
+        } else if (saved?.order) {
           latestServerOrderRef.current.set(tableId, saved.order);
           if (tableQueueRef.current.pending(queueKey) <= 1) {
             applyOrderState(tableId, saved.order);
@@ -941,62 +1215,35 @@ export function CafeView({
     }
   };
 
+  const openProductOptions = useCallback(
+    (product: any) => {
+      const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
+      setOptionItem(product);
+      setVariant(hasVariants ? product.variants[0]!.name : "");
+      setAddons([]);
+      setItemQty("1");
+      setItemNotes("");
+    },
+    [],
+  );
+
+  // 1-click direct ordering: clicking any menu item immediately adds it straight to the active invoice
   const handleProductClick = (product: any) => {
-    if (!selectedTable) {
-      notify(
-        txt(
-          lang,
-          "Select a table from the floor plan first.",
-          "اختر طاولة من خريطة الطاولات أولاً.",
-        ),
-        "warning",
-      );
-      return;
-    }
-    const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
-    const hasAddons = Array.isArray(product.addons) && product.addons.length > 0;
-    if (!hasVariants && !hasAddons) {
-      addLineOptimistic(product, { quantity: 1, variant: null, addons: [], notes: null });
-      return;
-    }
-    setOptionItem(product);
-    setVariant(hasVariants ? product.variants[0]!.name : "");
-    setAddons([]);
-    setItemQty("1");
-    setItemNotes("");
+    const defaultVariant =
+      Array.isArray(product.variants) && product.variants.length > 0
+        ? String(product.variants[0]!.name)
+        : null;
+    addLineOptimistic(product, {
+      quantity: 1,
+      variant: defaultVariant,
+      addons: [],
+      notes: null,
+    });
   };
 
   const handleProductStep = (product: any, delta: number) => {
-    if (!selectedTable) {
-      notify(
-        txt(
-          lang,
-          "Select a table from the floor plan first.",
-          "اختر طاولة من خريطة الطاولات أولاً.",
-        ),
-        "warning",
-      );
-      return;
-    }
     if (delta > 0) {
-      const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
-      const hasAddons = Array.isArray(product.addons) && product.addons.length > 0;
-      if (!hasVariants && !hasAddons) {
-        addLineOptimistic(product, { quantity: 1, variant: null, addons: [], notes: null });
-      } else {
-        const existingLines = (selectedExistingOrder?.items || []).filter(
-          (l: any) => l.menuItemId === product.id,
-        );
-        if (existingLines.length > 0) {
-          updateLineQtyOptimistic(
-            selectedExistingOrder,
-            existingLines[existingLines.length - 1],
-            1,
-          );
-        } else {
-          handleProductClick(product);
-        }
-      }
+      handleProductClick(product);
       return;
     }
     if (!selectedExistingOrder) return;
@@ -1006,6 +1253,19 @@ export function CafeView({
     if (matchingLines.length === 0) return;
     updateLineQtyOptimistic(selectedExistingOrder, matchingLines[matchingLines.length - 1], -1);
   };
+
+  // Stable callback refs so React.memo(CafeProductCard) skips re-rendering untouched menu cards
+  const productClickRef = useRef(handleProductClick);
+  productClickRef.current = handleProductClick;
+  const productStepRef = useRef(handleProductStep);
+  productStepRef.current = handleProductStep;
+
+  const stableProductClick = useCallback((product: any) => {
+    productClickRef.current(product);
+  }, []);
+  const stableProductStep = useCallback((product: any, delta: number) => {
+    productStepRef.current(product, delta);
+  }, []);
 
   const submitProductOption = (event: FormEvent) => {
     event.preventDefault();
@@ -1898,7 +2158,7 @@ export function CafeView({
         matchedProduct &&
         ((matchedProduct.variants?.length || 0) > 0 || (matchedProduct.addons?.length || 0) > 0)
       ) {
-        handleProductClick(matchedProduct);
+        openProductOptions(matchedProduct);
         return;
       }
     }
@@ -2197,74 +2457,25 @@ export function CafeView({
                     const cartQty = productQtyMap.get(product.id) || 0;
                     const displayName =
                       lang === "ar" ? product.nameAr || product.name : product.name;
+                    const hasOptions =
+                      (Array.isArray(product.variants) && product.variants.length > 0) ||
+                      (Array.isArray(product.addons) && product.addons.length > 0);
 
                     return (
-                      <article
+                      <CafeProductCard
                         key={product.id}
-                        className={`cafe-product-card cafe-product-card-3d${cartQty > 0 ? " in-cart" : ""}`}
-                      >
-                        {cartQty > 0 && (
-                          <span className="cafe-card-selected-check" aria-hidden="true">
-                            <Check size={12} strokeWidth={3} />
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          className="cafe-product-thumb cafe-product-media"
-                          onClick={() => handleProductClick(product)}
-                          aria-label={displayName}
-                        >
-                          {photoUrl ? (
-                            <img
-                              src={photoUrl}
-                              alt={displayName}
-                              loading="lazy"
-                              className={isPaddedMenuPhoto(photoUrl) ? "pp-menu-crop" : undefined}
-                            />
-                          ) : (
-                            <Coffee size={28} />
-                          )}
-                        </button>
-
-                        <div
-                          className="cafe-product-info"
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => handleProductClick(product)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              handleProductClick(product);
-                            }
-                          }}
-                        >
-                          <b className="cafe-product-title-royal">{displayName}</b>
-                          <strong className="cafe-product-price-bold">
-                            {fmt(product.priceMinor, product.currency)}
-                          </strong>
-                        </div>
-
-                        <div className="cafe-card-stepper">
-                          <button
-                            type="button"
-                            aria-label={`Remove one ${displayName}`}
-                            disabled={!selectedTable || !selectedShift || cartQty === 0}
-                            onClick={() => handleProductStep(product, -1)}
-                          >
-                            <Minus size={12} />
-                          </button>
-                          <b>{cartQty || 0}</b>
-                          <button
-                            type="button"
-                            aria-label={`Add one ${displayName}`}
-                            disabled={!selectedTable || !selectedShift}
-                            onClick={() => handleProductStep(product, 1)}
-                          >
-                            <Plus size={12} />
-                          </button>
-                        </div>
-                      </article>
+                        product={product}
+                        photoUrl={photoUrl}
+                        cartQty={cartQty}
+                        displayName={displayName}
+                        priceText={fmt(product.priceMinor, product.currency)}
+                        hasOptions={hasOptions}
+                        disabled={!selectedTable || !selectedShift}
+                        lang={lang}
+                        onQuickAdd={stableProductClick}
+                        onStep={stableProductStep}
+                        onCustomize={openProductOptions}
+                      />
                     );
                   })}
                 </div>

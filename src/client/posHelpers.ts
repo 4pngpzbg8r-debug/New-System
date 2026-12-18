@@ -288,16 +288,19 @@ export function buildOptimisticOrderWithLine(
     ...addons.map((name) => ({ type: "addon", name })),
   ].filter(Boolean);
 
-  const isSimple = !variant && addons.length === 0 && !notes;
+  const isMergeable = addons.length === 0 && !notes;
   const currentItems = Array.isArray(existingOrder?.items) ? [...existingOrder.items] : [];
 
+  const matchesLineVariant = (line: any) => {
+    const mods = Array.isArray(line?.modifiers) ? line.modifiers : [];
+    if (!variant) return mods.length === 0;
+    return mods.length === 1 && mods[0]?.type === "variant" && mods[0]?.name === variant;
+  };
+
   let matchedLine: any = null;
-  if (isSimple) {
+  if (isMergeable) {
     matchedLine = currentItems.find(
-      (line) =>
-        line.menuItemId === product.id &&
-        (!Array.isArray(line.modifiers) || line.modifiers.length === 0) &&
-        !line.notes,
+      (line) => line.menuItemId === product.id && matchesLineVariant(line) && !line.notes,
     );
   }
 

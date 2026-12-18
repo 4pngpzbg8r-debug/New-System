@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   BarChart3,
   Download,
@@ -44,6 +44,9 @@ import {
   type PermissionKey,
   type StaffRole,
 } from "../shared/permissions.js";
+import type { DailyTrendPoint } from "./components/ReportsTrendsChart.js";
+
+const ReportsTrendsChart = lazy(() => import("./components/ReportsTrendsChart.js"));
 
 type Theme = "claymorphism" | "newtheme";
 const areas = ["kids", "cafe"] as const;
@@ -746,6 +749,29 @@ export function ReportsView({
   ];
   const trendRows = (report?.dailyPayments || []).filter((row: any) => row.kind === "payment");
   const maxTrend = Math.max(1, ...trendRows.map((row: any) => Number(row.totalMinor)));
+  const dailyTrends: DailyTrendPoint[] = useMemo(() => {
+    if (Array.isArray(report?.dailyTrends) && report.dailyTrends.length > 0) {
+      return report.dailyTrends;
+    }
+    const byDay = new Map<string, DailyTrendPoint>();
+    for (const row of report?.dailyPayments || []) {
+      const day = String(row.day || "");
+      if (!day) continue;
+      const entry = byDay.get(day) || {
+        day,
+        kidsCheckins: 0,
+        cafeRevenueMinor: 0,
+        kidsRevenueMinor: 0,
+        cafeOrders: 0,
+      };
+      const sign = row.kind === "refund" ? -1 : row.kind === "payment" ? 1 : 0;
+      const biz = row.businessType || row.business_type;
+      if (biz === "cafe_order") entry.cafeRevenueMinor += sign * Number(row.totalMinor || 0);
+      if (biz === "kids_ticket") entry.kidsRevenueMinor = (entry.kidsRevenueMinor || 0) + sign * Number(row.totalMinor || 0);
+      byDay.set(day, entry);
+    }
+    return Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day));
+  }, [report?.dailyTrends, report?.dailyPayments]);
   const comparison = aggregatePaymentsByCurrency(
     (report?.previousPayments || []).map((row: any) => ({
       ...row,
@@ -1007,6 +1033,23 @@ export function ReportsView({
                 }
               />
             </div>
+
+            <Card className="pp-trends-card">
+              <Suspense
+                fallback={
+                  <div className="pp-trends-skeleton" role="status">
+                    {lang === "ar" ? "جارٍ تحميل المخطط التفاعلي…" : "Loading interactive chart…"}
+                  </div>
+                }
+              >
+                <ReportsTrendsChart
+                  data={dailyTrends}
+                  currency={currency}
+                  lang={lang}
+                  trendRange={report?.trendRange || null}
+                />
+              </Suspense>
+            </Card>
 
             <Card>
               <SectionTitle>

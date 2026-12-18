@@ -1,4 +1,4 @@
-const CACHE_NAME = "playpause-os-shell-v2";
+const CACHE_NAME = "playpause-os-shell-v3";
 const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/pwa-192x192.png",

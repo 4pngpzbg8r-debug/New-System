@@ -13780,3 +13780,455 @@ body,
     min-height: 40px;
   }
 }
+
+/* ============================================================================
+   REPORTS VISUAL CHART (RECHARTS) — DAILY KIDS CHECK-INS & CAFÉ REVENUE
+   ============================================================================ */
+.pp-trends-card {
+  position: relative;
+  overflow: hidden;
+}
+.pp-trends-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pp-trends-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pp-trends-chart-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pp-trends-chart-title h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 850;
+  color: var(--foreground);
+  line-height: 1.25;
+}
+.pp-trends-chart-title small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.pp-trends-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+html.dark .pp-trends-mode-tabs {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.pp-trends-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 750;
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    transform 160ms ease;
+}
+.pp-trends-tab:hover {
+  color: var(--foreground);
+}
+.pp-trends-tab.is-active {
+  background: var(--surface, #ffffff);
+  color: #145bff;
+  box-shadow: 0 4px 12px -4px rgba(20, 91, 255, 0.25);
+}
+html.dark .pp-trends-tab.is-active {
+  background: rgba(30, 94, 255, 0.24);
+  color: #93c5fd;
+  box-shadow: 0 4px 14px -4px rgba(30, 94, 255, 0.4);
+}
+.pp-trends-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.pp-trends-kpi-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(248, 250, 252, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+}
+html.dark .pp-trends-kpi-chip {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+.pp-trends-kpi-chip small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.pp-trends-kpi-chip strong {
+  display: block;
+  font-size: 0.96rem;
+  font-weight: 850;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.pp-trends-canvas {
+  width: 100%;
+  min-height: 300px;
+  padding: 6px 2px 0;
+}
+.pp-trends-skeleton {
+  min-height: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+.pp-trends-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding-top: 2px;
+}
+.pp-trends-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.pp-chart-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.pp-chart-dot.is-cafe {
+  background: #1e5eff;
+  box-shadow: 0 0 0 3px rgba(30, 94, 255, 0.2);
+}
+.pp-chart-dot.is-kids {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+.pp-chart-tooltip {
+  min-width: 205px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.26);
+  color: #0f172a;
+}
+html.dark .pp-chart-tooltip {
+  background: rgba(17, 24, 39, 0.94);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f8fafc;
+  box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.65);
+}
+.pp-chart-tooltip-date {
+  font-size: 0.78rem;
+  font-weight: 850;
+  color: var(--muted);
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.pp-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 0.82rem;
+}
+.pp-chart-tooltip-label {
+  flex: 1;
+  opacity: 0.85;
+}
+.pp-chart-tooltip-val {
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+}
+.pp-chart-tooltip-foot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+/* ============================================================================
+   ANIMATED ICON BADGES — GPU-ACCELERATED MICRO-MOTION & INTERACTION POLISH
+   ============================================================================ */
+@keyframes ppBadgeFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0);
+  }
+}
+@keyframes ppBadgePulseRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(30, 94, 255, 0.34);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(30, 94, 255, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(30, 94, 255, 0);
+  }
+}
+@keyframes ppNotifPulse {
+  0%,
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
+  50% {
+    transform: scale3d(1.1, 1.1, 1);
+  }
+}
+@keyframes ppBadgePopIn {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.55, 0.55, 1);
+  }
+  65% {
+    opacity: 1;
+    transform: scale3d(1.14, 1.14, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+@keyframes ppSheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+.pp-icon-badge {
+  position: relative;
+  overflow: hidden;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  will-change: transform;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms ease;
+  animation: ppBadgeFloat 4.8s ease-in-out infinite;
+}
+.pp-icon-badge::after,
+.pp-launcher-tile-icon::after,
+.pp-fin-mini-icon::after,
+.pp-fin-v-icon::after,
+.shift-area-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.42),
+    transparent
+  );
+  transform: translateX(-150%) skewX(-20deg);
+  pointer-events: none;
+}
+.pp-icon-badge-royal {
+  background: linear-gradient(135deg, rgba(30, 94, 255, 0.16), rgba(56, 189, 248, 0.18));
+  color: #145bff;
+  border: 1px solid rgba(30, 94, 255, 0.24);
+}
+.pp-icon-badge-cafe {
+  background: linear-gradient(135deg, rgba(30, 94, 255, 0.15), rgba(99, 102, 241, 0.18));
+  color: #1e5eff;
+  border: 1px solid rgba(30, 94, 255, 0.22);
+}
+.pp-icon-badge-kids {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(45, 212, 191, 0.18));
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+.pp-icon-badge-mint {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(16, 185, 129, 0.16));
+  color: #0284c7;
+  border: 1px solid rgba(14, 165, 233, 0.24);
+}
+html.dark .pp-icon-badge-royal,
+html.dark .pp-icon-badge-cafe {
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.34);
+}
+html.dark .pp-icon-badge-kids {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.34);
+}
+html.dark .pp-icon-badge-mint {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+/* Existing OS icon badges upgraded with smooth spring hover & sheen */
+.pp-launcher-tile-icon,
+.pp-fin-mini-icon,
+.pp-fin-v-icon,
+.shift-area-icon,
+.pp-lock-badge {
+  position: relative;
+  overflow: hidden;
+  will-change: transform;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms ease;
+}
+.pp-launcher-tile:hover .pp-launcher-tile-icon,
+.quick-shortcut-tile:hover .pp-launcher-tile-icon,
+.pp-trends-kpi-chip:hover .pp-icon-badge,
+.pp-fin-v-card:hover .pp-fin-v-icon,
+.shift-card:hover .shift-area-icon {
+  transform: translate3d(0, -3px, 0) scale3d(1.07, 1.07, 1);
+  box-shadow: 0 10px 22px -8px rgba(20, 91, 255, 0.38);
+}
+.pp-launcher-tile:hover .pp-launcher-tile-icon::after,
+.quick-shortcut-tile:hover .pp-launcher-tile-icon::after,
+.pp-trends-kpi-chip:hover .pp-icon-badge::after,
+.pp-fin-v-card:hover .pp-fin-v-icon::after,
+.shift-card:hover .shift-area-icon::after {
+  animation: ppSheenSweep 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.quick-shortcut-icon {
+  will-change: transform;
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 220ms ease;
+}
+.quick-shortcut-tile:hover .quick-shortcut-icon {
+  transform: translate3d(0, -4px, 0) scale3d(1.08, 1.08, 1) rotate(-2deg);
+}
+.quick-shortcut-tile:active .quick-shortcut-icon,
+.pp-launcher-tile:active .pp-launcher-tile-icon {
+  transform: scale3d(0.95, 0.95, 1);
+}
+.pp-notif-badge,
+.pp-launcher-badge {
+  will-change: transform;
+  animation: ppNotifPulse 2.4s ease-in-out infinite;
+}
+.pp-lock-badge {
+  animation: ppBadgePulseRing 3.2s ease-out infinite;
+}
+
+/* 1-Click Café POS Product Card Enhancements & Performance */
+.cafe-card-selected-check {
+  animation: ppBadgePopIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cafe-card-customize-btn {
+  position: absolute;
+  top: 8px;
+  inset-inline-start: 8px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 10px -4px rgba(15, 23, 42, 0.25);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 160ms ease,
+    color 160ms ease;
+}
+.cafe-card-customize-btn:hover {
+  transform: scale3d(1.12, 1.12, 1) rotate(24deg);
+  background: #145bff;
+  color: #ffffff;
+  border-color: #145bff;
+}
+html.dark .cafe-card-customize-btn {
+  background: rgba(17, 24, 39, 0.86);
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.28);
+}
+html.dark .cafe-card-customize-btn:hover {
+  background: #3b82f6;
+  color: #ffffff;
+}
+
+.cafe-product-card-3d {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 215px;
+  touch-action: manipulation;
+}
+.cafe-product-card-3d:active {
+  transform: scale3d(0.975, 0.975, 1);
+}
+.cafe-card-stepper button {
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-icon-badge,
+  .pp-notif-badge,
+  .pp-launcher-badge,
+  .pp-lock-badge,
+  .cafe-card-selected-check {
+    animation: none !important;
+  }
+  .pp-icon-badge::after,
+  .pp-launcher-tile-icon::after,
+  .pp-fin-mini-icon::after,
+  .pp-fin-v-icon::after,
+  .shift-area-icon::after {
+    display: none !important;
+  }
+}
+
