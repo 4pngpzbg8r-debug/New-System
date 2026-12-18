@@ -996,10 +996,10 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const handleTableClick = (e: React.MouseEvent<HTMLElement>, table: CafeTable) => {
     e.stopPropagation();
     if (isEditMode && clickToPlaceMode) return;
-    // Select this single table -> cyan highlight + contextual floating controls
     setSelectedFloorId(table.id);
     setAddPanelOpen(false);
     if (!isEditMode) {
+      setDrawerTableId(table.id);
       onSelectTable?.(table);
     }
   };
@@ -1280,17 +1280,19 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               onClick={() =>
                 setLocalFilter((prev) => (prev === "available" ? "all" : "available"))
               }
-              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-black text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 effectiveFilter === "available"
-                  ? "ring-2 ring-offset-1 ring-emerald-500 shadow-md scale-[1.02]"
-                  : "hover:brightness-105 shadow-xs"
+                  ? "ring-2 ring-offset-1 ring-emerald-400 shadow-lg scale-[1.03]"
+                  : "hover:brightness-105 shadow-md"
               }`}
               style={{
                 background: "linear-gradient(180deg, #1EB258 0%, #15803D 100%)",
+                color: "#FFFFFF",
+                textShadow: "0 1px 2px rgba(0,0,0,0.35)",
               }}
             >
-              <CheckCircle2 size={14} />
-              <span>
+              <CheckCircle2 size={14} className="text-white drop-shadow" />
+              <span className="text-white font-black" style={{ color: "#FFFFFF" }}>
                 {counts.available} {isAr ? "متاحة" : "Available"}
               </span>
             </button>
@@ -1301,17 +1303,19 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               onClick={() =>
                 setLocalFilter((prev) => (prev === "occupied" ? "all" : "occupied"))
               }
-              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-black text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 effectiveFilter === "occupied"
-                  ? "ring-2 ring-offset-1 ring-orange-500 shadow-md scale-[1.02]"
-                  : "hover:brightness-105 shadow-xs"
+                  ? "ring-2 ring-offset-1 ring-orange-400 shadow-lg scale-[1.03]"
+                  : "hover:brightness-105 shadow-md"
               }`}
               style={{
                 background: "linear-gradient(180deg, #E5643B 0%, #C7451F 100%)",
+                color: "#FFFFFF",
+                textShadow: "0 1px 2px rgba(0,0,0,0.35)",
               }}
             >
-              <Users size={14} />
-              <span>
+              <Users size={14} className="text-white drop-shadow" />
+              <span className="text-white font-black" style={{ color: "#FFFFFF" }}>
                 {occupiedTotalCount} {isAr ? "مشغولة" : "Occupied"}
               </span>
             </button>
@@ -1320,17 +1324,19 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
             <button
               type="button"
               onClick={() => setLocalFilter("all")}
-              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-black text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 effectiveFilter === "all"
-                  ? "ring-2 ring-offset-1 ring-blue-700 shadow-md"
-                  : "hover:brightness-110 shadow-xs"
+                  ? "ring-2 ring-offset-1 ring-cyan-400 shadow-lg"
+                  : "hover:brightness-110 shadow-md"
               }`}
               style={{
                 background: "linear-gradient(180deg, #274D96 0%, #1B376E 100%)",
+                color: "#FFFFFF",
+                textShadow: "0 1px 2px rgba(0,0,0,0.35)",
               }}
             >
-              <LayoutGrid size={14} />
-              <span>
+              <LayoutGrid size={14} className="text-white drop-shadow" />
+              <span className="text-white font-black" style={{ color: "#FFFFFF" }}>
                 {isAr ? `${counts.total} طاولة إجمالاً` : `${counts.total} Total Tables`}
               </span>
             </button>
@@ -1909,7 +1915,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   )}
                 </button>
 
-                {/* IDENTIFICATION & STATUS LABEL ON THE CENTER OF THE TABLE (Woody Centerpart) */}
+                {/* TWO-LINE STACKED TABLE LABEL WITH NO BACKGROUND OR FRAME (Transparent over woody center) */}
                 <button
                   type="button"
                   onClick={(e) => handleTableClick(e, table)}
@@ -1924,32 +1930,38 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                     left: "50%",
                     top: "50%",
                     transform: "translate(-50%, -50%)",
-                    background: isInvalidDrag
-                      ? "linear-gradient(180deg, #EF4444 0%, #B91C1C 100%)"
-                      : pillStyle.gradient,
-                    boxShadow: isInvalidDrag
-                      ? "0 0 14px rgba(239,68,68,0.75)"
-                      : pillStyle.shadow,
-                    border: isSelected
-                      ? "1.5px solid rgba(255, 255, 255, 0.98)"
-                      : "1.25px solid rgba(255, 255, 255, 0.88)",
-                    touchAction: isEditMode ? "none" : "manipulation",
+                    background: "transparent",
+                    border: "none",
+                    boxShadow: "none",
+                    padding: "2px 4px",
                   }}
-                  className={`z-30 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-[2px] sm:py-[3px] rounded-full text-white font-black leading-none whitespace-nowrap tabular-nums transition-transform duration-150 ${
-                    isSelected ? "scale-[1.06]" : isHovered ? "scale-[1.04]" : "scale-100"
-                  } ${
-                    isEditMode
-                      ? table.locked || layoutLocked
-                        ? "cursor-not-allowed"
-                        : "cursor-grab active:cursor-grabbing"
-                      : "cursor-pointer"
-                  }`}
+                  className={`z-30 flex flex-col items-center justify-center gap-1 transition-transform duration-150 ${
+                    isSelected ? "scale-[1.1]" : isHovered ? "scale-[1.05]" : "scale-100"
+                  } cursor-pointer`}
                 >
+                  {/* Line 1: Primary Large Bold Table Number */}
                   <span
-                    className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)] tracking-tight font-black"
-                    style={{ fontSize: "clamp(9px, 0.92vw, 12px)", color: "#FFFFFF" }}
+                    className="text-white font-black tracking-tight leading-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                    style={{
+                      fontSize: "clamp(13px, 1.3vw, 16px)",
+                      color: "#FFFFFF",
+                      textShadow: "0 2px 4px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.8)",
+                    }}
                   >
-                    {isAr ? `${statusText} · ${tableCode}` : `${tableCode} · ${statusText}`}
+                    {tableCode}
+                  </span>
+                  {/* Line 2: Secondary Compact Status Pill / Text */}
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-white shadow-md leading-none"
+                    style={{
+                      background: isInvalidDrag ? "#EF4444" : pillStyle.gradient,
+                      color: "#FFFFFF",
+                      textShadow: "0 1px 2px rgba(0,0,0,0.6)",
+                      boxShadow: "0 2px 6px rgba(0,0,0,0.4)",
+                      border: "1px solid rgba(255,255,255,0.4)",
+                    }}
+                  >
+                    {statusText}
                   </span>
                 </button>
 
@@ -1965,8 +1977,8 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                     </div>
                   )}
 
-                {/* FLOATING CONTEXTUAL CONTROL PANEL DIRECTLY ABOVE SELECTED TABLE */}
-                {isSelected && !isDragging && (
+                {/* FLOATING CONTEXTUAL CONTROL PANEL DIRECTLY ABOVE SELECTED TABLE (Only in Edit Mode) */}
+                {isEditMode && isSelected && !isDragging && (
                   <CafeTableContextPopover
                     table={table}
                     lang={lang}
