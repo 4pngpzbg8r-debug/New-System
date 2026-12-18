@@ -81,19 +81,19 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { name: "theme-color", content: "#f6f2ee", media: "(prefers-color-scheme: light)" },
       { name: "theme-color", content: "#141518", media: "(prefers-color-scheme: dark)" },
-      { name: "application-name", content: "PLAYPAUSE" },
+      { name: "application-name", content: "PLAYPAUSE System" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
-      { name: "apple-mobile-web-app-title", content: "PLAYPAUSE" },
+      { name: "apple-mobile-web-app-title", content: "PLAYPAUSE System" },
       { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "format-detection", content: "telephone=no" },
-      { title: "PLAYPAUSE — Business Operating System" },
+      { title: "PLAYPAUSE System — Business Operating System" },
       {
         name: "description",
         content:
-          "PLAYPAUSE operating system for the kids area and parents café: tickets, café POS, memberships, inventory, shifts and reports.",
+          "PLAYPAUSE System operating system for the kids area and parents café: tickets, café POS, memberships, inventory, shifts and reports.",
       },
-      { property: "og:title", content: "PLAYPAUSE — Business Operating System" },
+      { property: "og:title", content: "PLAYPAUSE System — Business Operating System" },
       {
         property: "og:description",
         content:
