@@ -9,9 +9,6 @@ import menuQr from "../images/menu-qr-code.webp?url";
 import loginSceneDark from "../images/login-hero-dark.webp?url";
 import loginSceneLight from "../images/login-hero-light.webp?url";
 
-import dashboardAr from "../images/dashboard shortcut arabic.PNG?url";
-import dashboardEn from "../images/dashboard shortcut english.PNG?url";
-
 import espresso from "../images/menu-espresso.webp?url";
 import hotDrinks from "../images/menu-hot-drinks.webp?url";
 import icedCoffee from "../images/menu-iced-coffee.webp?url";

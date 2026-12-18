@@ -122,8 +122,6 @@ export const DEFAULT_FLOOR_IMAGE_SRC = "/assets/cafe-floorplan-hd.webp";
 export const FALLBACK_FLOOR_IMAGES: readonly string[] = [
   "/assets/cafe-floorplan-hd.webp",
   "/cafe-3d-floorplan.jpg",
-  "/assets/aistudio/IMG_0176_8527c519.png",
-  "/assets/aistudio/IMG_0155_45d2a395.png",
 ];
 
 /**

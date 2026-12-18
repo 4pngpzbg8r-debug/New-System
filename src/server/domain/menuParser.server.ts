@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { inflateRawSync, inflateSync } from "node:zlib";
 import * as XLSX from "xlsx";
 
 const execFileAsync = promisify(execFile);
@@ -660,6 +661,251 @@ async function runColumnAwarePdfOcr(
   }
 }
 
+function decodePdfLiteralString(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) break;
+    if (next === "n") out += "\n";
+    else if (next === "r") out += "\r";
+    else if (next === "t") out += "\t";
+    else if (next === "b") out += "\b";
+    else if (next === "f") out += "\f";
+    else if (next === "\n" || next === "\r") {
+      if (next === "\r" && raw[i + 1] === "\n") i++;
+    } else if (next >= "0" && next <= "7") {
+      let oct = next;
+      for (let k = 0; k < 2 && i + 1 < raw.length && raw[i + 1]! >= "0" && raw[i + 1]! <= "7"; k++) {
+        oct += raw[++i]!;
+      }
+      out += String.fromCharCode(parseInt(oct, 8));
+    } else {
+      out += next;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hex: string, cmap?: Map<string, string>): string {
+  const clean = hex.replace(/\s+/g, "");
+  if (!clean) return "";
+  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+  if (cmap && cmap.size > 0) {
+    let mapped = "";
+    let matchedAny = false;
+    for (const step of [4, 2]) {
+      if (padded.length % step !== 0) continue;
+      let tmp = "";
+      let hits = 0;
+      for (let i = 0; i < padded.length; i += step) {
+        const key = padded.slice(i, i + step).toUpperCase();
+        const val = cmap.get(key);
+        if (val !== undefined) {
+          tmp += val;
+          hits++;
+        } else {
+          tmp += String.fromCharCode(parseInt(key, 16));
+        }
+      }
+      if (hits > 0) {
+        mapped = tmp;
+        matchedAny = true;
+        break;
+      }
+    }
+    if (matchedAny) return mapped;
+  }
+  const bytes = Buffer.from(padded, "hex");
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let out = "";
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      out += String.fromCharCode((bytes[i]! << 8) | bytes[i + 1]!);
+    }
+    return out;
+  }
+  return bytes.toString("latin1");
+}
+
+function parseToUnicodeCMap(streamText: string, cmap: Map<string, string>) {
+  if (!streamText.includes("beginbfchar") && !streamText.includes("beginbfrange")) return;
+  const bfcharRegex = /beginbfchar([\s\S]*?)endbfchar/g;
+  let m: RegExpExecArray | null;
+  while ((m = bfcharRegex.exec(streamText))) {
+    const pairRegex = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pairRegex.exec(m[1]!))) {
+      const dstHex = pm[2]!;
+      let dst = "";
+      for (let i = 0; i + 3 < dstHex.length; i += 4) {
+        dst += String.fromCharCode(parseInt(dstHex.slice(i, i + 4), 16));
+      }
+      if (!dst && dstHex.length === 2) dst = String.fromCharCode(parseInt(dstHex, 16));
+      if (dst) cmap.set(pm[1]!.toUpperCase(), dst);
+    }
+  }
+  const bfrangeRegex = /beginbfrange([\s\S]*?)endbfrange/g;
+  while ((m = bfrangeRegex.exec(streamText))) {
+    const rangeRegex = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = rangeRegex.exec(m[1]!))) {
+      const start = parseInt(rm[1]!, 16);
+      const end = Math.min(start + 512, parseInt(rm[2]!, 16));
+      let dest = parseInt(rm[3]!, 16);
+      const padLen = rm[1]!.length;
+      for (let code = start; code <= end; code++) {
+        cmap.set(code.toString(16).toUpperCase().padStart(padLen, "0"), String.fromCharCode(dest++));
+      }
+    }
+  }
+}
+
+function extractTextFromPdfContentStream(content: string, cmap: Map<string, string>): string {
+  const lines: string[] = [];
+  const btRegex = /BT([\s\S]*?)ET/g;
+  let btMatch: RegExpExecArray | null;
+  while ((btMatch = btRegex.exec(content))) {
+    const block = btMatch[1]!;
+    let currentLine = "";
+    let i = 0;
+    while (i < block.length) {
+      const ch = block[i]!;
+      if (ch === "(") {
+        let depth = 1;
+        let raw = "";
+        i++;
+        while (i < block.length && depth > 0) {
+          const c = block[i]!;
+          if (c === "\\" && i + 1 < block.length) {
+            raw += c + block[i + 1]!;
+            i += 2;
+            continue;
+          }
+          if (c === "(") depth++;
+          else if (c === ")") {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+          raw += c;
+          i++;
+        }
+        currentLine += decodePdfLiteralString(raw);
+        continue;
+      }
+      if (ch === "<" && block[i + 1] !== "<") {
+        const end = block.indexOf(">", i + 1);
+        if (end > i) {
+          currentLine += decodePdfHexString(block.slice(i + 1, end), cmap);
+          i = end + 1;
+          continue;
+        }
+      }
+      if (
+        (ch === "T" &&
+          (block[i + 1] === "*" || block[i + 1] === "d" || block[i + 1] === "D")) ||
+        ch === "'"
+      ) {
+        if (currentLine.trim()) {
+          lines.push(currentLine.trim());
+          currentLine = "";
+        }
+      }
+      i++;
+    }
+    if (currentLine.trim()) lines.push(currentLine.trim());
+  }
+  return lines.join("\n").trim();
+}
+
+function extractPdfPagesNative(bytes: Uint8Array): string[] {
+  const buf = Buffer.from(bytes);
+  const latin = buf.toString("latin1");
+  if (!latin.includes("%PDF")) {
+    throw new Error("Invalid PDF header.");
+  }
+
+  const pageMatches = latin.match(/\/Type\s*\/Page\b(?!s)/g);
+  const declaredPageCount = Math.max(1, pageMatches ? pageMatches.length : 1);
+
+  const decodedStreams: string[] = [];
+  const cmap = new Map<string, string>();
+  const streamMarker = Buffer.from("stream");
+  const endStreamMarker = Buffer.from("endstream");
+
+  let pos = 0;
+  while (pos < buf.length) {
+    const startIdx = buf.indexOf(streamMarker, pos);
+    if (startIdx < 0) break;
+    const prevByte = startIdx > 0 ? buf[startIdx - 1] : 0;
+    if (prevByte === 0x64) {
+      // Skip "endstream"
+      pos = startIdx + streamMarker.length;
+      continue;
+    }
+    let dataStart = startIdx + streamMarker.length;
+    if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) dataStart += 1;
+
+    const endIdx = buf.indexOf(endStreamMarker, dataStart);
+    if (endIdx < 0) break;
+    let dataEnd = endIdx;
+    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd--;
+    if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd--;
+
+    const dictWindow = latin.slice(Math.max(0, startIdx - 400), startIdx);
+    const isFlate = /\/FlateDecode\b/.test(dictWindow);
+    const isImage = /\/Subtype\s*\/Image\b/.test(dictWindow);
+    if (!isImage && dataEnd > dataStart) {
+      const slice = buf.subarray(dataStart, dataEnd);
+      let textStream = "";
+      if (isFlate) {
+        try {
+          textStream = inflateSync(slice).toString("latin1");
+        } catch {
+          try {
+            textStream = inflateRawSync(slice).toString("latin1");
+          } catch {
+            textStream = "";
+          }
+        }
+      } else {
+        textStream = slice.toString("latin1");
+      }
+      if (textStream) {
+        parseToUnicodeCMap(textStream, cmap);
+        if (textStream.includes("BT") && textStream.includes("ET")) {
+          decodedStreams.push(textStream);
+        }
+      }
+    }
+    pos = endIdx + endStreamMarker.length;
+  }
+
+  const extractedStreams = decodedStreams
+    .map((stream) => extractTextFromPdfContentStream(stream, cmap))
+    .filter(Boolean);
+
+  if (extractedStreams.length === 0) {
+    return Array.from({ length: declaredPageCount }, () => "");
+  }
+  if (declaredPageCount === 1) {
+    return [extractedStreams.join("\n")];
+  }
+  const pages: string[] = Array.from({ length: declaredPageCount }, () => "");
+  extractedStreams.forEach((txt, idx) => {
+    const bucket = Math.min(declaredPageCount - 1, Math.floor((idx * declaredPageCount) / extractedStreams.length));
+    pages[bucket] = pages[bucket] ? `${pages[bucket]}\n${txt}` : txt;
+  });
+  return pages;
+}
+
 export async function extractMenuDocument(bytes: Uint8Array, plainText: boolean, text?: string) {
   let source = "";
   let pageTexts: string[] = [];
@@ -673,23 +919,8 @@ export async function extractMenuDocument(bytes: Uint8Array, plainText: boolean,
     source = text;
     pageTexts = source.split("\f");
   } else {
-    if (typeof globalThis.DOMMatrix === "undefined") {
-      const { default: DOMMatrixShim } = await import("@thednp/dommatrix");
-      Object.defineProperty(globalThis, "DOMMatrix", {
-        value: DOMMatrixShim,
-        configurable: true,
-        writable: true,
-      });
-    }
-    const { PDFParse } = await import("pdf-parse");
-    const parser = new PDFParse({ data: bytes.slice() });
-    try {
-      const result = await parser.getText();
-      pageTexts = result.pages.map((page) => page.text);
-      source = pageTexts.join("\n\n");
-    } finally {
-      await parser.destroy();
-    }
+    pageTexts = extractPdfPagesNative(bytes);
+    source = pageTexts.join("\n\n");
     const emptyPages = pageTexts.flatMap((page, index) =>
       page.trim().length < 18 ? [index + 1] : [],
     );

@@ -293,13 +293,8 @@ describe("PLAYPAUSE enhancements v2 — menu parser, charges, media, shifts, ori
     expect(DEFAULT_FLOOR_IMAGE_SRC).toBe("/assets/cafe-floorplan-hd.webp");
     expect(FALLBACK_FLOOR_IMAGES).toContain("/assets/cafe-floorplan-hd.webp");
     expect(FALLBACK_FLOOR_IMAGES).toContain("/cafe-3d-floorplan.jpg");
-    expect(FALLBACK_FLOOR_IMAGES).toContain("/assets/aistudio/IMG_0176_8527c519.png");
 
-    for (const rel of [
-      "public/assets/cafe-floorplan-hd.webp",
-      "public/cafe-3d-floorplan.jpg",
-      "public/assets/aistudio/IMG_0176_8527c519.png",
-    ]) {
+    for (const rel of ["public/assets/cafe-floorplan-hd.webp", "public/cafe-3d-floorplan.jpg"]) {
       const fullPath = path.resolve(process.cwd(), rel);
       expect(fs.existsSync(fullPath)).toBe(true);
       expect(fs.statSync(fullPath).size).toBeGreaterThan(50_000);
