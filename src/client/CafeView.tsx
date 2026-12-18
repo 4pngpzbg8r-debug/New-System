@@ -1962,18 +1962,31 @@ export function CafeView({
     }
   };
 
-  const saveTableLayout = async () => {
+  const saveTableLayout = async (tablesToSave?: CafeTable[]) => {
     if (!canEditTables) return;
     setLayoutBusy(true);
     try {
-      const positions = Object.entries(draftPositions).map(([idStr, coords]) => ({
-        id: Number(idStr),
-        posX: coords.posX,
-        posY: coords.posY,
-        rotation: coords.rotation,
-        tableType: coords.type,
-        locked: coords.locked,
-      }));
+      const positions =
+        Array.isArray(tablesToSave) && tablesToSave.length > 0
+          ? tablesToSave
+              .filter((t) => t.backendId !== undefined)
+              .map((t) => ({
+                id: Number(t.backendId),
+                posX: t.xPercent,
+                posY: t.yPercent,
+                rotation: t.rotation ?? 0,
+                tableType: t.type,
+                locked: Boolean(t.locked),
+                capacity: t.seats,
+              }))
+          : Object.entries(draftPositions).map(([idStr, coords]) => ({
+              id: Number(idStr),
+              posX: coords.posX,
+              posY: coords.posY,
+              rotation: coords.rotation,
+              tableType: coords.type,
+              locked: coords.locked,
+            }));
       const res = await api<any>("/api/public/cafe/tables/layout", {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey() },
@@ -2384,7 +2397,7 @@ export function CafeView({
               }
               onReopenOrder={(orderId) => handleReopenOrder(orderId)}
               onLoadTableHistory={(tableId) => handleLoadTableHistory(tableId)}
-              onSaveLayout={() => void saveTableLayout()}
+              onSaveLayout={(updatedTables) => saveTableLayout(updatedTables)}
               onResetLayout={() => void resetTableLayout()}
               onOpenTableManager={() => setShowTableSettings(true)}
               fmt={fmt}

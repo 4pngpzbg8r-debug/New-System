@@ -1754,6 +1754,10 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
               ? String(entry.tableType)
               : null;
           const locked = typeof entry.locked === "boolean" ? entry.locked : null;
+          const capacity =
+            entry.capacity !== undefined && Number.isFinite(Number(entry.capacity))
+              ? Math.max(1, Math.min(40, Math.round(Number(entry.capacity))))
+              : null;
           const sortOrder =
             entry.sortOrder !== undefined && Number.isSafeInteger(Number(entry.sortOrder))
               ? Number(entry.sortOrder)
@@ -1765,11 +1769,12 @@ cafeRouter.post("/api/cafe/tables/layout", manager, async (req, res, next) => {
                  rotation=COALESCE(?, rotation),
                  table_type=COALESCE(?, table_type),
                  locked=COALESCE(?, locked),
+                 capacity=COALESCE(?, capacity),
                  sort_order=COALESCE(?, sort_order),
                  version=version+1,
                  updated_by=?
              WHERE id=?`,
-            [posX, posY, rotation, tableType, locked, sortOrder, actor.id, id],
+            [posX, posY, rotation, tableType, locked, capacity, sortOrder, actor.id, id],
           );
         }
         const nextLayoutLocked =

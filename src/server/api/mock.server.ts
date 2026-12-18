@@ -2295,6 +2295,9 @@ export async function handleMockApiRequest(
         if (p.rotation !== undefined) t.rotation = Number(p.rotation);
         if (p.tableType !== undefined) t.tableType = String(p.tableType);
         if (typeof p.locked === "boolean") t.locked = p.locked;
+        if (p.capacity !== undefined && Number.isFinite(Number(p.capacity))) {
+          t.capacity = Math.max(1, Math.min(40, Math.round(Number(p.capacity))));
+        }
         if (p.sortOrder !== undefined) t.sortOrder = Number(p.sortOrder);
         t.version += 1;
       }

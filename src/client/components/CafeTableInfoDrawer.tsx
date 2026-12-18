@@ -52,24 +52,24 @@ export interface CafeTableInfoDrawerProps {
 }
 
 const STATUS_BADGE: Record<TableStatus, { ar: string; en: string; color: string; bg: string }> = {
-  available: { ar: "متاح", en: "Available", color: "#059669", bg: "rgba(16,185,129,0.14)" },
-  occupied: { ar: "مشغول", en: "Occupied", color: "#DC2626", bg: "rgba(239,68,68,0.14)" },
+  available: { ar: "متاحة", en: "Available", color: "#15803D", bg: "rgba(22,163,74,0.14)" },
+  occupied: { ar: "مشغولة", en: "Occupied", color: "#1D4ED8", bg: "rgba(37,99,235,0.14)" },
   unpaid: {
     ar: "فاتورة غير مدفوعة",
     en: "Unpaid Bill",
-    color: "#EA580C",
-    bg: "rgba(249,115,22,0.16)",
+    color: "#B45309",
+    bg: "rgba(217,119,6,0.16)",
   },
-  reserved: { ar: "محجوز", en: "Reserved", color: "#2563EB", bg: "rgba(37,99,235,0.14)" },
+  reserved: { ar: "محجوزة", en: "Reserved", color: "#EA580C", bg: "rgba(234,88,12,0.15)" },
   cleaning: { ar: "تنظيف", en: "Cleaning", color: "#475569", bg: "rgba(100,116,139,0.16)" },
   unavailable: {
-    ar: "غير متاح",
+    ar: "غير متاحة",
     en: "Unavailable",
     color: "#334155",
     bg: "rgba(51,65,85,0.18)",
   },
-  pending: { ar: "قيد التحضير", en: "Pending", color: "#EA580C", bg: "rgba(249,115,22,0.16)" },
-  overdue: { ar: "متأخر", en: "Overdue", color: "#DC2626", bg: "rgba(239,68,68,0.16)" },
+  pending: { ar: "قيد التحضير", en: "Pending", color: "#1D4ED8", bg: "rgba(37,99,235,0.14)" },
+  overdue: { ar: "مشغولة", en: "Occupied", color: "#1D4ED8", bg: "rgba(37,99,235,0.14)" },
 };
 
 function formatDuration(iso?: string | null, lang: "ar" | "en" = "ar"): string {

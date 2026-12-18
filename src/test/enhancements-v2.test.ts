@@ -998,6 +998,61 @@ describe("PLAYPAUSE enhancements v2 — menu parser, charges, media, shifts, ori
     expect(table8AfterClear.status).toBe("free");
     expect(table8AfterClear.activeOrderId).toBeNull();
   });
+
+  it("formats sequential T1-T16 table codes and persists layout positions, rotation, and chair capacity", async () => {
+    const { formatTableCode } = await import("../client/components/Cafe3DTableObject.js");
+    expect(formatTableCode("1")).toBe("T1");
+    expect(formatTableCode("13")).toBe("T13");
+    expect(formatTableCode("T16")).toBe("T16");
+    expect(formatTableCode("VIP-1")).toBe("VIP-1");
+
+    const token = await loginStandalone();
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const beforeRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const beforeData = (await beforeRes.json()) as any;
+    const version = Number(beforeData.layoutMeta?.version ?? 1);
+
+    const saveRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/tables/layout",
+      new Request("http://localhost:3000/api/cafe/tables/layout", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: "save",
+          expectedLayoutVersion: version,
+          positions: [
+            { id: 13, posX: 44.2, posY: 44.0, rotation: 30, tableType: "round", capacity: 6 },
+          ],
+        }),
+      }),
+    );
+    expect(saveRes.status).toBe(200);
+
+    const afterRes = await handleMockApiRequest(
+      "GET",
+      "/api/cafe/tables",
+      new Request("http://localhost:3000/api/cafe/tables", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const t13 = ((await afterRes.json()) as any).tables.find((t: any) => Number(t.id) === 13);
+    expect(t13.rotation).toBe(30);
+    expect(t13.capacity).toBe(6);
+  });
 });
+
 
 

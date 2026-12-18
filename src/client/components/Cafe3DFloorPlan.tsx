@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Armchair,
   Box,
   Check,
+  CheckCircle2,
   Crosshair,
   LayoutGrid,
   Lock,
@@ -15,15 +15,12 @@ import {
   Plus,
   Redo2,
   RotateCcw,
-  RotateCw,
-  Save,
   Scan,
   Search,
   Settings2,
-  Trash2,
   Undo2,
   Unlock,
-  Utensils,
+  Users,
   X,
   ZoomIn,
   ZoomOut,
@@ -47,6 +44,11 @@ import {
   type TableSeatingType,
   type TableStatus,
 } from "./cafeFloorGeometry.js";
+import Cafe3DTableObject, {
+  VacatedFloorPatch,
+  formatTableCode,
+} from "./Cafe3DTableObject.js";
+import CafeTableContextPopover from "./CafeTableContextPopover.js";
 import CafeTableInfoDrawer from "./CafeTableInfoDrawer.js";
 
 export {
@@ -55,6 +57,7 @@ export {
   FALLBACK_FLOOR_IMAGES,
   INITIAL_3D_TABLES,
   cleanTableLabel,
+  formatTableCode,
   mapPosTablesTo3DFloor,
   validateTablePlacement,
   findNearestValidPosition,
@@ -128,89 +131,104 @@ export interface Cafe3DFloorPlanProps {
   ) => Promise<void> | void;
   onReopenOrder?: (orderId: string) => Promise<void> | void;
   onLoadTableHistory?: (tableId: number) => Promise<TableHistoryData | null>;
-  onSaveLayout?: () => void;
+  onSaveLayout?: (tables?: CafeTable[]) => Promise<void> | void;
   onResetLayout?: () => void;
   onOpenTableManager?: () => void;
   fmt?: (minor: number) => string;
   currency?: string;
 }
 
-const STORAGE_KEY = "playpause.cafe3d.layout.v3";
+const STORAGE_KEY = "playpause.cafe3d.layout.v4";
 
-const STATUS_META: Record<
-  TableStatus,
+/**
+ * Reference-matched status pill styling:
+ * - AVAILABLE (متاحة): Emerald Green
+ * - OCCUPIED (مشغولة): PlayPause Royal Blue
+ * - RESERVED (محجوزة): Warm Orange
+ * - SELECTED (محددة): Bright Cyan / Turquoise
+ */
+const STATUS_PILL_STYLE: Record<
+  TableStatus | "selected",
   {
     ar: string;
     en: string;
-    fill: string;
-    ring: string;
-    glow: string;
+    gradient: string;
+    caretColor: string;
+    shadow: string;
     dot: string;
   }
 > = {
   available: {
-    ar: "متاح",
+    ar: "متاحة",
     en: "Available",
-    fill: "#10B981",
-    ring: "rgba(16,185,129,0.55)",
-    glow: "0 0 0 3px rgba(16,185,129,0.34), 0 3px 10px rgba(15,23,42,0.38)",
-    dot: "#10B981",
+    gradient: "linear-gradient(180deg, #1EB258 0%, #148A42 100%)",
+    caretColor: "#148A42",
+    shadow: "0 4px 12px rgba(20, 138, 66, 0.36)",
+    dot: "#22C55E",
   },
   occupied: {
-    ar: "مشغول",
+    ar: "مشغولة",
     en: "Occupied",
-    fill: "#DC2626",
-    ring: "rgba(220,38,38,0.62)",
-    glow: "0 0 0 3px rgba(239,68,68,0.42), 0 3px 12px rgba(185,28,28,0.45)",
-    dot: "#EF4444",
-  },
-  unpaid: {
-    ar: "غير مدفوع",
-    en: "Unpaid",
-    fill: "#EA580C",
-    ring: "rgba(249,115,22,0.65)",
-    glow: "0 0 0 3px rgba(249,115,22,0.48), 0 3px 14px rgba(234,88,12,0.5)",
-    dot: "#F97316",
+    gradient: "linear-gradient(180deg, #2B69E8 0%, #1B4DB8 100%)",
+    caretColor: "#1B4DB8",
+    shadow: "0 4px 12px rgba(27, 77, 184, 0.42)",
+    dot: "#3B82F6",
   },
   reserved: {
-    ar: "محجوز",
+    ar: "محجوزة",
     en: "Reserved",
-    fill: "#2563EB",
-    ring: "rgba(37,99,235,0.58)",
-    glow: "0 0 0 3px rgba(37,99,235,0.4), 0 3px 10px rgba(30,64,175,0.42)",
-    dot: "#2563EB",
+    gradient: "linear-gradient(180deg, #EB6336 0%, #C8441C 100%)",
+    caretColor: "#C8441C",
+    shadow: "0 4px 12px rgba(200, 68, 28, 0.42)",
+    dot: "#F97316",
+  },
+  selected: {
+    ar: "محددة",
+    en: "Selected",
+    gradient: "linear-gradient(180deg, #22C3F0 0%, #0284C7 100%)",
+    caretColor: "#0284C7",
+    shadow: "0 0 16px rgba(34, 211, 238, 0.72), 0 4px 12px rgba(2, 132, 199, 0.48)",
+    dot: "#22D3EE",
+  },
+  unpaid: {
+    ar: "فاتورة",
+    en: "Unpaid",
+    gradient: "linear-gradient(180deg, #D97706 0%, #B45309 100%)",
+    caretColor: "#B45309",
+    shadow: "0 4px 12px rgba(180, 83, 9, 0.42)",
+    dot: "#F59E0B",
   },
   cleaning: {
     ar: "تنظيف",
     en: "Cleaning",
-    fill: "#64748B",
-    ring: "rgba(100,116,139,0.55)",
-    glow: "0 0 0 3px rgba(100,116,139,0.36), 0 3px 10px rgba(15,23,42,0.35)",
-    dot: "#64748B",
+    gradient: "linear-gradient(180deg, #64748B 0%, #475569 100%)",
+    caretColor: "#475569",
+    shadow: "0 4px 10px rgba(51, 65, 85, 0.35)",
+    dot: "#94A3B8",
   },
   unavailable: {
-    ar: "غير متاح",
-    en: "Unavailable",
-    fill: "#334155",
-    ring: "rgba(51,65,85,0.6)",
-    glow: "0 0 0 2px rgba(51,65,85,0.45), 0 3px 8px rgba(15,23,42,0.4)",
-    dot: "#334155",
+    ar: "معطلة",
+    en: "Disabled",
+    gradient: "linear-gradient(180deg, #475569 0%, #1E293B 100%)",
+    caretColor: "#1E293B",
+    shadow: "0 3px 8px rgba(15, 23, 42, 0.38)",
+    dot: "#64748B",
   },
   pending: {
-    ar: "غير مدفوع",
-    en: "Unpaid",
-    fill: "#EA580C",
-    ring: "rgba(249,115,22,0.65)",
-    glow: "0 0 0 3px rgba(249,115,22,0.48), 0 3px 14px rgba(234,88,12,0.5)",
-    dot: "#F97316",
+    ar: "قيد التحضير",
+    en: "Pending",
+    gradient: "linear-gradient(180deg, #2B69E8 0%, #1B4DB8 100%)",
+    caretColor: "#1B4DB8",
+    shadow: "0 4px 12px rgba(27, 77, 184, 0.42)",
+    dot: "#3B82F6",
   },
   overdue: {
-    ar: "مشغول",
+    ar: "مشغولة",
     en: "Occupied",
-    fill: "#DC2626",
-    ring: "rgba(220,38,38,0.65)",
-    glow: "0 0 0 3px rgba(239,68,68,0.48), 0 3px 14px rgba(185,28,28,0.5)",
-    dot: "#EF4444",
+    gradient: "linear-gradient(180deg, #2B69E8 0%, #1B4DB8 100%)",
+    caretColor: "#1B4DB8",
+    shadow: "0 4px 12px rgba(27, 77, 184, 0.42)",
+    dot: "#3B82F6",
   },
 };
 
@@ -227,7 +245,11 @@ function readStoredLayout(): Record<string, PersistedTableOverride> {
 
 function writeStoredLayout(map: Record<string, PersistedTableOverride>) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    }
   } catch {
     /* ignore storage quota or SSR */
   }
@@ -295,18 +317,21 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     [canEditLayout, onToggleEditLayout],
   );
 
-  // Local layout overrides + Undo/Redo stacks
+  // Draft overrides + Undo/Redo stacks (cleared once saved to backend)
   const [overrides, setOverrides] = useState<Record<string, PersistedTableOverride>>({});
   const [undoStack, setUndoStack] = useState<Record<string, PersistedTableOverride>[]>([]);
   const [redoStack, setRedoStack] = useState<Record<string, PersistedTableOverride>[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   useEffect(() => {
-    setOverrides(readStoredLayout());
+    const stored = readStoredLayout();
+    setOverrides(stored);
+    if (Object.keys(stored).length > 0) setHasUnsavedChanges(true);
     setHydrated(true);
   }, []);
 
-  // Camera & 3D View Controls (Default view matches reference image 100% identically)
+  // Camera & 3D View Controls
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [tilt3D, setTilt3D] = useState(false);
@@ -314,12 +339,11 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  // Filter, Selection, Hover, Modals
+  // Selection, Floating Contextual Popover, Full Info Drawer, Hover, Modals
   const [localFilter, setLocalFilter] = useState<"all" | TableStatus>("all");
+  const [selectedFloorId, setSelectedFloorId] = useState<string | null>(null);
   const [drawerTableId, setDrawerTableId] = useState<string | null>(null);
-  const [editSelectedId, setEditSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [collisionNotice, setCollisionNotice] = useState<string>("");
 
@@ -331,10 +355,6 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
   const [newSeats, setNewSeats] = useState(4);
   const [newRotation, setNewRotation] = useState(0);
   const [formError, setFormError] = useState("");
-
-  // Edit Selected Table Draft
-  const [editLabelDraft, setEditLabelDraft] = useState("");
-  const [editError, setEditError] = useState("");
 
   // Dragging table state
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -364,7 +384,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     origPanY: number;
   } | null>(null);
 
-  // Multi-tier resilient image fallback list
+  // Multi-tier resilient image fallback list (Original PLAYPAUSE Café Architecture — untouched)
   const candidateImages = useMemo(() => {
     const list = [floorImageSrc, ...FALLBACK_FLOOR_IMAGES].filter(Boolean) as string[];
     return Array.from(new Set(list));
@@ -387,7 +407,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     }
   };
 
-  // Merge backend tables with local draft overrides
+  // Merge live backend tables with local interactive draft overrides
   const mergedTables = useMemo<CafeTable[]>(() => {
     const baseList =
       externalTables && externalTables.length > 0 ? externalTables : INITIAL_3D_TABLES;
@@ -414,7 +434,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         Boolean(exactSlot) &&
         Math.abs(xPercent - (exactSlot?.xPercent ?? 0)) < 0.85 &&
         Math.abs(yPercent - (exactSlot?.yPercent ?? 0)) < 0.85 &&
-        rotation === 0;
+        Math.abs(rotation) < 0.5;
 
       result.push({
         ...base,
@@ -431,6 +451,11 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
     for (const ov of Object.values(overrides)) {
       if (!ov.custom || ov.hidden || seenIds.has(ov.id)) continue;
+      // Avoid showing a temporary custom override once the backend table with the same label arrived
+      const matchedBackend = result.some(
+        (t) => cleanTableLabel(t.label).toLowerCase() === cleanTableLabel(ov.label).toLowerCase(),
+      );
+      if (matchedBackend) continue;
       const xPercent = draggingId === ov.id && dragCoords ? dragCoords.x : ov.xPercent;
       const yPercent = draggingId === ov.id && dragCoords ? dragCoords.y : ov.yPercent;
       result.push({
@@ -451,6 +476,18 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     return result;
   }, [externalTables, overrides, draggingId, dragCoords, currency]);
 
+  // Identify vacated default slots (where an original 1..16 table was moved or removed)
+  const vacatedSlots = useMemo(() => {
+    return DEFAULT_3D_TABLE_SLOTS.filter((slot) => {
+      const stillAtSlot = mergedTables.some(
+        (t) =>
+          Math.abs(t.xPercent - slot.xPercent) < 2.2 &&
+          Math.abs(t.yPercent - slot.yPercent) < 2.6,
+      );
+      return !stillAtSlot;
+    });
+  }, [mergedTables]);
+
   const effectiveFilter = useMemo<"all" | TableStatus>(() => {
     if (localFilter !== "all") return localFilter;
     if (!externalFilter || externalFilter === "all") return "all";
@@ -470,8 +507,9 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     };
     for (const t of mergedTables) {
       if (t.status === "available") out.available++;
-      else if (t.status === "occupied" || t.status === "overdue") out.occupied++;
-      else if (t.status === "unpaid" || t.status === "pending") out.unpaid++;
+      else if (t.status === "occupied" || t.status === "overdue" || t.status === "pending")
+        out.occupied++;
+      else if (t.status === "unpaid") out.unpaid++;
       else if (t.status === "reserved") out.reserved++;
       else if (t.status === "cleaning") out.cleaning++;
       else if (t.status === "unavailable") out.unavailable++;
@@ -479,40 +517,35 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     return out;
   }, [mergedTables]);
 
-  const activeSelectedStr =
-    externalSelectedId !== null && externalSelectedId !== undefined
-      ? String(externalSelectedId)
-      : null;
+  const occupiedTotalCount = counts.occupied + counts.unpaid;
+
+  // Keep active selected table synced cleanly when external POS selection changes
+  const prevExternalSelectedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const ext =
+      externalSelectedId !== null && externalSelectedId !== undefined
+        ? String(externalSelectedId)
+        : null;
+    if (ext && ext !== prevExternalSelectedRef.current) {
+      prevExternalSelectedRef.current = ext;
+    }
+  }, [externalSelectedId]);
 
   const drawerTable = useMemo(
     () => mergedTables.find((t) => t.id === drawerTableId) || null,
     [mergedTables, drawerTableId],
-  );
-  const editSelectedTable = useMemo(
-    () => mergedTables.find((t) => t.id === editSelectedId) || null,
-    [mergedTables, editSelectedId],
   );
 
   useEffect(() => {
     if (isEditMode) {
       setDrawerTableId(null);
     } else {
-      setEditSelectedId(null);
       setAddPanelOpen(false);
       setClickToPlaceMode(false);
-      setConfirmDeleteId(null);
       setConfirmResetOpen(false);
       setCollisionNotice("");
     }
   }, [isEditMode]);
-
-  useEffect(() => {
-    if (editSelectedTable) {
-      setEditLabelDraft(editSelectedTable.label);
-      setEditError("");
-      setConfirmDeleteId(null);
-    }
-  }, [editSelectedTable]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -534,8 +567,8 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           setDrawerTableId(null);
           return;
         }
-        if (editSelectedId) {
-          setEditSelectedId(null);
+        if (selectedFloorId) {
+          setSelectedFloorId(null);
           return;
         }
         if (isFullscreen) {
@@ -546,7 +579,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clickToPlaceMode, drawerTableId, editSelectedId, isFullscreen]);
+  }, [clickToPlaceMode, drawerTableId, selectedFloorId, isFullscreen]);
 
   const notifyParentTables = useCallback(
     (nextOverrides: Record<string, PersistedTableOverride>) => {
@@ -597,10 +630,10 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         setRedoStack([]);
       }
       setOverrides(nextOverrides);
+      setHasUnsavedChanges(Object.keys(nextOverrides).length > 0);
       if (hydrated) writeStoredLayout(nextOverrides);
-      notifyParentTables(nextOverrides);
     },
-    [overrides, hydrated, notifyParentTables],
+    [overrides, hydrated],
   );
 
   const handleUndo = () => {
@@ -609,6 +642,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((s) => [...s.slice(-24), overrides]);
     setOverrides(prev);
+    setHasUnsavedChanges(Object.keys(prev).length > 0);
     if (hydrated) writeStoredLayout(prev);
     notifyParentTables(prev);
   };
@@ -619,6 +653,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s.slice(-24), overrides]);
     setOverrides(next);
+    setHasUnsavedChanges(Object.keys(next).length > 0);
     if (hydrated) writeStoredLayout(next);
     notifyParentTables(next);
   };
@@ -661,9 +696,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     if (!isFullscreen) {
       setIsFullscreen(true);
       if (rootRef.current?.requestFullscreen) {
-        void rootRef.current.requestFullscreen().catch(() => {
-          /* CSS fixed overlay fallback remains active */
-        });
+        void rootRef.current.requestFullscreen().catch(() => {});
       }
     } else {
       setIsFullscreen(false);
@@ -673,20 +706,36 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     }
   };
 
-  // Search Table -> focus, zoom & highlight matching table
+  // Search Table (matches "13", "T13", or custom name)
+  const findTableByQuery = useCallback(
+    (rawQuery: string) => {
+      const q = rawQuery.trim().toLowerCase();
+      if (!q) return null;
+      const stripped = q.replace(/^t\s*[-#:]?\s*/i, "");
+      return (
+        mergedTables.find(
+          (t) =>
+            t.label.toLowerCase() === q ||
+            t.label.toLowerCase() === stripped ||
+            formatTableCode(t.label, t.tableNumber).toLowerCase() === q,
+        ) ||
+        mergedTables.find(
+          (t) =>
+            t.label.toLowerCase().includes(stripped) ||
+            formatTableCode(t.label, t.tableNumber).toLowerCase().includes(q),
+        ) ||
+        null
+      );
+    },
+    [mergedTables],
+  );
+
   const handleSearchTable = (rawQuery: string) => {
     setSearchQuery(rawQuery);
-    const q = rawQuery.trim().toLowerCase();
-    if (!q) {
-      setHighlightedId(null);
-      return;
-    }
-    const found =
-      mergedTables.find((t) => t.label.toLowerCase() === q) ||
-      mergedTables.find((t) => t.label.toLowerCase().includes(q));
+    const found = findTableByQuery(rawQuery);
     if (found) {
       setHighlightedId(found.id);
-      const targetZoom = Math.max(zoom, 1.55);
+      const targetZoom = Math.max(zoom, 1.45);
       setZoom(targetZoom);
       setPan(clampPan(50 - found.xPercent, 50 - found.yPercent, targetZoom));
     } else {
@@ -696,36 +745,33 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return;
-    const found =
-      mergedTables.find((t) => t.label.toLowerCase() === q) ||
-      mergedTables.find((t) => t.label.toLowerCase().includes(q));
+    const found = findTableByQuery(searchQuery);
     if (found) {
       setHighlightedId(found.id);
+      setSelectedFloorId(found.id);
       if (!isEditMode) {
-        setDrawerTableId(found.id);
         onSelectTable?.(found);
-      } else {
-        setEditSelectedId(found.id);
       }
     }
   };
 
-  // Add / Edit / Delete Table helpers
+  // Unique sequential numbering helper (T1..T16, then T17, T18... never reusing/mutating existing IDs)
   const suggestNextLabel = useCallback(() => {
     const nums = mergedTables
-      .map((t) => Number(t.label))
+      .map((t) => {
+        const m = String(t.tableNumber ?? t.label).match(/\d+/);
+        return m ? Number(m[0]) : NaN;
+      })
       .filter((n) => Number.isFinite(n) && n > 0);
     return String((nums.length ? Math.max(...nums) : mergedTables.length) + 1);
   }, [mergedTables]);
 
   const isDuplicateLabel = useCallback(
     (candidate: string, excludeId?: string) => {
-      const normalized = candidate.trim().toLowerCase();
+      const normalized = cleanTableLabel(candidate).trim().toLowerCase();
       if (!normalized) return false;
       return mergedTables.some(
-        (t) => t.id !== excludeId && t.label.trim().toLowerCase() === normalized,
+        (t) => t.id !== excludeId && cleanTableLabel(t.label).trim().toLowerCase() === normalized,
       );
     },
     [mergedTables],
@@ -739,12 +785,12 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         );
         return;
       }
-      const label = (newLabel.trim() || suggestNextLabel()).slice(0, 16);
+      const label = cleanTableLabel(newLabel.trim() || suggestNextLabel()).slice(0, 16);
       if (isDuplicateLabel(label)) {
         setFormError(
           isAr
-            ? `الرقم أو الاسم "${label}" مستخدم بالفعل لطاولة أخرى.`
-            : `Table "${label}" already exists.`,
+            ? `الرقم أو الاسم "${formatTableCode(label)}" مستخدم بالفعل لطاولة أخرى.`
+            : `Table "${formatTableCode(label)}" already exists.`,
         );
         return;
       }
@@ -752,34 +798,41 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       setFormError("");
       setCollisionNotice("");
       const id = `custom-${Date.now()}`;
-      const next: Record<string, PersistedTableOverride> = {
-        ...overrides,
-        [id]: {
-          id,
+      const clampedSeats = Math.max(1, Math.min(16, newSeats));
+
+      if (onAddTable) {
+        // Persist directly to PLAYPAUSE backend
+        onAddTable({
           label,
-          seats: Math.max(1, Math.min(20, newSeats)),
+          seats: clampedSeats,
           type: newType,
           xPercent: placement.xPercent,
           yPercent: placement.yPercent,
           rotation: newRotation,
-          locked: false,
-          custom: true,
-        },
-      };
-      commitOverrides(next);
-      onAddTable?.({
-        label,
-        seats: Math.max(1, Math.min(20, newSeats)),
-        type: newType,
-        xPercent: placement.xPercent,
-        yPercent: placement.yPercent,
-        rotation: newRotation,
-      });
+        });
+      } else {
+        const next: Record<string, PersistedTableOverride> = {
+          ...overrides,
+          [id]: {
+            id,
+            label,
+            seats: clampedSeats,
+            type: newType,
+            xPercent: placement.xPercent,
+            yPercent: placement.yPercent,
+            rotation: newRotation,
+            locked: false,
+            custom: true,
+          },
+        };
+        commitOverrides(next);
+        setSelectedFloorId(id);
+      }
+
       setNewLabel("");
       setNewRotation(0);
       setClickToPlaceMode(false);
       setAddPanelOpen(false);
-      setEditSelectedId(id);
     },
     [
       layoutLocked,
@@ -797,44 +850,47 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     ],
   );
 
+  // Clicking empty floor space deselects the active table (or places new table in click-to-place mode)
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isEditMode) {
-      if (drawerTableId) setDrawerTableId(null);
+    if (isEditMode && clickToPlaceMode && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const xPct = ((e.clientX - rect.left) / rect.width) * 100;
+      const yPct = ((e.clientY - rect.top) / rect.height) * 100;
+      const check = validateTablePlacement(xPct, yPct, mergedTables);
+      if (!check.valid) {
+        setCollisionNotice(
+          check.reason === "table_overlap"
+            ? isAr
+              ? `لا يمكن وضع الطاولة فوق ${formatTableCode(check.collidingTableLabel || "")} — تم اختيار أقرب مساحة متاحة.`
+              : `Cannot overlap ${formatTableCode(check.collidingTableLabel || "")} — snapped to nearest open spot.`
+            : isAr
+              ? "لا يمكن وضع الطاولة فوق الجدران أو الكاونتر — تم اختيار أقرب مساحة متاحة."
+              : "Cannot place over walls or counter — snapped to nearest open spot.",
+        );
+      }
+      handleCreateTableAt(xPct, yPct);
       return;
     }
-    if (!clickToPlaceMode || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
-    const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-    const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-    const check = validateTablePlacement(xPct, yPct, mergedTables);
-    if (!check.valid) {
-      setCollisionNotice(
-        check.reason === "table_overlap"
-          ? isAr
-            ? `لا يمكن وضع الطاولة فوق طاولة ${check.collidingTableLabel} — تم اختيار أقرب مساحة متاحة.`
-            : `Cannot overlap Table ${check.collidingTableLabel} — snapped to nearest open spot.`
-          : isAr
-            ? "لا يمكن وضع الطاولة فوق الجدران أو الكاونتر — تم اختيار أقرب مساحة متاحة."
-            : "Cannot place over walls or counter — snapped to nearest open spot.",
-      );
-    }
-    handleCreateTableAt(xPct, yPct);
+
+    // Deselect active table & close drawer on outside click
+    if (selectedFloorId) setSelectedFloorId(null);
+    if (drawerTableId) setDrawerTableId(null);
   };
 
   // Dragging tables in Edit Mode with real-time collision prevention
-  const handlePinPointerDown = (e: React.PointerEvent<HTMLButtonElement>, table: CafeTable) => {
+  const handleTablePointerDown = (e: React.PointerEvent<HTMLElement>, table: CafeTable) => {
     if (!isEditMode || clickToPlaceMode) return;
     e.stopPropagation();
     if (layoutLocked || table.locked) {
-      setEditSelectedId(table.id);
+      setSelectedFloorId(table.id);
       setCollisionNotice(
         layoutLocked
           ? isAr
             ? "المخطط مقفل حالياً — قم بفك قفل المخطط لتحريك الطاولات."
             : "Layout is locked — unlock layout to move tables."
           : isAr
-            ? `الطاولة ${table.label} مقفلة — قم بفك قفلها أولاً.`
-            : `Table ${table.label} is locked — unlock it first.`,
+            ? `الطاولة ${formatTableCode(table.label, table.tableNumber)} مقفلة — قم بفك قفلها أولاً.`
+            : `Table ${formatTableCode(table.label, table.tableNumber)} is locked — unlock it first.`,
       );
       return;
     }
@@ -859,7 +915,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     setDragCoords({ x: table.xPercent, y: table.yPercent, invalid: false });
   };
 
-  const handlePinPointerMove = (e: React.PointerEvent<HTMLButtonElement>, table: CafeTable) => {
+  const handleTablePointerMove = (e: React.PointerEvent<HTMLElement>, table: CafeTable) => {
     const drag = dragStateRef.current;
     if (!drag || drag.id !== table.id || !stageRef.current) return;
     const dx = e.clientX - drag.startX;
@@ -887,8 +943,8 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
       setCollisionNotice(
         check.reason === "table_overlap"
           ? isAr
-            ? `تداخل مع طاولة ${check.collidingTableLabel} — غير مسموح بالتداخل.`
-            : `Overlaps Table ${check.collidingTableLabel} — overlap blocked.`
+            ? `تداخل مع ${formatTableCode(check.collidingTableLabel || "")} — غير مسموح بالتداخل.`
+            : `Overlaps ${formatTableCode(check.collidingTableLabel || "")} — overlap blocked.`
           : isAr
             ? "حدود المقهى أو الكاونتر — غير مسموح بوضع الطاولة هنا."
             : "Wall or fixed counter boundary — placement blocked.",
@@ -897,7 +953,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     }
   };
 
-  const handlePinPointerUp = (e: React.PointerEvent<HTMLButtonElement>, table: CafeTable) => {
+  const handleTablePointerUp = (e: React.PointerEvent<HTMLElement>, table: CafeTable) => {
     const drag = dragStateRef.current;
     if (!drag || drag.id !== table.id) return;
     try {
@@ -930,21 +986,28 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           custom: existing?.custom,
         },
       });
+      setSelectedFloorId(table.id);
     } else {
-      setEditSelectedId(table.id);
+      setSelectedFloorId(table.id);
       setAddPanelOpen(false);
     }
   };
 
-  const handlePinClick = (e: React.MouseEvent<HTMLButtonElement>, table: CafeTable) => {
+  const handleTableClick = (e: React.MouseEvent<HTMLElement>, table: CafeTable) => {
     e.stopPropagation();
-    if (isEditMode) {
-      if (!clickToPlaceMode) {
-        setEditSelectedId(table.id);
-        setAddPanelOpen(false);
-      }
-      return;
+    if (isEditMode && clickToPlaceMode) return;
+    // Select this single table -> cyan highlight + contextual floating controls
+    setSelectedFloorId(table.id);
+    setAddPanelOpen(false);
+    if (!isEditMode) {
+      onSelectTable?.(table);
     }
+  };
+
+  const handleTableDoubleClick = (e: React.MouseEvent<HTMLElement>, table: CafeTable) => {
+    e.stopPropagation();
+    if (isEditMode) return;
+    setSelectedFloorId(table.id);
     setDrawerTableId(table.id);
     onSelectTable?.(table);
   };
@@ -975,76 +1038,76 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     if (panDragRef.current) panDragRef.current.active = false;
   };
 
-  // Edit inspector mutations
-  const updateSelectedOverride = (patch: Partial<PersistedTableOverride>) => {
-    if (!editSelectedTable) return;
-    const existing = overrides[editSelectedTable.id];
-    commitOverrides({
-      ...overrides,
-      [editSelectedTable.id]: {
-        id: editSelectedTable.id,
-        label: existing?.label || editSelectedTable.label,
-        seats: existing?.seats ?? editSelectedTable.seats,
-        type: existing?.type ?? editSelectedTable.type,
-        xPercent: existing?.xPercent ?? editSelectedTable.xPercent,
-        yPercent: existing?.yPercent ?? editSelectedTable.yPercent,
-        rotation: existing?.rotation ?? editSelectedTable.rotation ?? 0,
-        locked: existing?.locked ?? editSelectedTable.locked ?? false,
-        custom: existing?.custom,
-        ...patch,
-      },
-    });
-  };
+  // Contextual Control Panel Mutations (work seamlessly in both Live & Edit modes)
+  const updateTableOverride = useCallback(
+    (table: CafeTable, patch: Partial<PersistedTableOverride>) => {
+      const existing = overrides[table.id];
+      commitOverrides({
+        ...overrides,
+        [table.id]: {
+          id: table.id,
+          label: existing?.label || table.label,
+          seats: existing?.seats ?? table.seats,
+          type: existing?.type ?? table.type,
+          xPercent: existing?.xPercent ?? table.xPercent,
+          yPercent: existing?.yPercent ?? table.yPercent,
+          rotation: existing?.rotation ?? table.rotation ?? 0,
+          locked: existing?.locked ?? table.locked ?? false,
+          custom: existing?.custom,
+          ...patch,
+        },
+      });
+    },
+    [overrides, commitOverrides],
+  );
 
-  const handleSaveTableRename = () => {
-    if (!editSelectedTable) return;
-    const nextLabel = editLabelDraft.trim();
-    if (!nextLabel) {
-      setEditError(isAr ? "أدخل رقم أو اسم الطاولة." : "Enter a table label.");
-      return;
+  const handleRotateTable = (table: CafeTable, deltaDeg: number) => {
+    const nextRot = ((((table.rotation ?? 0) + deltaDeg) % 360) + 360) % 360;
+    updateTableOverride(table, { rotation: nextRot });
+    // Persist rotation immediately when not inside batch edit mode
+    if (!isEditMode && table.backendId !== undefined) {
+      onRenameTable?.(table, table.label, table.seats, {
+        type: table.type,
+        rotation: nextRot,
+        locked: table.locked,
+      });
     }
-    if (isDuplicateLabel(nextLabel, editSelectedTable.id)) {
-      setEditError(
-        isAr
-          ? `الرقم أو الاسم "${nextLabel}" مستخدم بالفعل.`
-          : `Label "${nextLabel}" is already taken.`,
-      );
-      return;
-    }
-    setEditError("");
-    updateSelectedOverride({ label: nextLabel });
-    onRenameTable?.(editSelectedTable, nextLabel, editSelectedTable.seats, {
-      type: editSelectedTable.type,
-      rotation: editSelectedTable.rotation,
-      locked: editSelectedTable.locked,
-    });
   };
 
-  const handleRotateSelected = (deltaDeg: number) => {
-    if (!editSelectedTable) return;
-    const nextRot = ((((editSelectedTable.rotation ?? 0) + deltaDeg) % 360) + 360) % 360;
-    updateSelectedOverride({ rotation: nextRot });
+  const handleChangeSeats = (table: CafeTable, nextSeats: number) => {
+    const clamped = Math.max(1, Math.min(16, nextSeats));
+    updateTableOverride(table, { seats: clamped });
+    onUpdateSeats?.(table, clamped);
   };
 
-  const handleToggleSelectedLock = () => {
-    if (!editSelectedTable) return;
-    const nextLocked = !editSelectedTable.locked;
-    updateSelectedOverride({ locked: nextLocked });
-    onRenameTable?.(editSelectedTable, editSelectedTable.label, editSelectedTable.seats, {
-      type: editSelectedTable.type,
-      rotation: editSelectedTable.rotation,
+  const handleRenameAndConfig = (
+    table: CafeTable,
+    nextLabel: string,
+    nextType: TableSeatingType,
+    nextLocked: boolean,
+  ) => {
+    const clean = cleanTableLabel(nextLabel);
+    updateTableOverride(table, { label: clean, type: nextType, locked: nextLocked });
+    onRenameTable?.(table, clean, table.seats, {
+      type: nextType,
+      rotation: table.rotation,
       locked: nextLocked,
     });
   };
 
+  const handleToggleAvailability = (table: CafeTable) => {
+    if (table.orderId || table.status === "occupied" || table.status === "unpaid") return;
+    const nextStatus = table.status === "unavailable" ? "available" : "unavailable";
+    handleChangeStatusBridge(table, nextStatus, null);
+  };
+
   const handleConfirmDeleteTable = (table: CafeTable) => {
     if (table.orderId || table.status === "occupied" || table.status === "unpaid") {
-      setEditError(
+      setCollisionNotice(
         isAr
           ? "لا يمكن حذف طاولة عليها طلب نشط أو فاتورة غير مدفوعة."
           : "Cannot delete a table with an active or unpaid order.",
       );
-      setConfirmDeleteId(null);
       return;
     }
     const existing = overrides[table.id];
@@ -1066,8 +1129,20 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     if (table.backendId !== undefined) {
       onDeleteTable?.(table);
     }
-    setConfirmDeleteId(null);
-    setEditSelectedId(null);
+    setSelectedFloorId(null);
+  };
+
+  const handleSaveLayoutAction = async () => {
+    if (layoutBusy || layoutLocked) return;
+    notifyParentTables(overrides);
+    await onSaveLayout?.(mergedTables);
+    // Backend now holds authoritative positions/rotations/seats; clear local draft cache
+    setOverrides({});
+    writeStoredLayout({});
+    setHasUnsavedChanges(false);
+    setUndoStack([]);
+    setRedoStack([]);
+    setEditMode(false);
   };
 
   const handleResetToDefault16 = () => {
@@ -1075,12 +1150,14 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
     setRedoStack([]);
     setOverrides({});
     writeStoredLayout({});
+    setHasUnsavedChanges(false);
     setConfirmResetOpen(false);
-    setEditSelectedId(null);
+    setSelectedFloorId(null);
     setAddPanelOpen(false);
     setClickToPlaceMode(false);
     setCollisionNotice("");
     onResetLayout?.();
+    onUpdateTables?.(INITIAL_3D_TABLES);
     onLayoutChange?.(INITIAL_3D_TABLES);
   };
 
@@ -1107,97 +1184,193 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           ? "fixed inset-0 z-[100] bg-slate-950/95 p-3 sm:p-5 overflow-auto justify-center"
           : ""
       }`}
-      aria-label={isAr ? "مخطط المقهى ثلاثي الأبعاد الواقعي" : "Realistic 3D Café Floor Plan"}
+      aria-label={isAr ? "مخطط مقهى PLAYPAUSE ثلاثي الأبعاد" : "PLAYPAUSE Interactive 3D Café Floor Plan"}
     >
-      {/* Compact Command Toolbar: 6-State Legend/Filters + Search + Camera Controls + Edit Mode */}
-      <div className="flex flex-col gap-2 px-3 py-2.5 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/88 dark:bg-slate-900/80 backdrop-blur-xl shadow-sm">
-        {/* Row 1: 6-State Status Legend & Filter */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={isAr ? "تصفية حالة الطاولات" : "Table status filter"}
-          >
-            {(
-              [
-                {
-                  key: "all" as const,
-                  label: isAr ? "الكل" : "All",
-                  count: counts.total,
-                  dot: "#1E293B",
-                },
-                {
-                  key: "available" as const,
-                  label: isAr ? "متاح" : "Available",
-                  count: counts.available,
-                  dot: "#10B981",
-                },
-                {
-                  key: "occupied" as const,
-                  label: isAr ? "مشغول" : "Occupied",
-                  count: counts.occupied,
-                  dot: "#EF4444",
-                },
-                {
-                  key: "unpaid" as const,
-                  label: isAr ? "غير مدفوع" : "Unpaid",
-                  count: counts.unpaid,
-                  dot: "#F97316",
-                },
-                {
-                  key: "reserved" as const,
-                  label: isAr ? "محجوز" : "Reserved",
-                  count: counts.reserved,
-                  dot: "#2563EB",
-                },
-                {
-                  key: "cleaning" as const,
-                  label: isAr ? "تنظيف" : "Cleaning",
-                  count: counts.cleaning,
-                  dot: "#64748B",
-                },
-                {
-                  key: "unavailable" as const,
-                  label: isAr ? "غير متاح" : "Unavailable",
-                  count: counts.unavailable,
-                  dot: "#334155",
-                },
-              ] as const
-            ).map((f) => {
-              const active = effectiveFilter === f.key;
-              return (
+      {/* MAIN FLOATING LAYOUT CUSTOMIZATION TOOLBAR (Matches Reference Image Architecture) */}
+      <div className="rounded-2xl border border-[#E5DDD5] dark:border-white/12 bg-gradient-to-b from-white/95 to-[#F8F5F0]/95 dark:from-slate-900/94 dark:to-slate-900/86 backdrop-blur-xl shadow-[0_8px_24px_rgba(30,24,18,0.08)] px-3 sm:px-4 py-2.5 flex flex-col gap-2">
+        {/* Primary Row: Customize Layout Actions + Summary Status Counters */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Customize Layout Heading & Action Buttons (Right in RTL / Left in LTR) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 pe-1">
+              <span className="text-sm sm:text-[15px] font-black tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+                {isAr ? "تخصيص الطاولات" : "Customize Layout"}
+              </span>
+              {isEditMode && (
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                  · {isAr ? "وضع التعديل" : "Editing"}
+                </span>
+              )}
+            </div>
+
+            {canEditLayout && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Save Button (Signature Blue-to-Emerald CTA matching reference) */}
                 <button
-                  key={f.key}
                   type="button"
-                  onClick={() => setLocalFilter(f.key)}
-                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
-                    active
-                      ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white shadow-sm"
-                      : "bg-slate-100/80 text-slate-700 border-slate-200/70 hover:bg-slate-200/70 dark:bg-white/5 dark:text-slate-200 dark:border-white/10 dark:hover:bg-white/10"
+                  disabled={layoutBusy || layoutLocked}
+                  onClick={() => void handleSaveLayoutAction()}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-black text-white shadow-[0_4px_14px_rgba(29,115,216,0.34)] hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  style={{
+                    background: "linear-gradient(135deg, #2563EB 0%, #16A34A 100%)",
+                  }}
+                >
+                  <Check size={14} strokeWidth={2.75} />
+                  <span>{isAr ? "حفظ" : "Save"}</span>
+                  {hasUnsavedChanges && (
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-amber-300 ms-0.5"
+                    />
+                  )}
+                </button>
+
+                {/* Edit Layout Button */}
+                <button
+                  type="button"
+                  onClick={() => setEditMode(!isEditMode)}
+                  className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    isEditMode
+                      ? "bg-amber-500 text-slate-950 border-amber-500 shadow-sm"
+                      : "bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-200/90 dark:border-white/15 shadow-xs"
                   }`}
                 >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: f.dot }}
-                    aria-hidden="true"
-                  />
-                  <span>{f.label}</span>
-                  <span className="tabular-nums opacity-75">({f.count})</span>
+                  <Pencil size={13} />
+                  <span>
+                    {isEditMode
+                      ? isAr
+                        ? "إنهاء التعديل"
+                        : "Done Editing"
+                      : isAr
+                        ? "تعديل · ضبط"
+                        : "Edit Layout"}
+                  </span>
                 </button>
-              );
-            })}
+
+                {/* Add Table Button */}
+                <button
+                  type="button"
+                  disabled={layoutLocked}
+                  onClick={() => {
+                    if (!isEditMode) setEditMode(true);
+                    setAddPanelOpen((v) => !v);
+                    setSelectedFloorId(null);
+                    setClickToPlaceMode(false);
+                    setFormError("");
+                    setNewLabel(suggestNextLabel());
+                  }}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/90 dark:border-white/15 shadow-xs transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Plus size={14} />
+                  <span>{isAr ? "إضافة طاولة" : "Add Table"}</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Search Table + Camera Controls */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Live Summary & Status Filter Buttons (Total Navy / Occupied Coral-Orange / Available Green) */}
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={isAr ? "ملخص وتصفية الطاولات" : "Table summary and status filter"}
+          >
+            {/* Available Tables (Green) */}
+            <button
+              type="button"
+              onClick={() =>
+                setLocalFilter((prev) => (prev === "available" ? "all" : "available"))
+              }
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                effectiveFilter === "available"
+                  ? "ring-2 ring-offset-1 ring-emerald-500 shadow-md scale-[1.02]"
+                  : "hover:brightness-105 shadow-xs"
+              }`}
+              style={{
+                background: "linear-gradient(180deg, #1EB258 0%, #15803D 100%)",
+              }}
+            >
+              <CheckCircle2 size={14} />
+              <span>
+                {counts.available} {isAr ? "متاحة" : "Available"}
+              </span>
+            </button>
+
+            {/* Occupied Tables (Warm Coral / Orange matching reference) */}
+            <button
+              type="button"
+              onClick={() =>
+                setLocalFilter((prev) => (prev === "occupied" ? "all" : "occupied"))
+              }
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                effectiveFilter === "occupied"
+                  ? "ring-2 ring-offset-1 ring-orange-500 shadow-md scale-[1.02]"
+                  : "hover:brightness-105 shadow-xs"
+              }`}
+              style={{
+                background: "linear-gradient(180deg, #E5643B 0%, #C7451F 100%)",
+              }}
+            >
+              <Users size={14} />
+              <span>
+                {occupiedTotalCount} {isAr ? "مشغولة" : "Occupied"}
+              </span>
+            </button>
+
+            {/* Total Tables (Royal Navy Blue matching reference) */}
+            <button
+              type="button"
+              onClick={() => setLocalFilter("all")}
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-extrabold text-white transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                effectiveFilter === "all"
+                  ? "ring-2 ring-offset-1 ring-blue-700 shadow-md"
+                  : "hover:brightness-110 shadow-xs"
+              }`}
+              style={{
+                background: "linear-gradient(180deg, #274D96 0%, #1B376E 100%)",
+              }}
+            >
+              <LayoutGrid size={14} />
+              <span>
+                {isAr ? `${counts.total} طاولة إجمالاً` : `${counts.total} Total Tables`}
+              </span>
+            </button>
+
+            {/* Reserved quick filter when reservations exist */}
+            {counts.reserved > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLocalFilter((prev) => (prev === "reserved" ? "all" : "reserved"))
+                }
+                className={`inline-flex items-center gap-1 h-9 px-2.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  effectiveFilter === "reserved"
+                    ? "bg-orange-600 text-white border-orange-600 shadow-sm"
+                    : "bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100 dark:bg-orange-950/50 dark:text-orange-200 dark:border-orange-500/35"
+                }`}
+              >
+                <span>
+                  {counts.reserved} {isAr ? "محجوزة" : "Reserved"}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Secondary Compact Utility Row: Search, Camera Controls, and Edit Mode History/Lock/Reset */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-white/10">
+          {/* Search + Quick Status Legend Text */}
+          <div className="flex flex-wrap items-center gap-2">
             <form onSubmit={handleSearchSubmit} className="relative flex items-center">
-              <Search size={13} className="absolute start-2.5 text-slate-400 pointer-events-none" />
+              <Search
+                size={13}
+                className="absolute start-2.5 text-slate-400 pointer-events-none"
+              />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => handleSearchTable(e.target.value)}
-                placeholder={isAr ? "بحث برقم الطاولة..." : "Search table #..."}
-                className="h-8 w-36 sm:w-40 ps-7 pe-6 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                placeholder={isAr ? "بحث برقم الطاولة (T1..T16)" : "Find table (T1..T16)..."}
+                className="h-8 w-44 sm:w-48 ps-7 pe-6 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
               />
               {searchQuery && (
                 <button
@@ -1213,175 +1386,93 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               )}
             </form>
 
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-slate-950 p-0.5">
-              <button
-                type="button"
-                title={isAr ? "تكبير" : "Zoom In"}
-                onClick={() => handleZoomStep(0.25)}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <ZoomIn size={14} />
-              </button>
-              <span className="px-1.5 text-[10px] font-black text-slate-600 dark:text-slate-300 tabular-nums">
-                {Math.round(zoom * 100)}%
+            {/* Clean Color-Keyed Status Text Legend */}
+            <div className="hidden md:flex items-center gap-2.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                {isAr ? "متاحة" : "Available"}
               </span>
-              <button
-                type="button"
-                title={isAr ? "تصغير" : "Zoom Out"}
-                onClick={() => handleZoomStep(-0.25)}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <ZoomOut size={14} />
-              </button>
-              <button
-                type="button"
-                title={isAr ? "ملاءمة وإعادة ضبط العرض" : "Fit / Reset View"}
-                onClick={handleResetView}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <Scan size={13} />
-              </button>
-              <button
-                type="button"
-                title={isAr ? "منظور ثلاثي الأبعاد خفيف" : "Subtle 3D Tilt"}
-                onClick={() => setTilt3D((v) => !v)}
-                className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
-                  tilt3D
-                    ? "bg-blue-600 text-white"
-                    : "text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10"
-                }`}
-              >
-                <Box size={13} />
-              </button>
-              <button
-                type="button"
-                title={isAr ? "ملء الشاشة" : "Full Screen"}
-                onClick={handleToggleFullscreen}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10 cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              </button>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-blue-600" aria-hidden="true" />
+                {isAr ? "مشغولة" : "Occupied"}
+              </span>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-orange-600" aria-hidden="true" />
+                {isAr ? "محجوزة" : "Reserved"}
+              </span>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-cyan-500" aria-hidden="true" />
+                {isAr ? "محددة" : "Selected"}
+              </span>
             </div>
           </div>
-        </div>
 
-        {/* Row 2: POS Live Mode vs Edit Layout Mode + Management Layout Tools */}
-        {canEditLayout && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-white/10">
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-white/10">
-              <button
-                type="button"
-                onClick={() => setEditMode(false)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  !isEditMode
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                }`}
-              >
-                <Utensils size={12} />
-                <span>{isAr ? "وضع التشغيل والمبيعات" : "POS Live Mode"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditMode(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  isEditMode
-                    ? "bg-amber-500 text-slate-950 shadow-sm"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                }`}
-              >
-                <LayoutGrid size={12} />
-                <span>{isAr ? "تعديل المخطط" : "Edit Layout"}</span>
-              </button>
-            </div>
-
-            {isEditMode && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={layoutLocked}
-                  onClick={() => {
-                    setAddPanelOpen((v) => !v);
-                    setEditSelectedId(null);
-                    setClickToPlaceMode(false);
-                    setFormError("");
-                    if (!newLabel) setNewLabel(suggestNextLabel());
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-45 whitespace-nowrap"
-                >
-                  <Plus size={13} />
-                  <span>{isAr ? "إضافة طاولة" : "Add Table"}</span>
-                </button>
-
+          {/* Right Utilities: Edit Tools (when editing) + Camera Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isEditMode && canEditLayout && (
+              <>
                 <button
                   type="button"
                   disabled={undoStack.length === 0}
                   onClick={handleUndo}
                   title={isAr ? "تراجع" : "Undo"}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
+                  className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-bold border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
                 >
                   <Undo2 size={13} />
-                  <span className="hidden sm:inline">{isAr ? "تراجع" : "Undo"}</span>
                 </button>
-
                 <button
                   type="button"
                   disabled={redoStack.length === 0}
                   onClick={handleRedo}
                   title={isAr ? "إعادة" : "Redo"}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
+                  className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-bold border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
                 >
                   <Redo2 size={13} />
-                  <span className="hidden sm:inline">{isAr ? "إعادة" : "Redo"}</span>
                 </button>
 
                 {onToggleLayoutLock && (
                   <button
                     type="button"
                     onClick={() => onToggleLayoutLock(!layoutLocked)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-extrabold border cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-extrabold border cursor-pointer whitespace-nowrap ${
                       layoutLocked
                         ? "bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-500/40 dark:text-amber-200"
-                        : "bg-white dark:bg-slate-800 border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-200"
+                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-200"
                     }`}
                   >
-                    {layoutLocked ? <Lock size={13} /> : <Unlock size={13} />}
+                    {layoutLocked ? <Lock size={12} /> : <Unlock size={12} />}
                     <span>
                       {layoutLocked
                         ? isAr
-                          ? "المخطط مقفل"
+                          ? "مقفل"
                           : "Locked"
                         : isAr
-                          ? "قفل المخطط"
-                          : "Lock Layout"}
+                          ? "قفل"
+                          : "Lock"}
                     </span>
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  disabled={layoutBusy || layoutLocked}
-                  onClick={() => {
-                    onSaveLayout?.();
-                    setEditMode(false);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Save size={13} />
-                  <span>{isAr ? "حفظ المخطط" : "Save Layout"}</span>
-                </button>
 
                 {!confirmResetOpen ? (
                   <button
                     type="button"
                     onClick={() => setConfirmResetOpen(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw size={12} />
                     <span>{isAr ? "استعادة 16" : "Reset 16"}</span>
                   </button>
                 ) : (
-                  <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/40 text-xs">
+                  <div className="inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/40 text-xs">
                     <span className="font-bold text-rose-700 dark:text-rose-200">
                       {isAr ? "استعادة 16؟" : "Reset 16?"}
                     </span>
@@ -1406,66 +1497,129 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   <button
                     type="button"
                     onClick={onOpenTableManager}
-                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    title={isAr ? "إدارة الطاولات المتقدمة" : "Advanced Table Manager"}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     <Settings2 size={13} />
                   </button>
                 )}
-              </div>
+              </>
             )}
-          </div>
-        )}
-      </div>
 
-      {/* Edit Mode Helper Bar / Add Table Form / Selected Table Inspector */}
-      {isEditMode && (
-        <div className="flex flex-col gap-2 px-3.5 py-2.5 rounded-2xl border border-amber-300/70 dark:border-amber-500/35 bg-amber-50/90 dark:bg-amber-950/35 backdrop-blur-md text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2 font-bold text-amber-900 dark:text-amber-200">
-              {clickToPlaceMode ? (
-                <>
-                  <Crosshair size={14} className="text-emerald-600 animate-pulse" />
-                  <span>
-                    {isAr
-                      ? "اضغط في أي مساحة خالية داخل أرضية المقهى لوضع الطاولة الجديدة."
-                      : "Click any open floor spot to place the new table."}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Move size={14} />
-                  <span>
-                    {isAr
-                      ? "اسحب أي طاولة لتحريكها (مع منع التداخل)، أو اضغط عليها لتعديل الرقم، الدوران، النوع، القفل، أو الحذف."
-                      : "Drag any table to move (overlap protected), or tap to edit label, rotation, type, lock, or delete."}
-                  </span>
-                </>
-              )}
-            </div>
-            {clickToPlaceMode && (
+            {/* Compact Zoom & Camera Controls */}
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950 p-0.5">
               <button
                 type="button"
-                onClick={() => setClickToPlaceMode(false)}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                title={isAr ? "تكبير" : "Zoom In"}
+                onClick={() => handleZoomStep(0.25)}
+                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
               >
-                {isAr ? "إلغاء التحديد" : "Cancel placement"}
+                <ZoomIn size={13} />
               </button>
-            )}
+              <span className="px-1 text-[10px] font-black text-slate-600 dark:text-slate-300 tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                title={isAr ? "تصغير" : "Zoom Out"}
+                onClick={() => handleZoomStep(-0.25)}
+                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                type="button"
+                title={isAr ? "إعادة ضبط العرض" : "Fit / Reset View"}
+                onClick={handleResetView}
+                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <Scan size={12} />
+              </button>
+              <button
+                type="button"
+                title={isAr ? "منظور ثلاثي الأبعاد" : "3D Perspective Tilt"}
+                onClick={() => setTilt3D((v) => !v)}
+                className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+                  tilt3D
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                }`}
+              >
+                <Box size={12} />
+              </button>
+              <button
+                type="button"
+                title={isAr ? "ملء الشاشة" : "Full Screen"}
+                onClick={handleToggleFullscreen}
+                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              </button>
+            </div>
           </div>
+        </div>
+      </div>
 
-          {collisionNotice && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 font-bold">
-              <AlertTriangle size={13} />
-              <span>{collisionNotice}</span>
+      {/* Edit Mode Guidance & Add Table Drawer Bar */}
+      {(isEditMode || collisionNotice) && (
+        <div className="flex flex-col gap-2 px-3.5 py-2.5 rounded-2xl border border-amber-300/75 dark:border-amber-500/35 bg-amber-50/92 dark:bg-amber-950/35 backdrop-blur-md text-xs">
+          {isEditMode && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 font-bold text-amber-950 dark:text-amber-200">
+                {clickToPlaceMode ? (
+                  <>
+                    <Crosshair size={14} className="text-emerald-600" />
+                    <span>
+                      {isAr
+                        ? "اضغط في أي مساحة خالية داخل أرضية المقهى لوضع الطاولة الجديدة."
+                        : "Click any open floor spot to place the new 3D table."}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Move size={14} />
+                    <span>
+                      {isAr
+                        ? "اسحب أي طاولة لتحريكها (مع حماية ضد التداخل)، أو اضغط عليها لتدويرها أو إضافة كراسي أو تعديلها، ثم اضغط حفظ."
+                        : "Drag any table to move (overlap protected), or tap a table to rotate, add chairs, or edit — then click Save."}
+                    </span>
+                  </>
+                )}
+              </div>
+              {clickToPlaceMode && (
+                <button
+                  type="button"
+                  onClick={() => setClickToPlaceMode(false)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                >
+                  {isAr ? "إلغاء التحديد" : "Cancel placement"}
+                </button>
+              )}
             </div>
           )}
 
-          {/* Add New Table Panel */}
+          {collisionNotice && (
+            <div className="inline-flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 font-bold">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle size={13} />
+                <span>{collisionNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCollisionNotice("")}
+                className="text-rose-700 dark:text-rose-300 cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {/* Add New 3D Table Panel */}
           {addPanelOpen && (
-            <div className="p-3 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-white/10 flex flex-wrap items-end gap-2.5">
+            <div className="p-3 rounded-xl bg-white/96 dark:bg-slate-900/95 border border-slate-200 dark:border-white/10 flex flex-wrap items-end gap-2.5">
               <label className="flex flex-col gap-1 min-w-[115px]">
                 <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  {isAr ? "رقم / اسم الطاولة" : "Table # / Name"}
+                  {isAr ? "رقم الطاولة (مثلاً 17)" : "Table # (e.g. 17)"}
                 </span>
                 <input
                   type="text"
@@ -1479,9 +1633,9 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 />
               </label>
 
-              <label className="flex flex-col gap-1 min-w-[130px]">
+              <label className="flex flex-col gap-1 min-w-[125px]">
                 <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  {isAr ? "نوع الطاولة" : "Table Type"}
+                  {isAr ? "شكل الطاولة" : "Table Shape"}
                 </span>
                 <select
                   value={newType}
@@ -1490,13 +1644,13 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 >
                   <option value="round">{isAr ? "دائرية" : "Round"}</option>
                   <option value="rectangular">{isAr ? "مستطيلة" : "Rectangular"}</option>
-                  <option value="booth">{isAr ? "كابينة (كنبة)" : "Sofa Booth"}</option>
+                  <option value="booth">{isAr ? "كنبة (كابينة)" : "Sofa Booth"}</option>
                 </select>
               </label>
 
               <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  {isAr ? "المقاعد" : "Seats"}
+                  {isAr ? "عدد الكراسي" : "Chairs"}
                 </span>
                 <div className="inline-flex items-center gap-1 h-9 px-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-950">
                   <button
@@ -1509,7 +1663,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   <span className="w-6 text-center font-extrabold tabular-nums">{newSeats}</span>
                   <button
                     type="button"
-                    onClick={() => setNewSeats((s) => Math.min(20, s + 1))}
+                    onClick={() => setNewSeats((s) => Math.min(16, s + 1))}
                     className="w-6 h-6 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <Plus size={12} />
@@ -1520,7 +1674,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => handleCreateTableAt(45, 52)}
+                  onClick={() => handleCreateTableAt(20, 52)}
                   className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer inline-flex items-center gap-1"
                 >
                   <Check size={14} />
@@ -1529,12 +1683,15 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const candidate = (newLabel.trim() || suggestNextLabel()).slice(0, 16);
+                    const candidate = cleanTableLabel(newLabel.trim() || suggestNextLabel()).slice(
+                      0,
+                      16,
+                    );
                     if (isDuplicateLabel(candidate)) {
                       setFormError(
                         isAr
-                          ? `الطاولة "${candidate}" موجودة بالفعل.`
-                          : `Table "${candidate}" already exists.`,
+                          ? `الطاولة "${formatTableCode(candidate)}" موجودة بالفعل.`
+                          : `Table "${formatTableCode(candidate)}" already exists.`,
                       );
                       return;
                     }
@@ -1546,6 +1703,16 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   <Crosshair size={14} />
                   <span>{isAr ? "اختيار المكان بالضغط" : "Click to Place"}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddPanelOpen(false);
+                    setClickToPlaceMode(false);
+                  }}
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-white/15 text-slate-600 dark:text-slate-300 font-bold cursor-pointer"
+                >
+                  {isAr ? "إغلاق" : "Close"}
+                </button>
               </div>
 
               {formError && (
@@ -1556,188 +1723,12 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               )}
             </div>
           )}
-
-          {/* Selected Table Editor Bar */}
-          {editSelectedTable && !addPanelOpen && (
-            <div className="p-3 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-300 font-extrabold">
-                  <Pencil size={12} />
-                  <span>
-                    {isAr ? `طاولة ${editSelectedTable.label}` : `Table ${editSelectedTable.label}`}
-                  </span>
-                </span>
-
-                <div className="inline-flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={editLabelDraft}
-                    onChange={(e) => {
-                      setEditLabelDraft(e.target.value);
-                      setEditError("");
-                    }}
-                    className="h-8 w-24 px-2 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-950 font-bold text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveTableRename}
-                    className="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-extrabold cursor-pointer"
-                  >
-                    {isAr ? "حفظ" : "Apply"}
-                  </button>
-                </div>
-
-                <select
-                  value={editSelectedTable.type}
-                  onChange={(e) => {
-                    const nextType = e.target.value as TableSeatingType;
-                    updateSelectedOverride({ type: nextType });
-                    onRenameTable?.(
-                      editSelectedTable,
-                      editSelectedTable.label,
-                      editSelectedTable.seats,
-                      {
-                        type: nextType,
-                        rotation: editSelectedTable.rotation,
-                        locked: editSelectedTable.locked,
-                      },
-                    );
-                  }}
-                  className="h-8 px-2 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-950 font-bold text-xs"
-                >
-                  <option value="round">{isAr ? "دائرية" : "Round"}</option>
-                  <option value="rectangular">{isAr ? "مستطيلة" : "Rectangular"}</option>
-                  <option value="booth">{isAr ? "كابينة" : "Booth"}</option>
-                </select>
-
-                {/* Seats */}
-                <div className="inline-flex items-center gap-1 h-8 px-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-950">
-                  <Armchair size={12} className="text-slate-500" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextSeats = Math.max(1, editSelectedTable.seats - 1);
-                      updateSelectedOverride({ seats: nextSeats });
-                      onUpdateSeats?.(editSelectedTable, nextSeats);
-                    }}
-                    className="w-5 h-5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <Minus size={11} />
-                  </button>
-                  <span className="w-5 text-center font-extrabold tabular-nums">
-                    {editSelectedTable.seats}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextSeats = Math.min(20, editSelectedTable.seats + 1);
-                      updateSelectedOverride({ seats: nextSeats });
-                      onUpdateSeats?.(editSelectedTable, nextSeats);
-                    }}
-                    className="w-5 h-5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <Plus size={11} />
-                  </button>
-                </div>
-
-                {/* Rotation */}
-                <div className="inline-flex items-center gap-1 h-8 px-1.5 rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-950">
-                  <button
-                    type="button"
-                    title={isAr ? "تدوير -15°" : "Rotate -15°"}
-                    onClick={() => handleRotateSelected(-15)}
-                    className="w-6 h-6 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <RotateCcw size={12} />
-                  </button>
-                  <span className="text-[11px] font-extrabold tabular-nums min-w-[30px] text-center">
-                    {Math.round(editSelectedTable.rotation ?? 0)}°
-                  </span>
-                  <button
-                    type="button"
-                    title={isAr ? "تدوير +15°" : "Rotate +15°"}
-                    onClick={() => handleRotateSelected(15)}
-                    className="w-6 h-6 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <RotateCw size={12} />
-                  </button>
-                </div>
-
-                {/* Lock individual table */}
-                <button
-                  type="button"
-                  onClick={handleToggleSelectedLock}
-                  className={`h-8 px-2.5 rounded-lg border text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer ${
-                    editSelectedTable.locked
-                      ? "bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/60 dark:border-amber-500/40 dark:text-amber-200"
-                      : "bg-white dark:bg-slate-950 border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-200"
-                  }`}
-                >
-                  {editSelectedTable.locked ? <Lock size={12} /> : <Unlock size={12} />}
-                  <span>
-                    {editSelectedTable.locked ? (isAr ? "مقفلة" : "Locked") : isAr ? "قفل" : "Lock"}
-                  </span>
-                </button>
-              </div>
-
-              {/* Delete Table (blocks active/unpaid order) */}
-              <div className="flex items-center gap-1.5">
-                {confirmDeleteId === editSelectedTable.id ? (
-                  <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/40">
-                    <span className="font-bold text-rose-700 dark:text-rose-200">
-                      {isAr ? "تأكيد الحذف؟" : "Confirm?"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleConfirmDeleteTable(editSelectedTable)}
-                      className="px-2 py-0.5 rounded bg-rose-600 text-white font-extrabold cursor-pointer"
-                    >
-                      {isAr ? "حذف" : "Delete"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold cursor-pointer"
-                    >
-                      {isAr ? "إلغاء" : "Cancel"}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={Boolean(editSelectedTable.orderId)}
-                    title={
-                      editSelectedTable.orderId
-                        ? isAr
-                          ? "لا يمكن حذف طاولة عليها طلب نشط"
-                          : "Cannot delete table with active order"
-                        : isAr
-                          ? "حذف الطاولة"
-                          : "Delete table"
-                    }
-                    onClick={() => setConfirmDeleteId(editSelectedTable.id)}
-                    className="h-8 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <Trash2 size={13} />
-                    <span>{isAr ? "حذف" : "Delete"}</span>
-                  </button>
-                )}
-              </div>
-
-              {editError && (
-                <div className="w-full text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1">
-                  <AlertTriangle size={13} />
-                  <span>{editError}</span>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
-      {/* Main Responsive Aspect-Ratio-Locked 3:2 Interactive 3D Floor Plan Frame */}
+      {/* MAIN ASPECT-RATIO-LOCKED 3:2 INTERACTIVE 3D PLAYPAUSE CAFÉ STAGE */}
       <div
-        className="relative w-full rounded-2xl overflow-hidden border border-slate-300/75 dark:border-white/15 shadow-xl"
+        className="relative w-full rounded-2xl overflow-hidden border border-[#DDD4CA] dark:border-white/15 shadow-[0_14px_38px_rgba(24,18,12,0.16)]"
         style={{ backgroundColor: "#ddd6d5" }}
         onWheel={(e) => {
           if (e.ctrlKey || e.metaKey) {
@@ -1750,7 +1741,6 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
         onPointerUp={handleViewportPointerUp}
         onPointerLeave={handleViewportPointerUp}
       >
-        {/* Exact 3:2 Stage (matches 4800x3200 IMG_0176_8527c519.png with ZERO crop or distortion) */}
         <div
           ref={stageRef}
           onClick={handleStageClick}
@@ -1766,7 +1756,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
             transform: `${tilt3D ? "perspective(1400px) rotateX(8deg) scale(0.97) " : ""}translate3d(${pan.x}%, ${pan.y}%, 0) scale(${zoom})`,
           }}
         >
-          {/* Master Reference Floor Plan Image (IMG_0176_8527c519.png -> 2400x1600 HD WebP) */}
+          {/* ORIGINAL PLAYPAUSE CAFÉ 3D ARCHITECTURE — PRESERVED 100% INTACT */}
           {!allImagesFailed ? (
             <img
               key={currentImageSrc}
@@ -1776,6 +1766,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               loading="eager"
               decoding="async"
               fetchPriority="high"
+              referrerPolicy="no-referrer"
               onError={handleImageError}
               className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
             />
@@ -1798,26 +1789,34 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
             </div>
           )}
 
-          {/* Subtle Architectural Boundary Guide in Edit Mode */}
+          {/* Seamless Herringbone Floor Patches over Vacated Original Table Slots */}
+          {vacatedSlots.map((slot) => (
+            <VacatedFloorPatch
+              key={`vacated-${slot.num}`}
+              xPercent={slot.xPercent}
+              yPercent={slot.yPercent}
+              isBooth={slot.type === "booth"}
+            />
+          ))}
+
+          {/* Architectural Seating Area Boundary Guide (Visible Only While Editing) */}
           {isEditMode && (
             <div
-              className="absolute pointer-events-none rounded-xl border-2 border-dashed border-amber-400/75"
+              className="absolute pointer-events-none rounded-xl border-2 border-dashed border-cyan-400/80"
               style={{
                 left: "10.2%",
                 top: "37.2%",
                 width: "80.0%",
                 height: "44.3%",
+                zIndex: 8,
               }}
               aria-hidden="true"
             />
           )}
 
-          {/* Interactive Table Objects (Exact Coordinate Lock, Covers Printed 17->6 and Lower 16->11 Cleanly) */}
+          {/* INDEPENDENT REALISTIC 3D TABLE OBJECTS + FLOATING LABELS + CONTEXTUAL PANEL */}
           {mergedTables.map((table) => {
-            const meta = STATUS_META[table.status] || STATUS_META.available;
-            const isSelected =
-              (!isEditMode && (activeSelectedStr === table.id || drawerTableId === table.id)) ||
-              (isEditMode && editSelectedId === table.id);
+            const isSelected = selectedFloorId === table.id;
             const isHovered = hoveredId === table.id;
             const isDragging = draggingId === table.id;
             const isInvalidDrag = isDragging && Boolean(dragCoords?.invalid);
@@ -1826,14 +1825,20 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
               effectiveFilter !== "all" &&
               !(
                 (effectiveFilter === "occupied" &&
-                  (table.status === "occupied" || table.status === "overdue")) ||
-                (effectiveFilter === "unpaid" &&
-                  (table.status === "unpaid" || table.status === "pending")) ||
+                  (table.status === "occupied" ||
+                    table.status === "unpaid" ||
+                    table.status === "overdue" ||
+                    table.status === "pending")) ||
                 table.status === effectiveFilter
               );
-            const isCustomPlaced = !table.isDefaultSlot;
-            const isRect = table.type === "rectangular" || table.type === "booth";
+
+            const tableCode = formatTableCode(table.label, table.tableNumber);
+            const pillStyle = isSelected
+              ? STATUS_PILL_STYLE.selected
+              : STATUS_PILL_STYLE[table.status] || STATUS_PILL_STYLE.available;
+            const statusText = isAr ? pillStyle.ar : pillStyle.en;
             const elapsed = formatElapsedShort(table.orderCreatedAt, lang);
+            const isRect = table.type === "rectangular" || table.type === "booth";
 
             return (
               <div
@@ -1843,71 +1848,96 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   left: `${table.xPercent}%`,
                   top: `${table.yPercent}%`,
                   transform: "translate(-50%, -50%)",
-                  zIndex: isDragging ? 45 : isHovered || isSelected || isSearchHit ? 35 : 20,
-                  opacity: isDimmed ? 0.35 : 1,
+                  zIndex: isDragging ? 55 : isSelected ? 48 : isHovered || isSearchHit ? 35 : 20,
+                  opacity: isDimmed ? 0.32 : 1,
                 }}
                 className="transition-opacity duration-150"
               >
-                {/* Custom / Added / Moved Table Realistic Miniature Wood Surface */}
-                {isCustomPlaced && (
-                  <div
-                    aria-hidden="true"
-                    style={{
-                      transform: `translate(-50%, -50%) rotate(${table.rotation ?? 0}deg)`,
-                      width: isRect ? "clamp(46px, 5.4vw, 68px)" : "clamp(44px, 5.0vw, 64px)",
-                      height: isRect ? "clamp(64px, 7.6vw, 96px)" : "clamp(44px, 5.0vw, 64px)",
-                      background:
-                        "radial-gradient(circle at 32% 30%, #e7c79d 0%, #c89861 68%, #9e6f3d 100%)",
-                      boxShadow:
-                        "0 6px 14px rgba(24,18,12,0.42), inset 0 1px 2px rgba(255,248,236,0.55)",
-                      border: "1.5px solid rgba(110,72,34,0.65)",
-                    }}
-                    className={`pointer-events-none absolute left-1/2 top-1/2 ${
-                      isRect ? "rounded-md" : "rounded-full"
-                    }`}
-                  />
-                )}
-
-                {/* Subtle Selection / Search Pulse Ring */}
-                {(isSelected || isSearchHit || table.status === "unpaid") && (
-                  <span
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-                      isSearchHit ? "animate-ping" : ""
-                    }`}
-                    style={{
-                      width: "clamp(38px, 4.4vw, 54px)",
-                      height: "clamp(38px, 4.4vw, 54px)",
-                      border: `2px solid ${isSearchHit ? "#FACC15" : meta.fill}`,
-                      boxShadow: `0 0 16px ${meta.ring}`,
-                    }}
-                  />
-                )}
-
-                {/* Interactive Tabletop Disc (Exact ~3.55% width covers printed 17->6 & 16->11 cleanly) */}
+                {/* Interactive Table Hit Area wrapping the Realistic 3D Furniture Unit */}
                 <button
                   type="button"
-                  onClick={(e) => handlePinClick(e, table)}
-                  onPointerDown={(e) => handlePinPointerDown(e, table)}
-                  onPointerMove={(e) => handlePinPointerMove(e, table)}
-                  onPointerUp={(e) => handlePinPointerUp(e, table)}
+                  onClick={(e) => handleTableClick(e, table)}
+                  onDoubleClick={(e) => handleTableDoubleClick(e, table)}
+                  onPointerDown={(e) => handleTablePointerDown(e, table)}
+                  onPointerMove={(e) => handleTablePointerMove(e, table)}
+                  onPointerUp={(e) => handleTablePointerUp(e, table)}
                   onMouseEnter={() => setHoveredId(table.id)}
                   onMouseLeave={() => setHoveredId((prev) => (prev === table.id ? null : prev))}
-                  aria-label={`${isAr ? "طاولة" : "Table"} ${table.label} - ${isAr ? meta.ar : meta.en}`}
+                  aria-label={`${tableCode} - ${statusText} - ${table.seats} ${isAr ? "كراسي" : "seats"}`}
+                  aria-pressed={isSelected}
                   style={{
-                    width: "clamp(26px, 3.35vw, 42px)",
-                    height: "clamp(26px, 3.35vw, 42px)",
-                    backgroundColor: isInvalidDrag ? "#EF4444" : meta.fill,
-                    boxShadow: isInvalidDrag
-                      ? "0 0 0 4px rgba(239,68,68,0.65), 0 6px 16px rgba(220,38,38,0.6)"
-                      : isSelected
-                        ? `0 0 0 3px #ffffff, 0 0 0 5.5px ${meta.fill}, 0 6px 16px rgba(15,23,42,0.45)`
-                        : meta.glow,
-                    border: "2.2px solid rgba(255,255,255,0.96)",
-                    transform: isDragging ? "scale(1.16)" : isHovered ? "scale(1.09)" : "scale(1)",
                     touchAction: isEditMode ? "none" : "manipulation",
                   }}
-                  className={`relative rounded-full flex items-center justify-center text-white font-black leading-none tabular-nums transition-transform duration-150 ${
+                  className={`relative block p-0 border-0 bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-full ${
+                    isEditMode
+                      ? table.locked || layoutLocked
+                        ? "cursor-not-allowed"
+                        : "cursor-grab active:cursor-grabbing"
+                      : "cursor-pointer"
+                  }`}
+                >
+                  {/* Realistic 3D Wooden Tabletop + Plant + Dynamic Blue/Grey Chairs + Cyan Ring */}
+                  <Cafe3DTableObject
+                    tableId={table.id}
+                    type={table.type}
+                    seats={table.seats}
+                    rotation={table.rotation ?? 0}
+                    isDefaultSlot={Boolean(table.isDefaultSlot)}
+                    isSelected={isSelected}
+                    isHovered={isHovered}
+                    isDragging={isDragging}
+                    isInvalidDrag={isInvalidDrag}
+                    isUnavailable={table.status === "unavailable"}
+                  />
+
+                  {/* Search Hit Beacon */}
+                  {isSearchHit && !isSelected && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[92%] h-[92%] rounded-full border-2 border-amber-400 animate-ping"
+                    />
+                  )}
+
+                  {/* Lock Corner Micro-Badge when Locked in Edit Mode */}
+                  {isEditMode && table.locked && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1 end-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center shadow border border-white"
+                    >
+                      <Lock size={9} />
+                    </span>
+                  )}
+                </button>
+
+                {/* IDENTIFICATION & STATUS LABEL ON THE CENTER OF THE TABLE (Woody Centerpart) */}
+                <button
+                  type="button"
+                  onClick={(e) => handleTableClick(e, table)}
+                  onDoubleClick={(e) => handleTableDoubleClick(e, table)}
+                  onPointerDown={(e) => handleTablePointerDown(e, table)}
+                  onPointerMove={(e) => handleTablePointerMove(e, table)}
+                  onPointerUp={(e) => handleTablePointerUp(e, table)}
+                  onMouseEnter={() => setHoveredId(table.id)}
+                  onMouseLeave={() => setHoveredId((prev) => (prev === table.id ? null : prev))}
+                  style={{
+                    position: "absolute",
+                    left: "50%",
+                    top: "50%",
+                    transform: "translate(-50%, -50%)",
+                    background: isInvalidDrag
+                      ? "linear-gradient(180deg, #EF4444 0%, #B91C1C 100%)"
+                      : pillStyle.gradient,
+                    boxShadow: isInvalidDrag
+                      ? "0 0 14px rgba(239,68,68,0.75)"
+                      : pillStyle.shadow,
+                    border: isSelected
+                      ? "1.5px solid rgba(255, 255, 255, 0.98)"
+                      : "1.25px solid rgba(255, 255, 255, 0.88)",
+                    touchAction: isEditMode ? "none" : "manipulation",
+                  }}
+                  className={`z-30 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-[2px] sm:py-[3px] rounded-full text-white font-black leading-none whitespace-nowrap tabular-nums transition-transform duration-150 ${
+                    isSelected ? "scale-[1.06]" : isHovered ? "scale-[1.04]" : "scale-100"
+                  } ${
                     isEditMode
                       ? table.locked || layoutLocked
                         ? "cursor-not-allowed"
@@ -1916,68 +1946,83 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
                   }`}
                 >
                   <span
-                    className="drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.45)]"
-                    style={{ fontSize: "clamp(10px, 1.15vw, 15px)" }}
+                    className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)] tracking-tight font-black"
+                    style={{ fontSize: "clamp(9px, 0.92vw, 12px)", color: "#FFFFFF" }}
                   >
-                    {table.label}
+                    {isAr ? `${statusText} · ${tableCode}` : `${tableCode} · ${statusText}`}
                   </span>
-
-                  {/* Subtle Lock Corner Indicator in Edit Mode */}
-                  {isEditMode && table.locked && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-1.5 -end-1.5 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center shadow border border-white"
-                    >
-                      <Lock size={9} />
-                    </span>
-                  )}
                 </button>
 
-                {/* Subtle Live Order Pill beneath Occupied/Unpaid tables (compact, non-obstructive) */}
+                {/* Compact Live Bill Tag Beneath Occupied/Unpaid Tables (Non-Obstructive) */}
                 {!isEditMode &&
                   (table.status === "occupied" || table.status === "unpaid") &&
                   (table.orderTotalMinor ?? 0) > 0 && (
                     <div
                       dir="ltr"
-                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-[calc(100%+3px)] px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black text-white bg-slate-950/88 backdrop-blur-md border border-white/20 shadow-md whitespace-nowrap tabular-nums"
+                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 -bottom-2 px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black text-white bg-slate-950/88 backdrop-blur-md border border-white/25 shadow-md whitespace-nowrap tabular-nums z-25"
                     >
                       {formatMoney(table.orderTotalMinor ?? 0)}
                     </div>
                   )}
 
-                {/* Hover Quick Tooltip */}
-                {isHovered && !isDragging && drawerTableId !== table.id && (
+                {/* FLOATING CONTEXTUAL CONTROL PANEL DIRECTLY ABOVE SELECTED TABLE */}
+                {isSelected && !isDragging && (
+                  <CafeTableContextPopover
+                    table={table}
+                    lang={lang}
+                    canEditLayout={canEditLayout}
+                    isEditMode={isEditMode}
+                    layoutLocked={layoutLocked}
+                    formatMoney={formatMoney}
+                    placeBelow={table.yPercent < 41}
+                    isDuplicateLabel={isDuplicateLabel}
+                    onRotate={handleRotateTable}
+                    onChangeSeats={handleChangeSeats}
+                    onToggleAvailability={handleToggleAvailability}
+                    onToggleReserve={onToggleReserve}
+                    onRenameAndConfig={handleRenameAndConfig}
+                    onDelete={handleConfirmDeleteTable}
+                    onOpenInvoiceDrawer={(t) => {
+                      setDrawerTableId(t.id);
+                      onSelectTable?.(t);
+                    }}
+                    onClose={() => setSelectedFloorId(null)}
+                  />
+                )}
+
+                {/* Subtle Hover Tooltip for Unselected Tables */}
+                {isHovered && !isSelected && !isDragging && drawerTableId !== table.id && (
                   <div
-                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+8px)] z-50 min-w-[148px] px-2.5 py-2 rounded-xl bg-slate-950/92 text-white backdrop-blur-xl border border-white/15 shadow-2xl text-[11px] leading-snug"
+                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+20px)] z-50 min-w-[144px] px-2.5 py-2 rounded-xl bg-slate-950/92 text-white backdrop-blur-xl border border-white/15 shadow-2xl text-[11px] leading-snug"
                     dir={dir}
                   >
                     <div className="flex items-center justify-between gap-2 font-extrabold">
-                      <span>{isAr ? `طاولة ${table.label}` : `Table ${table.label}`}</span>
+                      <span>{tableCode}</span>
                       <span
                         className="inline-flex items-center gap-1 text-[10px] font-bold"
-                        style={{ color: meta.dot }}
+                        style={{ color: pillStyle.dot }}
                       >
                         <span
                           className="w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: meta.dot }}
+                          style={{ backgroundColor: pillStyle.dot }}
                         />
-                        {isAr ? meta.ar : meta.en}
+                        {statusText}
                       </span>
                     </div>
-                    <div className="mt-1 text-[10px] text-slate-300 flex items-center justify-between gap-2">
+                    <div className="mt-1 text-[10px] text-slate-300 flex items-center justify-between gap-2 tabular-nums">
                       <span>
-                        {table.seats} {isAr ? "مقاعد" : "seats"}
+                        {table.seats} {isAr ? "كراسي" : "seats"}
                       </span>
                       {elapsed && <span className="text-amber-300 font-bold">{elapsed}</span>}
                     </div>
                     {(table.orderTotalMinor ?? 0) > 0 && (
-                      <div className="mt-1 pt-1 border-t border-white/10 flex items-center justify-between font-black text-emerald-400 tabular-nums">
+                      <div className="mt-1 pt-1 border-t border-white/10 flex items-center justify-between font-black text-cyan-300 tabular-nums">
                         <span>{isAr ? "الفاتورة:" : "Bill:"}</span>
-                        <span>{formatMoney(table.orderTotalMinor ?? 0)}</span>
+                        <span dir="ltr">{formatMoney(table.orderTotalMinor ?? 0)}</span>
                       </div>
                     )}
                     {table.status === "reserved" && table.reservation?.guestName && (
-                      <div className="mt-1 pt-1 border-t border-white/10 text-[10px] text-blue-300 truncate">
+                      <div className="mt-1 pt-1 border-t border-white/10 text-[10px] text-orange-300 truncate">
                         {table.reservation.guestName}
                         {table.reservation.time ? ` · ${table.reservation.time}` : ""}
                       </div>
@@ -1989,7 +2034,7 @@ const Cafe3DFloorPlan: React.FC<Cafe3DFloorPlanProps> = ({
           })}
         </div>
 
-        {/* Rich Table Information Panel Drawer (Live POS Mode) */}
+        {/* Rich Table Information Panel Drawer (Opens from Popover Receipt Button or Double-Click) */}
         {!isEditMode && drawerTable && (
           <CafeTableInfoDrawer
             table={drawerTable}
