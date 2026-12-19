@@ -1,7 +1,7 @@
 // Central API dispatcher for the PLAYPAUSE backend. One splat server route
 // (src/routes/api/public/$.ts) forwards every /api/public/* request here; the
 // router strips the platform prefix and matches the ported route table.
-import { isDatabaseConfigured } from "@/server/db.server";
+import { isDatabaseConfigured, isMockBackendAllowed } from "@/server/db.server";
 import { errorResponse } from "@/server/http.server";
 
 export interface ApiContext {
@@ -45,6 +45,15 @@ export async function handleApiRequest(
   const method = request.method.toUpperCase();
   try {
     if (!isDatabaseConfigured()) {
+      if (!isMockBackendAllowed()) {
+        return Response.json(
+          {
+            error: "backend_not_configured",
+            message: "The server database connection is not configured.",
+          },
+          { status: 503 },
+        );
+      }
       const { handleMockApiRequest } = await import("./mock.server");
       return await handleMockApiRequest(method, path, request);
     }

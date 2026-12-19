@@ -26,6 +26,18 @@ export function isDatabaseConfigured(): boolean {
   );
 }
 
+/**
+ * The in-memory mock backend is for local development and tests only. In any
+ * other runtime (production, or an unknown NODE_ENV) it stays off unless
+ * PLAYPAUSE_ALLOW_MOCK=1 is set explicitly, so a missing database setting can
+ * never silently expose a fake backend with seeded accounts.
+ */
+export function isMockBackendAllowed(): boolean {
+  if (process.env["PLAYPAUSE_ALLOW_MOCK"] === "1") return true;
+  const env = process.env["NODE_ENV"];
+  return env === "development" || env === "test";
+}
+
 function warnMockDb() {
   if (!globalThis.__playpauseDbWarned) {
     globalThis.__playpauseDbWarned = true;

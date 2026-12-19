@@ -37,22 +37,26 @@ export const Route = createFileRoute("/api/public/media/$")({
             });
           }
 
-          const { isDatabaseConfigured } = await import("@/server/db.server");
-          if (!isDatabaseConfigured()) {
+          const { isDatabaseConfigured, isMockBackendAllowed } = await import("@/server/db.server");
+          const mockOrNotFound = async () => {
+            if (!isMockBackendAllowed()) {
+              return Response.json({ error: "media_not_found" }, { status: 404 });
+            }
             const { handleMockApiRequest } = await import("@/server/api/mock.server");
             return await handleMockApiRequest("GET", `/api/media/${key}`, request);
+          };
+          if (!isDatabaseConfigured()) {
+            return await mockOrNotFound();
           }
 
           const { getSupabaseAdmin, isSupabaseConfigured } =
             await import("@/server/supabase.server");
           if (!isSupabaseConfigured()) {
-            const { handleMockApiRequest } = await import("@/server/api/mock.server");
-            return await handleMockApiRequest("GET", `/api/media/${key}`, request);
+            return await mockOrNotFound();
           }
           const { data, error } = await getSupabaseAdmin().storage.from(MEDIA_BUCKET).download(key);
           if (error || !data) {
-            const { handleMockApiRequest } = await import("@/server/api/mock.server");
-            return await handleMockApiRequest("GET", `/api/media/${key}`, request);
+            return await mockOrNotFound();
           }
           return new Response(data, {
             headers: {
