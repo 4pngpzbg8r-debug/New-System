@@ -1,6 +1,6 @@
 import "./lib/error-capture";
 
-import { consumeLastCapturedError } from "./lib/error-capture";
+import { consumeLastCapturedError, isClientAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
 type ServerEntry = {
@@ -20,15 +20,34 @@ async function getServerEntry(): Promise<ServerEntry> {
 
 // h3 swallows in-handler throws into a normal 500 Response with body
 // {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
-async function normalizeCatastrophicSsrResponse(response: Response): Promise<Response> {
+async function normalizeCatastrophicSsrResponse(
+  response: Response,
+  request: Request,
+): Promise<Response> {
+  if (request.signal?.aborted) {
+    return new Response(null, { status: 499 });
+  }
   if (response.status < 500) return response;
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) return response;
 
-  const body = await response.clone().text();
+  let body: string;
+  try {
+    body = await response.clone().text();
+  } catch (error) {
+    if (request.signal?.aborted || isClientAbortError(error)) {
+      return new Response(null, { status: 499 });
+    }
+    return response;
+  }
   if (!isH3SwallowedErrorBody(body)) return response;
 
-  console.error(consumeLastCapturedError() ?? new Error(`h3 swallowed SSR error: ${body}`));
+  const captured = consumeLastCapturedError();
+  if (request.signal?.aborted || isClientAbortError(captured)) {
+    return new Response(null, { status: 499 });
+  }
+  const pathname = new URL(request.url).pathname;
+  console.error(captured ?? new Error(`h3 swallowed SSR error on ${pathname}: ${body}`));
   return new Response(renderErrorPage(), {
     status: 500,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -80,7 +99,7 @@ const app = {
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      const normalized = await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response, request);
       if (pathname === "/manifest.webmanifest" && normalized.ok) {
         const headers = new Headers(normalized.headers);
         headers.set("content-type", "application/manifest+json; charset=utf-8");
@@ -114,6 +133,9 @@ const app = {
       }
       return normalized;
     } catch (error) {
+      if (request.signal?.aborted || isClientAbortError(error)) {
+        return new Response(null, { status: 499 });
+      }
       console.error(error);
       return new Response(renderErrorPage(), {
         status: 500,
@@ -124,17 +146,27 @@ const app = {
 };
 
 function withSecurityHeaders(response: Response): Response {
-  if (response.status === 101) return response;
-  const headers = new Headers(response.headers);
-  headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  headers.set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
-  headers.set("Strict-Transport-Security", "max-age=15552000");
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  if (response.status === 101 || response.status === 499) return response;
+  try {
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    response.headers.set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+    response.headers.set("Strict-Transport-Security", "max-age=15552000");
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    headers.set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+    headers.set("Strict-Transport-Security", "max-age=15552000");
+    const hasNullBody =
+      response.status === 204 || response.status === 205 || response.status === 304;
+    return new Response(hasNullBody ? null : response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
 }
 
 export default {

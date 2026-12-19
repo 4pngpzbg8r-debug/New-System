@@ -90,6 +90,88 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     expect(badRes.status).toBe(401);
   });
 
+  it("disambiguates Owner and Admin accounts sharing an email or display name via hashed passwords", async () => {
+    const prevStore = globalThis.__playpauseMockStore;
+    const prevOwnerPass = process.env["PLAYPAUSE_OWNER_PASSWORD"];
+    const prevAdminPass = process.env["PLAYPAUSE_ADMIN_PASSWORD"];
+    try {
+      globalThis.__playpauseMockStore = undefined;
+      process.env["PLAYPAUSE_OWNER_PASSWORD"] = "OwnerFixture#1";
+      process.env["PLAYPAUSE_ADMIN_PASSWORD"] = "AdminFixture#2";
+
+      const ownerRes = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: "waelyoussef.com@gmail.com", password: "OwnerFixture#1" }),
+        }),
+      );
+      expect(ownerRes.status).toBe(200);
+      const ownerPayload = await ownerRes.json();
+      expect(verifyStandaloneToken(ownerPayload.access_token)?.userId).toBe("owner-waelyoussef");
+
+      const adminRes = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: "waelyoussef.com@gmail.com", password: "AdminFixture#2" }),
+        }),
+      );
+      expect(adminRes.status).toBe(200);
+      const adminPayload = await adminRes.json();
+      expect(verifyStandaloneToken(adminPayload.access_token)?.userId).toBe("admin-drwael");
+
+      const adminByNameRes = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: "Wael Youssef", password: "AdminFixture#2" }),
+        }),
+      );
+      expect(adminByNameRes.status).toBe(200);
+      expect(verifyStandaloneToken((await adminByNameRes.json()).access_token)?.userId).toBe(
+        "admin-drwael",
+      );
+
+      const unlockAdminRes = await handleMockApiRequest(
+        "POST",
+        "/api/auth/unlock",
+        new Request("http://localhost:3000/api/auth/unlock", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminPayload.access_token}`,
+          },
+          body: JSON.stringify({ password: "AdminFixture#2" }),
+        }),
+      );
+      expect(unlockAdminRes.status).toBe(200);
+
+      const wrongPassRes = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: "waelyoussef.com@gmail.com", password: "WrongFixture#3" }),
+        }),
+      );
+      expect(wrongPassRes.status).toBe(401);
+    } finally {
+      globalThis.__playpauseMockStore = prevStore;
+      if (prevOwnerPass === undefined) delete process.env["PLAYPAUSE_OWNER_PASSWORD"];
+      else process.env["PLAYPAUSE_OWNER_PASSWORD"] = prevOwnerPass;
+      if (prevAdminPass === undefined) delete process.env["PLAYPAUSE_ADMIN_PASSWORD"];
+      else process.env["PLAYPAUSE_ADMIN_PASSWORD"] = prevAdminPass;
+    }
+  });
+
   it("mints Google OAuth popup URL with APP_URL callback, browser-bound state cookie, and PKCE", async () => {
     process.env["APP_URL"] = "https://example-app.run.app/";
     process.env["GOOGLE_CLIENT_ID"] = "test-google-client-id";

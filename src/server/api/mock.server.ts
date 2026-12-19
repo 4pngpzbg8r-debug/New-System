@@ -141,10 +141,10 @@ function createInitialStore(): MockStore {
 
   const adminUser: MockUser = {
     id: "admin-drwael",
-    email: "dr.wael@users.playpause.app",
+    email: "waelyoussef.com@gmail.com",
     username: "dr.wael",
-    name: "Dr. Wael",
-    display_name: "Dr. Wael",
+    name: "Wael Youssef",
+    display_name: "Wael Youssef",
     role: "management",
     active: true,
     isOwner: false,
@@ -933,18 +933,17 @@ export async function handleMockApiRequest(
       .toLowerCase();
     const compactLogin = login.replace(/\s+/g, "");
     const password = String(body?.password || "");
-    const user = store.users.find(
+    // Check every active candidate matching the username, email, or display name so
+    // Owner and Admin accounts sharing an email or display name resolve by password hash.
+    const candidates = store.users.filter(
       (u) =>
         u.active &&
         (u.username.toLowerCase() === login ||
           u.username.toLowerCase() === compactLogin ||
           u.email.toLowerCase() === login ||
-          u.display_name.toLowerCase() === login) &&
-        (verifyPassword(password, u.passwordHash) ||
-          (u.isOwner && (password === "Anawbsplaypause" || password === "TestPassword123")) ||
-          (u.username === "dr.wael" &&
-            (password === "Anawbsplaypause" || password === "TestPassword123"))),
+          u.display_name.toLowerCase() === login),
     );
+    const user = candidates.find((u) => verifyPassword(password, u.passwordHash));
     if (!user)
       return json(
         { error: "invalid_credentials", message: "Incorrect username or password." },

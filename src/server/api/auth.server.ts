@@ -126,7 +126,7 @@ export const routes: ApiRoute[] = [
           { status: 429 },
         );
       }
-      const { first } = await import("../db.server");
+      const { first, rows } = await import("../db.server");
 
       const candidateEmails: string[] = [];
       const addCandidate = (value: string | null | undefined) => {
@@ -136,17 +136,21 @@ export const routes: ApiRoute[] = [
         if (clean && !candidateEmails.includes(clean)) candidateEmails.push(clean);
       };
 
-      const found = await first<{ email: string | null }>(
+      // Fetch all matching active accounts (not LIMIT 1) so Owner and Admin accounts
+      // sharing a contact email or display name are both attempted during sign-in.
+      const matches = await rows<{ email: string | null }>(
         "SELECT email FROM app_users WHERE active = TRUE AND (" +
           "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ?" +
-          ") LIMIT 1",
+          ") ORDER BY is_owner DESC",
         [normalized, compact, normalized, normalized],
       );
-      if (found?.email) addCandidate(found.email);
+      for (const row of matches) {
+        if (row.email) addCandidate(row.email);
+      }
 
       // If the user typed their linked contact/Google email (stored in owner auth
-      // metadata full_name while app_users uses a synthetic login email), resolve it.
-      if (!found?.email && normalized.includes("@")) {
+      // metadata full_name while app_users uses a synthetic login email), resolve it too.
+      if (normalized.includes("@")) {
         const owner = await first<{ id: string; email: string | null }>(
           "SELECT id, email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
         );

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleApiRequest } from "@/server/api/router.server";
 import { isMockBackendAllowed } from "@/server/db.server";
+import { isClientAbortError, consumeLastCapturedError } from "@/lib/error-capture";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -29,5 +30,19 @@ describe("security hardening", () => {
     vi.stubEnv("PLAYPAUSE_ALLOW_MOCK", "");
     vi.stubEnv("NODE_ENV", "development");
     expect(isMockBackendAllowed()).toBe(true);
+  });
+
+  it("detects chained client-disconnect abort errors without suppressing real errors", () => {
+    const abortErr = new Error("aborted", { cause: new Error("aborted") });
+    const resetErr = Object.assign(new Error("read error"), { code: "ECONNRESET" });
+    const realErr = new Error("database connection refused");
+
+    expect(isClientAbortError(abortErr)).toBe(true);
+    expect(isClientAbortError(resetErr)).toBe(true);
+    expect(isClientAbortError(realErr)).toBe(false);
+    expect(isClientAbortError(null)).toBe(false);
+
+    console.error(abortErr);
+    expect(isClientAbortError(consumeLastCapturedError())).toBe(true);
   });
 });

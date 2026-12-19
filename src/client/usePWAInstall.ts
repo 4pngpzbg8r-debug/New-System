@@ -11,13 +11,13 @@ export function registerPlayPauseServiceWorker(): void {
   if (swRegistered || typeof window === "undefined" || !("serviceWorker" in navigator)) return;
   swRegistered = true;
 
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  let reloadedForUpdate = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController || reloadedForUpdate) return;
-    reloadedForUpdate = true;
-    window.location.reload();
-  });
+  if (import.meta.env?.DEV) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+      .catch(() => undefined);
+    return;
+  }
 
   const register = () => {
     void navigator.serviceWorker

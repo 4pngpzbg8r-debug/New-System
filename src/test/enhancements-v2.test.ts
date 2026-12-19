@@ -13,7 +13,10 @@ async function loginStandalone(): Promise<string> {
   const req = new Request("http://localhost:3000/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
-    body: JSON.stringify({ login: "WaelYoussef", password: "Anawbsplaypause" }),
+    body: JSON.stringify({
+      login: "WaelYoussef",
+      password: process.env["PLAYPAUSE_OWNER_PASSWORD"] || "TestPassword123",
+    }),
   });
   const res = await handleMockApiRequest("POST", "/api/auth/login", req);
   expect(res.status).toBe(200);

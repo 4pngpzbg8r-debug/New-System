@@ -1,13 +1,5 @@
-const CACHE_NAME = "playpause-os-shell-v3";
-const CORE_ASSETS = [
-  "/manifest.webmanifest",
-  "/pwa-192x192.png",
-  "/pwa-512x512.png",
-  "/pwa-maskable-512x512.png",
-  "/apple-touch-icon.png",
-  "/favicon-32x32.png",
-  "/favicon.ico",
-];
+const CACHE_NAME = "playpause-os-shell-v4";
+const CORE_ASSETS = ["/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -32,7 +24,7 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET") return;
+  if (request.method !== "GET" || request.signal?.aborted) return;
 
   let url;
   try {
@@ -41,12 +33,20 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Never intercept API calls, OAuth callbacks, or realtime/auth endpoints
+  // Never intercept API calls, OAuth callbacks, Vite dev/module paths, or realtime/auth endpoints
   if (
     url.origin === self.location.origin &&
     (url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/auth/") ||
-      url.pathname === "/sw.js")
+      url.pathname.startsWith("/@") ||
+      url.pathname.startsWith("/src/") ||
+      url.pathname.startsWith("/node_modules/") ||
+      url.pathname.startsWith("/__lovable") ||
+      url.pathname.startsWith("/_sandbox") ||
+      url.pathname === "/sw.js" ||
+      url.searchParams.has("v") ||
+      url.searchParams.has("t") ||
+      url.searchParams.has("import"))
   ) {
     return;
   }

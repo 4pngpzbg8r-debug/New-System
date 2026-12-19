@@ -496,7 +496,8 @@ async function resolveAndMintSessionForGoogleEmail(
   }>(
     "SELECT u.id, u.email, u.active, r.role::text AS user_role" +
       " FROM app_users u INNER JOIN user_roles r ON r.user_id = u.id" +
-      " WHERE u.active = TRUE AND (lower(u.email) = ? OR lower(u.display_name) = ?) LIMIT 1",
+      " WHERE u.active = TRUE AND (lower(u.email) = ? OR lower(u.display_name) = ?)" +
+      " ORDER BY u.is_owner DESC LIMIT 1",
     [normalized, normalized],
   );
 
