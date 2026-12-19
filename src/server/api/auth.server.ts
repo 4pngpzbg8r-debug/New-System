@@ -45,6 +45,33 @@ function checkUnlockRateLimit(actorId: string): boolean {
   return win.count <= UNLOCK_MAX_ATTEMPTS;
 }
 
+const loginFailures = new Map<string, { count: number; expires: number }>();
+const LOGIN_WINDOW_MS = 10 * 60_000;
+const LOGIN_MAX_FAILURES = 8;
+
+function clientIp(request: Request): string {
+  const h = request.headers;
+  return (
+    h.get("cf-connecting-ip") ||
+    h.get("x-real-ip") ||
+    (h.get("x-forwarded-for") || "").split(",")[0]?.trim() ||
+    "unknown"
+  );
+}
+
+function loginAllowed(key: string): boolean {
+  const now = Date.now();
+  for (const [k, v] of loginFailures) if (v.expires <= now) loginFailures.delete(k);
+  return (loginFailures.get(key)?.count ?? 0) < LOGIN_MAX_FAILURES;
+}
+
+function recordLoginFailure(key: string): void {
+  const now = Date.now();
+  const win = loginFailures.get(key) || { count: 0, expires: now + LOGIN_WINDOW_MS };
+  win.count += 1;
+  loginFailures.set(key, win);
+}
+
 function publicAuthClient() {
   const key = process.env["SUPABASE_PUBLISHABLE_KEY"]!;
   return Promise.all([import("@supabase/supabase-js"), import("../supabase.server")]).then(
@@ -89,6 +116,16 @@ export const routes: ApiRoute[] = [
       const { login, password } = parsed.data;
       const normalized = login.trim().toLowerCase();
       const compact = normalized.replace(/\s+/g, "");
+      const limiterKey = `${clientIp(request)}|${normalized}`;
+      if (!loginAllowed(limiterKey)) {
+        return Response.json(
+          {
+            error: "login_rate_limited",
+            message: "Too many failed sign-in attempts. Wait a few minutes and try again.",
+          },
+          { status: 429 },
+        );
+      }
       const { first } = await import("../db.server");
 
       const candidateEmails: string[] = [];
@@ -128,12 +165,16 @@ export const routes: ApiRoute[] = [
         addCandidate(normalized);
       }
 
-      if (candidateEmails.length === 0) return denied();
+      if (candidateEmails.length === 0) {
+        recordLoginFailure(limiterKey);
+        return denied();
+      }
 
       const client = await publicAuthClient();
       for (const email of candidateEmails) {
         const { data, error } = await client.auth.signInWithPassword({ email, password });
         if (!error && data.session) {
+          loginFailures.delete(limiterKey);
           return Response.json({
             access_token: data.session.access_token,
             refresh_token: data.session.refresh_token,
@@ -141,6 +182,7 @@ export const routes: ApiRoute[] = [
           });
         }
       }
+      recordLoginFailure(limiterKey);
       return denied();
     },
   },

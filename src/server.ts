@@ -66,7 +66,7 @@ async function ensureLocalEnvLoaded(): Promise<void> {
   }
 }
 
-export default {
+const app = {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       await ensureLocalEnvLoaded();
@@ -120,5 +120,25 @@ export default {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
+  },
+};
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+  headers.set("Strict-Transport-Security", "max-age=15552000");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+export default {
+  async fetch(request: Request, env: unknown, ctx: unknown) {
+    return withSecurityHeaders(await app.fetch(request, env, ctx));
   },
 };

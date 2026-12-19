@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -115,13 +115,15 @@ function createInitialStore(): MockStore {
   const catDessert = randomUUID();
   const catSnacks = randomUUID();
 
-  // Pre-hashed with scrypt; override anytime via PLAYPAUSE_OWNER_PASSWORD / PLAYPAUSE_ADMIN_PASSWORD.
+  // No built-in credentials: set PLAYPAUSE_OWNER_PASSWORD / PLAYPAUSE_ADMIN_PASSWORD, or a
+  // random one-time password is generated and printed to the server console (dev/test only).
   const ownerPassEnv = process.env["PLAYPAUSE_OWNER_PASSWORD"]?.trim();
   const adminPassEnv = process.env["PLAYPAUSE_ADMIN_PASSWORD"]?.trim();
-  const DEFAULT_OWNER_HASH =
-    "scrypt$7f3a9c12e4b80d61a2c5f09e83b74d1a$3dc6aeb96bd99f945fee733d9edd469879d578646c553d2aaf94f34022d128e4";
-  const DEFAULT_ADMIN_HASH =
-    "scrypt$4c8e1b90f2a75d38c6e0a4b197d2f5e3$197c5eb392a4a118b890d8f6d30c2c45f6ab911f650a379d5f54f0d9a44ba829";
+  const generated = (label: string) => {
+    const value = randomBytes(12).toString("base64url");
+    console.warn(`[mock] generated one-time ${label} password: ${value}`);
+    return value;
+  };
 
   const ownerUser: MockUser = {
     id: "owner-waelyoussef",
@@ -132,7 +134,7 @@ function createInitialStore(): MockStore {
     role: "management",
     active: true,
     isOwner: true,
-    passwordHash: ownerPassEnv ? hashPassword(ownerPassEnv) : DEFAULT_OWNER_HASH,
+    passwordHash: hashPassword(ownerPassEnv || generated("owner")),
     sessionVersion: 1,
     createdAt: now,
   };
@@ -146,7 +148,7 @@ function createInitialStore(): MockStore {
     role: "management",
     active: true,
     isOwner: false,
-    passwordHash: adminPassEnv ? hashPassword(adminPassEnv) : DEFAULT_ADMIN_HASH,
+    passwordHash: hashPassword(adminPassEnv || generated("admin")),
     sessionVersion: 1,
     createdAt: now,
   };
@@ -2651,7 +2653,9 @@ export async function handleMockApiRequest(
         unitMinor,
         lineMinor: unitMinor * qty,
         modifiers: [
-          resolvedVariant ? { type: "variant", name: resolvedVariant, priceMinor: variantExtra } : null,
+          resolvedVariant
+            ? { type: "variant", name: resolvedVariant, priceMinor: variantExtra }
+            : null,
           ...addonsList.map((a: string) => ({
             type: "addon",
             name: a,
@@ -2687,7 +2691,10 @@ export async function handleMockApiRequest(
       return json({ error: "cafe_shift_required", message: "Open a Café shift first." }, 409);
     const body = await readJson(request);
     if (!Array.isArray(body.items) || body.items.length === 0) {
-      return json({ error: "invalid_order", message: "Order must include at least one item." }, 400);
+      return json(
+        { error: "invalid_order", message: "Order must include at least one item." },
+        400,
+      );
     }
     const table =
       body.tableId !== undefined && body.tableId !== null
@@ -2765,7 +2772,10 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        { error: "order_not_editable", message: "Only an active, unsettled invoice can be changed." },
+        {
+          error: "order_not_editable",
+          message: "Only an active, unsettled invoice can be changed.",
+        },
         409,
       );
     }
@@ -2811,7 +2821,10 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
+        {
+          error: "order_not_editable",
+          message: "Only an active, unsettled invoice can be edited.",
+        },
         409,
       );
     }
@@ -2866,7 +2879,10 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
+        {
+          error: "order_not_editable",
+          message: "Only an active, unsettled invoice can be edited.",
+        },
         409,
       );
     }
