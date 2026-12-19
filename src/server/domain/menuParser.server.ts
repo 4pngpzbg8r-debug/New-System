@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { inflateRawSync, inflateSync } from "node:zlib";
+import { GoogleGenAI } from "@google/genai";
 import * as XLSX from "xlsx";
 
 const execFileAsync = promisify(execFile);
@@ -906,35 +907,317 @@ function extractPdfPagesNative(bytes: Uint8Array): string[] {
   return pages;
 }
 
-export async function extractMenuDocument(bytes: Uint8Array, plainText: boolean, text?: string) {
+type GeminiExtractedItem = {
+  category: string;
+  categoryAr?: string | null;
+  name: string;
+  nameAr?: string | null;
+  description?: string | null;
+  price: number;
+  variants?: Array<{ name: string; price: number }>;
+};
+
+const MENU_EXTRACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          category: { type: "string" },
+          categoryAr: { type: "string" },
+          name: { type: "string" },
+          nameAr: { type: "string" },
+          description: { type: "string" },
+          price: { type: "number" },
+          variants: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                price: { type: "number" },
+              },
+              required: ["name", "price"],
+            },
+          },
+        },
+        required: ["category", "name", "price"],
+      },
+    },
+  },
+  required: ["items"],
+} as const;
+
+function canonicalizeCategoryName(raw: string): string {
+  const cleaned = cleanName(raw);
+  if (!cleaned) return "Uncategorized";
+  for (const [pattern, canonical] of OCR_HEADING_MAP) {
+    if (pattern.test(cleaned)) return canonical;
+  }
+  return cleaned;
+}
+
+function buildCandidatesFromGemini(
+  items: GeminiExtractedItem[],
+  currency: string,
+): MenuCandidate[] {
+  const candidates: MenuCandidate[] = [];
+  const categoryLabels = new Map<string, string>();
+  const seenKeys = new Set<string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const raw = items[i];
+    if (!raw) continue;
+    const name = cleanName(String(raw.name || ""));
+    if (!name || name.length < 2) continue;
+    if (BOILERPLATE_NOISE.test(name)) continue;
+
+    const rawCat = canonicalizeCategoryName(String(raw.category || ""));
+    const catNorm = normalizedMenuName(rawCat);
+    const category = categoryLabels.get(catNorm) || rawCat;
+    if (!categoryLabels.has(catNorm)) categoryLabels.set(catNorm, category);
+
+    const nameAr = raw.nameAr ? cleanName(String(raw.nameAr)) || null : null;
+    const categoryAr = raw.categoryAr ? cleanName(String(raw.categoryAr)) || null : null;
+    const description = raw.description ? cleanName(String(raw.description)) || null : null;
+
+    const warnings: string[] = [];
+    let numericPrice = Number(raw.price);
+    const rawVariants = Array.isArray(raw.variants) ? raw.variants : [];
+    const parsedVariants: Array<{ name: string; minor: number }> = [];
+
+    for (const v of rawVariants) {
+      const vName = cleanName(String(v?.name || ""));
+      const vPrice = Number(v?.price);
+      if (!vName || !Number.isFinite(vPrice) || vPrice < 0) continue;
+      const vMinor = toMinor(vPrice.toFixed(2).replace(/\.00$/, ""), currency);
+      if (vMinor !== null) parsedVariants.push({ name: vName, minor: vMinor });
+    }
+
+    if ((!Number.isFinite(numericPrice) || numericPrice < 0) && parsedVariants.length > 0) {
+      numericPrice = Math.min(...parsedVariants.map((v) => v.minor)) / 10 ** minorUnitDigits(currency);
+    }
+
+    let priceMinor: number | null = null;
+    if (Number.isFinite(numericPrice) && numericPrice >= 0) {
+      priceMinor = toMinor(numericPrice.toFixed(2).replace(/\.00$/, ""), currency);
+    }
+
+    if (priceMinor === null) warnings.push("price_not_reliably_parsed");
+    if (category === "Uncategorized") warnings.push("missing_category_check_section");
+
+    const variants: MenuCandidateVariant[] = [];
+    if (parsedVariants.length >= 2 && priceMinor !== null) {
+      const minMinor = Math.min(...parsedVariants.map((v) => v.minor));
+      const baseMinor = Math.min(priceMinor, minMinor);
+      // Only treat variants as absolute prices if all >= baseMinor
+      const allAbsolute = parsedVariants.every((v) => v.minor >= baseMinor);
+      if (allAbsolute) {
+        priceMinor = baseMinor;
+        for (const v of parsedVariants) {
+          variants.push({ name: v.name, priceMinor: Math.max(0, v.minor - baseMinor) });
+        }
+      } else {
+        for (const v of parsedVariants) {
+          variants.push({ name: v.name, priceMinor: Math.max(0, v.minor) });
+        }
+      }
+    }
+
+    const dedupeKey = `${normalizedMenuName(category)}\0${normalizedMenuName(name)}\0${priceMinor ?? "null"}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const stable = createHash("sha256")
+      .update(`${category}\0${name}\0${priceMinor ?? ""}\0${i}`)
+      .digest("hex")
+      .slice(0, 32);
+
+    candidates.push({
+      id: stable,
+      name,
+      nameAr,
+      category,
+      categoryAr,
+      description,
+      priceMinor,
+      currency,
+      confidence: warnings.length === 0 ? 0.96 : 0.78,
+      warnings,
+      raw: `${category} | ${name} | ${priceMinor ?? "?"} ${currency}`,
+      ...(variants.length ? { variants } : {}),
+    });
+  }
+
+  return candidates;
+}
+
+async function extractMenuWithGemini(
+  bytes: Uint8Array,
+  currency: string,
+): Promise<{ candidates: MenuCandidate[]; text: string } | null> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  const maxDirectPdfBytes = 18 * 1024 * 1024;
+  if (bytes.byteLength > maxDirectPdfBytes) {
+    throw new Error(
+      "This PDF is larger than 18 MiB for AI vision extraction. Compress the PDF or upload an Excel (.xlsx / .csv) menu.",
+    );
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+  const base64 = Buffer.from(bytes).toString("base64");
+
+  const systemInstruction = [
+    "You are a precise café and restaurant menu digitization engine.",
+    "Extract EVERY menu item across ALL pages of the attached PDF with its exact section/category heading and exact numeric price.",
+    "Rules:",
+    "- Keep each item under its exact section/category heading printed on the menu (e.g., ESPRESSO, HOT DRINKS, MATCHA, SIGNATURE, SPARKLING, BUBBLE SODA, ICED COFFEE, FRAPPE DRINKS, MILK SHAKE, FRESH JUICE, SOFT DRINKS, WAFFLES, PANCAKES, CHEESECAKES, DESSERTS, CANDIES, or Arabic category names if written in Arabic).",
+    "- Keep the exact spelling and capitalization of item names. If a menu lists Arabic names alongside English names, put the English name in `name` and the Arabic name in `nameAr`. If only Arabic is shown, put it in `name`.",
+    "- If an item has multiple prices/sizes like '65/80 EGP' or '(S/D)', set `price` to the lowest/starting numeric price and include all sizes in `variants` with their full absolute numeric prices (e.g. [{name:'Single', price:65}, {name:'Double', price:80}]).",
+    "- Convert Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩) to standard digits.",
+    "- Ignore cover pages, divider pages with no prices, thank-you pages, QR codes, VAT disclaimers, addresses, phone numbers, and decorative slogans.",
+    "- For group-priced sections (like '40 EGP MENU' showing Cotton Candy 40, Popcorn 40, Ice-Cream 40), extract each priced item accurately with price 40 and mention flavor lists in `description`.",
+    "- Strip currency symbols (EGP, L.E., ج.م, $, SAR, etc.) so `price` is a plain JSON number.",
+  ].join("\n");
+
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        store: false,
+        system_instruction: systemInstruction,
+        input: [
+          { type: "document", mime_type: "application/pdf", data: base64 },
+          {
+            type: "text",
+            text: `Extract all café menu items, their exact categories, descriptions, size variants, and numeric prices (currency: ${currency}) into JSON.`,
+          },
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: MENU_EXTRACTION_SCHEMA,
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || "";
+      if (!rawText) throw new Error("Empty extraction response from menu vision service.");
+      const parsed = JSON.parse(rawText) as { items?: GeminiExtractedItem[] };
+      const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      const candidates = buildCandidatesFromGemini(rawItems, currency);
+      if (!candidates.length) {
+        return null;
+      }
+      const text = candidates
+        .map((c) => `${c.category} | ${c.name} | ${c.priceMinor ?? ""} ${currency}`)
+        .join("\n");
+      return { candidates, text };
+    } catch (err: any) {
+      lastError = err;
+      const status = Number(err?.status || err?.code || 0);
+      if (attempt === 0 && (status === 429 || status >= 500 || !status)) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+      break;
+    }
+  }
+
+  console.warn(
+    "[menu-vision] Gemini PDF extraction failed:",
+    lastError instanceof Error ? lastError.message : lastError,
+  );
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Failed to extract menu items from the PDF.");
+}
+
+export async function extractMenuDocument(
+  bytes: Uint8Array,
+  plainText: boolean,
+  text?: string,
+  currency = "EGP",
+) {
   let source = "";
   let pageTexts: string[] = [];
   let ocrUsed = false;
   let ocrAvailable = true;
+  let candidates: MenuCandidate[] | undefined;
+  let textExtractor = "pdf-parse";
+  let geminiError: string | null = null;
 
   if (plainText) {
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     pageTexts = source.split("\f");
+    textExtractor = "utf8-text";
   } else if (text?.trim()) {
     source = text;
     pageTexts = source.split("\f");
+    textExtractor = "pre-extracted-text";
   } else {
     pageTexts = extractPdfPagesNative(bytes);
     source = pageTexts.join("\n\n");
     const emptyPages = pageTexts.flatMap((page, index) =>
       page.trim().length < 18 ? [index + 1] : [],
     );
-    if (emptyPages.length > 0 && emptyPages.length <= 40) {
-      const ocrPages = await runColumnAwarePdfOcr(bytes, emptyPages);
-      if (ocrPages.length) {
-        ocrUsed = true;
-        emptyPages.forEach((pageNum, idx) => {
-          if (ocrPages[idx]?.trim()) pageTexts[pageNum - 1] = ocrPages[idx]!;
-        });
-        source = pageTexts.join("\n\n");
-      } else {
-        ocrAvailable = false;
+    const genuinelyEmptyPages = pageTexts.flatMap((page, index) =>
+      page.trim().length < 10 ? [index + 1] : [],
+    );
+    const nativeCandidates = source.trim() ? parseMenuText(source, currency) : [];
+    const needsVisionOcr = nativeCandidates.length === 0 || genuinelyEmptyPages.length > 0;
+
+    if (needsVisionOcr && pageTexts.length <= 40) {
+      // 1) Primary: AI Vision extraction (handles Canva/scanned/multi-column Arabic & English PDFs).
+      if (process.env.GEMINI_API_KEY?.trim()) {
+        try {
+          const vision = await extractMenuWithGemini(bytes, currency);
+          if (vision && vision.candidates.length > 0) {
+            candidates = vision.candidates;
+            source = vision.text;
+            ocrUsed = true;
+            ocrAvailable = true;
+            textExtractor = "gemini-vision-pdf";
+            return {
+              text: source,
+              pageCount: pageTexts.length,
+              unreadablePages: [],
+              ocrUsed,
+              ocrAvailable,
+              textExtractor,
+              candidates,
+            };
+          }
+        } catch (err: any) {
+          geminiError = err?.message || "AI PDF extraction failed.";
+        }
       }
+
+      // 2) Fallback: local Ghostscript + Tesseract OCR (when installed on the server).
+      if (emptyPages.length > 0) {
+        const ocrPages = await runColumnAwarePdfOcr(bytes, emptyPages);
+        if (ocrPages.length) {
+          ocrUsed = true;
+          textExtractor = "pdf-ocr-gs-tesseract";
+          emptyPages.forEach((pageNum, idx) => {
+            if (ocrPages[idx]?.trim()) pageTexts[pageNum - 1] = ocrPages[idx]!;
+          });
+          source = pageTexts.join("\n\n");
+        } else {
+          ocrAvailable = false;
+        }
+      }
+    }
+
+    if (geminiError && !source.trim()) {
+      throw new Error(geminiError);
     }
   }
 
@@ -946,12 +1229,7 @@ export async function extractMenuDocument(bytes: Uint8Array, plainText: boolean,
     unreadablePages: pages.flatMap((page, index) => (page.trim().length < 18 ? [index + 1] : [])),
     ocrUsed,
     ocrAvailable,
-    textExtractor: plainText
-      ? "utf8-text"
-      : text?.trim()
-        ? "pre-extracted-text"
-        : ocrUsed
-          ? "pdf-ocr-gs-tesseract"
-          : "pdf-parse",
+    textExtractor,
+    candidates,
   };
 }

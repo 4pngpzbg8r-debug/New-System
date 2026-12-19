@@ -7,6 +7,7 @@ import { buildBusinessInsights } from "@/server/domain/businessInsights";
 import {
   extractMenuDocument,
   extractSpreadsheetMenu,
+  normalizedMenuName,
   parseMenuText,
 } from "@/server/domain/menuParser.server";
 import { saveLocalMedia } from "@/server/api/storage.server";
@@ -1803,7 +1804,18 @@ export async function handleMockApiRequest(
     const sha = createHash("sha256").update(bytes).digest("hex");
 
     let candidates: ReturnType<typeof parseMenuText> = [];
-    let summary: Record<string, any> = { method: ext || "pdf", pages: 1 };
+    let summary: Record<string, any> = {
+      pageCount: 1,
+      candidateCount: 0,
+      pricedCandidates: 0,
+      uncertainCandidates: 0,
+      possibleRemovals: 0,
+      unreadablePages: [],
+      ocrUsed: false,
+      ocrAvailable: true,
+      textExtractor: ext || "pdf",
+      parseError: null,
+    };
     try {
       if (
         ["xlsx", "xls", "csv"].includes(ext) ||
@@ -1811,15 +1823,30 @@ export async function handleMockApiRequest(
       ) {
         const res = extractSpreadsheetMenu(bytes, currency);
         candidates = res.candidates;
-        summary = { method: "spreadsheet", sheets: res.sheetCount };
+        summary = {
+          ...summary,
+          method: "spreadsheet",
+          pages: res.sheetCount,
+          pageCount: res.sheetCount,
+          textExtractor: "xlsx-sheet",
+        };
       } else {
         const isPlainText = ext === "txt" || /^text\/plain/i.test(uploadFile.type || "");
-        const extracted = await extractMenuDocument(bytes, isPlainText);
-        candidates = parseMenuText(extracted.text, currency);
+        const extracted = await extractMenuDocument(bytes, isPlainText, undefined, currency);
+        candidates =
+          extracted.candidates && extracted.candidates.length > 0
+            ? extracted.candidates
+            : parseMenuText(extracted.text, currency);
         summary = {
+          ...summary,
           method: extracted.textExtractor,
           pages: extracted.pageCount,
+          pageCount: extracted.pageCount,
+          unreadablePages: extracted.unreadablePages,
           ocrApplied: extracted.ocrUsed,
+          ocrUsed: extracted.ocrUsed,
+          ocrAvailable: extracted.ocrAvailable,
+          textExtractor: extracted.textExtractor,
         };
       }
     } catch (error: any) {
@@ -1828,7 +1855,7 @@ export async function handleMockApiRequest(
           error: "menu_file_unparseable",
           message:
             error?.message ||
-            "Could not extract menu items from this file. Check that the PDF has selectable text or use an Excel/CSV sheet.",
+            "Could not extract menu items from this file. Check that the PDF is readable or use an Excel/CSV sheet.",
         },
         422,
       );
@@ -1839,7 +1866,7 @@ export async function handleMockApiRequest(
         {
           error: "menu_no_items_detected",
           message:
-            "No menu items with prices were detected in this file. Try a text-based PDF or Excel (.xlsx / .csv) with Name, Category, and Price columns.",
+            "No menu items with prices were detected in this file. Try a clearer PDF or Excel (.xlsx / .csv) with Name, Category, and Price columns.",
         },
         422,
       );
@@ -1847,9 +1874,15 @@ export async function handleMockApiRequest(
 
     const importId = randomUUID();
     const importItems = candidates.map((cand) => {
-      const existing = store.menuItems.find(
-        (m) => m.name.trim().toLowerCase() === cand.name.trim().toLowerCase(),
-      );
+      const candNorm = normalizedMenuName(cand.name);
+      const catNorm = normalizedMenuName(cand.category || "");
+      const sameName = store.menuItems.filter((m) => normalizedMenuName(m.name) === candNorm);
+      const existing =
+        sameName.find((m) => normalizedMenuName(m.category || "") === catNorm) ||
+        (sameName.length === 1 ? sameName[0] : undefined);
+      const warnings = [...(cand.warnings || [])];
+      const hasPrice = cand.priceMinor != null && Number.isSafeInteger(cand.priceMinor);
+      const reviewed = hasPrice && warnings.length === 0;
       return {
         id: randomUUID(),
         name: cand.name,
@@ -1861,19 +1894,26 @@ export async function handleMockApiRequest(
         currency: cand.currency || currency,
         variants: cand.variants || [],
         addons: [],
-        action: existing ? "update" : "create",
+        action: hasPrice ? (existing ? "update" : "add") : "review",
         matchMenuItemId: existing?.id || null,
         confidence: cand.confidence,
-        warnings: cand.warnings || [],
-        reviewed: cand.priceMinor != null && (cand.warnings || []).length === 0,
-        reviewedBy: cand.priceMinor != null && (cand.warnings || []).length === 0 ? actor.id : null,
-        reviewedAt:
-          cand.priceMinor != null && (cand.warnings || []).length === 0
-            ? new Date().toISOString()
-            : null,
+        warnings,
+        warningsAcknowledged: warnings.length === 0,
+        reviewed,
+        reviewedBy: reviewed ? actor.id : null,
+        reviewedAt: reviewed ? new Date().toISOString() : null,
         version: 1,
       };
     });
+
+    summary = {
+      ...summary,
+      candidateCount: importItems.length,
+      pricedCandidates: importItems.filter((x) => x.priceMinor != null).length,
+      uncertainCandidates: importItems.filter(
+        (x) => (x.warnings || []).length > 0 || x.priceMinor == null,
+      ).length,
+    };
 
     const draftRecord = {
       id: importId,
@@ -1916,7 +1956,7 @@ export async function handleMockApiRequest(
     if (!row) return json({ error: "import_item_not_found" }, 404);
     const body = await readJson(request);
     Object.assign(row, {
-      action: body.action ?? row.action,
+      action: body.action === "create" ? "add" : (body.action ?? row.action),
       matchMenuItemId:
         body.matchMenuItemId !== undefined ? body.matchMenuItemId : row.matchMenuItemId,
       name: body.name !== undefined ? String(body.name).trim() : row.name,
@@ -1929,6 +1969,7 @@ export async function handleMockApiRequest(
       variants: Array.isArray(body.variants) ? body.variants : row.variants,
       addons: Array.isArray(body.addons) ? body.addons : row.addons,
       warnings: body.acknowledgeWarnings ? [] : row.warnings,
+      warningsAcknowledged: Boolean(body.acknowledgeWarnings || !(row.warnings || []).length),
       reviewed: true,
       reviewedBy: actor.id,
       reviewedAt: new Date().toISOString(),
@@ -1947,9 +1988,10 @@ export async function handleMockApiRequest(
     for (const row of imp.items || []) {
       if (row.priceMinor == null) {
         row.action = "ignore";
-      } else if (row.action === "review") {
-        row.action = row.matchMenuItemId ? "update" : "create";
+      } else if (row.action === "review" || row.action === "create") {
+        row.action = row.matchMenuItemId ? "update" : "add";
       }
+      row.warningsAcknowledged = true;
       row.reviewed = true;
       row.reviewedBy = actor.id;
       row.reviewedAt = nowIso;
@@ -1968,12 +2010,13 @@ export async function handleMockApiRequest(
     const nowIso = new Date().toISOString();
     let createdCount = 0;
     let updatedCount = 0;
+    let ignoredCount = 0;
+    let deactivatedCount = 0;
 
     const ensureCat = (catName: string, catNameAr: string | null) => {
       const normalized = (catName || "Uncategorized").trim() || "Uncategorized";
-      let cat = store.categories.find(
-        (c) => c.name.trim().toLowerCase() === normalized.toLowerCase(),
-      );
+      const targetNorm = normalizedMenuName(normalized);
+      let cat = store.categories.find((c) => normalizedMenuName(c.name) === targetNorm);
       if (!cat) {
         cat = {
           id: randomUUID(),
@@ -1985,21 +2028,28 @@ export async function handleMockApiRequest(
           active: true,
         };
         store.categories.push(cat);
-      } else if (!cat.active) {
-        cat.active = true;
+      } else {
+        if (!cat.active) cat.active = true;
+        if (catNameAr && !cat.nameAr) cat.nameAr = catNameAr;
       }
       return cat;
     };
 
     for (const row of imp.items || []) {
-      let action = row.action;
+      let action = row.action === "create" ? "add" : row.action;
       if (body.autoApproveValid && action === "review") {
-        action = row.priceMinor != null ? (row.matchMenuItemId ? "update" : "create") : "ignore";
+        action = row.priceMinor != null ? (row.matchMenuItemId ? "update" : "add") : "ignore";
       }
-      if (action === "ignore" || row.priceMinor == null) continue;
+      if (action === "ignore" || row.priceMinor == null) {
+        ignoredCount += 1;
+        continue;
+      }
       if (action === "deactivate" && row.matchMenuItemId) {
         const existing = store.menuItems.find((m) => m.id === row.matchMenuItemId);
-        if (existing) existing.active = false;
+        if (existing) {
+          existing.active = false;
+          deactivatedCount += 1;
+        }
         continue;
       }
       const cat = ensureCat(row.category, row.categoryAr || null);
@@ -2010,7 +2060,8 @@ export async function handleMockApiRequest(
           existing.category = cat.name;
           existing.name = row.name;
           if (row.nameAr) existing.nameAr = row.nameAr;
-          if (row.description !== undefined) existing.description = row.description;
+          if (row.description !== undefined && row.description !== null)
+            existing.description = row.description;
           existing.priceMinor = Number(row.priceMinor);
           existing.currency = row.currency || store.pricing.currency;
           if (Array.isArray(row.variants) && row.variants.length) existing.variants = row.variants;
@@ -2022,19 +2073,21 @@ export async function handleMockApiRequest(
           continue;
         }
       }
-      // Create new item (or upsert by name+category)
+      // Create new item (or upsert by normalized name + category)
+      const rowNorm = normalizedMenuName(String(row.name || ""));
+      const catNorm = normalizedMenuName(cat.name);
       const dup = store.menuItems.find(
         (m) =>
-          m.name.trim().toLowerCase() ===
-          String(row.name || "")
-            .trim()
-            .toLowerCase(),
+          normalizedMenuName(m.name) === rowNorm &&
+          normalizedMenuName(m.category || "") === catNorm,
       );
       if (dup) {
         dup.categoryId = cat.id;
         dup.category = cat.name;
         dup.priceMinor = Number(row.priceMinor);
         if (row.nameAr) dup.nameAr = row.nameAr;
+        if (row.description) dup.description = row.description;
+        if (Array.isArray(row.variants) && row.variants.length) dup.variants = row.variants;
         dup.active = true;
         dup.version = (dup.version || 1) + 1;
         dup.updatedAt = nowIso;
@@ -2066,10 +2119,11 @@ export async function handleMockApiRequest(
     imp.confirmedBy = actor.id;
     imp.confirmedByName = actor.display_name;
     const summary = {
+      ...(imp.summary || {}),
       added: createdCount,
       updated: updatedCount,
-      ignored: 0,
-      deactivated: 0,
+      ignored: ignoredCount,
+      deactivated: deactivatedCount,
       appliedAt: nowIso,
       appliedBy: actor.id,
     };

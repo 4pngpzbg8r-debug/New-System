@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   CheckCheck,
   Download,
@@ -80,6 +80,8 @@ export function MenuView({
   const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
   const [deactivateTarget, setDeactivateTarget] = useState<any>(null);
   const [search, setSearch] = useState("");
+  const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
+  const editCardRef = useRef<HTMLDivElement | null>(null);
 
   // Inline recipe state when editing a menu item
   const [inventoryItems, setInventoryItems] = useState<any[]>(data.inventory || []);
@@ -183,7 +185,7 @@ export function MenuView({
         !((x.warnings || []).length > 0 || x.action === "review" || !x.reviewed)
       )
         return false;
-      if (draftFilter === "add" && x.action !== "add") return false;
+      if (draftFilter === "add" && x.action !== "add" && x.action !== "create") return false;
       if (draftFilter === "update" && x.action !== "update") return false;
       if (!q) return true;
       return `${x.name || ""} ${x.nameAr || ""} ${x.category || ""} ${x.categoryAr || ""}`
@@ -227,7 +229,7 @@ export function MenuView({
       {
         key: "newItems",
         label: text("newItems"),
-        rows: rows.filter((x: any) => x.action === "add"),
+        rows: rows.filter((x: any) => x.action === "add" || x.action === "create"),
       },
       {
         key: "updatedItems",
@@ -487,6 +489,49 @@ export function MenuView({
       variantsText: JSON.stringify(row.variants || [], null, 2),
       addonsText: JSON.stringify(row.addons || [], null, 2),
     });
+    setTimeout(() => {
+      editCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+  };
+
+  const quickUploadItemPhoto = async (item: any, chosenFile: File | null) => {
+    if (!chosenFile) return;
+    setPhotoUploadingId(item.id);
+    try {
+      const imageKey = await uploadMenuPhoto(chosenFile);
+      await api(`/api/public/menu/items/${item.id}`, {
+        method: "PUT",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({
+          expectedVersion: item.version,
+          item: {
+            categoryId: item.categoryId,
+            name: item.name,
+            nameAr: item.nameAr || null,
+            description: item.description || null,
+            priceMinor: Number(item.priceMinor),
+            currency: item.currency,
+            variants: item.variants || [],
+            addons: item.addons || [],
+            active: Boolean(item.active),
+            imageKey,
+          },
+        }),
+      });
+      await refresh();
+      notify(
+        lang === "ar" ? `تم تحديث صورة "${item.name}" بنجاح.` : `Updated photo for "${item.name}".`,
+        "success",
+      );
+    } catch (error: any) {
+      notify(
+        error?.message ||
+          (lang === "ar" ? "تعذر تحديث صورة المنتج." : "Could not update item photo."),
+        "error",
+      );
+    } finally {
+      setPhotoUploadingId(null);
+    }
   };
 
   const saveMenuItem = async (event: FormEvent) => {
@@ -684,7 +729,7 @@ export function MenuView({
     }
   };
 
-  const loadSuppliedPdf = async () => {
+  const loadSuppliedPdf = async (applyImmediately = false) => {
     setBusy(true);
     try {
       const token = await getAccessToken().catch(() => null);
@@ -702,7 +747,7 @@ export function MenuView({
       const supplied = new File([blob], "OUR NEW MENU.pdf", { type: "application/pdf" });
       setCurrency(currentCurrency);
       setBusy(false);
-      await importFileAsDraft(supplied, false);
+      await importFileAsDraft(supplied, applyImmediately);
     } catch (error: any) {
       setBusy(false);
       notify(error.message || text("error"), "error");
@@ -1209,19 +1254,30 @@ export function MenuView({
           </SectionTitle>
           <Alert kind="info">
             {lang === "ar"
-              ? "يدعم الاستيراد ملفات PDF (بما في ذلك استخراج الأعمدة وOCR العربي/الإنجليزي) وملفات Excel (.xlsx / .xls / .csv). يتم إنشاء مسودة مراجعة آمنة قبل أي تغيير في المنيو الحي."
-              : "Supports PDF (column-aware layout + Arabic/English OCR) and Excel (.xlsx / .xls / .csv). A safe review draft is created first without altering historical orders."}
+              ? "يدعم الاستيراد ملفات PDF (النصية أو المصورة باستخدام القراءة الذكية للغات العربية والإنجليزية) وملفات Excel (.xlsx / .xls / .csv). يمكنك التطبيق مباشرة على المنيو الحي أو إنشاء مسودة مراجعة أولاً."
+              : "Supports PDF (digital text or scanned/graphic menus via AI Vision OCR for Arabic & English) and Excel (.xlsx / .xls / .csv). Apply directly to the live menu or create a review draft first."}
           </Alert>
           <form className="import-form" onSubmit={upload}>
-            <Button
-              type="button"
-              kind="secondary"
-              loading={busy}
-              onClick={() => void loadSuppliedPdf()}
-            >
-              <Download size={16} />
-              {lang === "ar" ? "استيراد منيو PDF المرفق الآن" : "Import Supplied PDF Menu"}
-            </Button>
+            <div className="inline-actions" style={{ flexWrap: "wrap" }}>
+              <Button
+                type="button"
+                kind="secondary"
+                loading={busy}
+                onClick={() => void loadSuppliedPdf(true)}
+              >
+                <CheckCheck size={16} />
+                {lang === "ar" ? "استيراد وتطبيق منيو PDF المرفق" : "Import & Apply Supplied PDF"}
+              </Button>
+              <Button
+                type="button"
+                kind="quiet"
+                loading={busy}
+                onClick={() => void loadSuppliedPdf(false)}
+              >
+                <Download size={16} />
+                {lang === "ar" ? "مسودة مراجعة PDF المرفق" : "Review Supplied PDF Draft"}
+              </Button>
+            </div>
             <Field
               label={
                 lang === "ar"
@@ -1472,7 +1528,7 @@ export function MenuView({
                   <strong>{text("importSummary")}</strong>
                   <p>
                     {lang === "ar" ? "إضافات" : "Adds"}:{" "}
-                    {draft.items.filter((x: any) => x.action === "add").length} ·{" "}
+                    {draft.items.filter((x: any) => x.action === "add" || x.action === "create").length} ·{" "}
                     {lang === "ar" ? "تحديثات" : "updates"}:{" "}
                     {draft.items.filter((x: any) => x.action === "update").length} ·{" "}
                     {lang === "ar" ? "تعطيل" : "deactivations"}:{" "}
@@ -1536,6 +1592,7 @@ export function MenuView({
       )}
 
       {manager && editing && (
+        <div ref={editCardRef}>
         <Card className="form-card">
           <SectionTitle>
             {text("editMenuItem")}: {editing.name}
@@ -1805,6 +1862,7 @@ export function MenuView({
             </div>
           </div>
         </Card>
+        </div>
       )}
 
       <Card className="compact-table">
@@ -1874,12 +1932,46 @@ export function MenuView({
                     <td>{x.name}</td>
                     <td>{x.nameAr || "—"}</td>
                     <td>
-                      <img
-                        className={`menu-list-image ${isPaddedMenuPhoto(rowPhoto) ? "pp-menu-crop-thumb" : ""}`}
-                        src={rowPhoto || undefined}
-                        alt={x.name}
-                        loading="lazy"
-                      />
+                      <div className="inline-actions" style={{ gap: 6, flexWrap: "nowrap" }}>
+                        <img
+                          className={`menu-list-image ${isPaddedMenuPhoto(rowPhoto) ? "pp-menu-crop-thumb" : ""}`}
+                          src={rowPhoto || undefined}
+                          alt={x.name}
+                          loading="lazy"
+                        />
+                        {manager && (
+                          <label
+                            title={lang === "ar" ? "تغيير الصورة" : "Change photo"}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: 30,
+                              height: 30,
+                              borderRadius: 8,
+                              border: "1px solid var(--border)",
+                              background: "var(--surface-2)",
+                              color: "var(--ink)",
+                              cursor: photoUploadingId === x.id ? "wait" : "pointer",
+                              opacity: photoUploadingId === x.id ? 0.55 : 1,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <ImagePlus size={14} />
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              style={{ display: "none" }}
+                              disabled={photoUploadingId === x.id}
+                              onChange={(e) => {
+                                const picked = e.target.files?.[0] || null;
+                                e.currentTarget.value = "";
+                                void quickUploadItemPhoto(x, picked);
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
                     </td>
                     <td>{formatMoney(x.priceMinor, x.currency, lang)}</td>
                     <td>
@@ -1929,7 +2021,7 @@ function ReviewRow({
   busy: boolean;
   onSave: (data: FormData) => void;
 }) {
-  const [action, setAction] = useState(row.action);
+  const [action, setAction] = useState(row.action === "create" ? "add" : row.action);
   const [ack, setAck] = useState(Boolean(row.warningsAcknowledged) || !row.warnings?.length);
   const [currency, setCurrency] = useState(row.currency || currencyDefault);
   const [price, setPrice] = useState(
@@ -1945,6 +2037,24 @@ function ReviewRow({
   const [match, setMatch] = useState(row.matchMenuItemId || "");
   const [variants, setVariants] = useState(JSON.stringify(row.variants || [], null, 2));
   const [addons, setAddons] = useState(JSON.stringify(row.addons || [], null, 2));
+  useEffect(() => {
+    setAction(row.action === "create" ? "add" : row.action);
+    setAck(Boolean(row.warningsAcknowledged) || !row.warnings?.length);
+    setCurrency(row.currency || currencyDefault);
+    setPrice(
+      row.priceMinor === null || row.priceMinor === undefined
+        ? ""
+        : moneyMajorString(Number(row.priceMinor), row.currency || currencyDefault),
+    );
+    setName(row.name || "");
+    setNameAr(row.nameAr || "");
+    setCategory(row.category || "");
+    setCategoryAr(row.categoryAr || "");
+    setDescription(row.description || "");
+    setMatch(row.matchMenuItemId || "");
+    setVariants(JSON.stringify(row.variants || [], null, 2));
+    setAddons(JSON.stringify(row.addons || [], null, 2));
+  }, [row.id, row.version, currencyDefault]);
   const warnings = (row.warnings || []).map((warning: string) => warning.replaceAll("_", " "));
 
   return (

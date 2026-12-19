@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 // Object storage helpers: uploads land in the project's private media bucket
 // (public buckets are blocked in this workspace); images are streamed back
 // through the /api/public/media/* server route.
@@ -19,6 +23,21 @@ export interface LocalMediaEntry {
   contentType: string;
 }
 
+const SAFE_MEDIA_KEY = /^playpause\/(?:menu|inventory|membership)\/[A-Za-z0-9._-]+$/i;
+
+function mediaDiskPath(imageKey: string): string | null {
+  if (!SAFE_MEDIA_KEY.test(imageKey) || imageKey.includes("..")) return null;
+  return join(tmpdir(), "playpause-media", imageKey.replace(/\//g, "__"));
+}
+
+function inferMimeFromKey(imageKey: string): string {
+  const lower = imageKey.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  return "application/octet-stream";
+}
+
 const globalMedia = globalThis as typeof globalThis & {
   __playpauseLocalMedia?: Map<string, LocalMediaEntry>;
 };
@@ -37,8 +56,30 @@ export function saveLocalMedia(imageKey: string, bytes: Uint8Array, contentType:
     if (oldestKey) store.delete(oldestKey);
   }
   store.set(imageKey, { bytes, contentType });
+  try {
+    const diskPath = mediaDiskPath(imageKey);
+    if (diskPath) {
+      mkdirSync(join(tmpdir(), "playpause-media"), { recursive: true });
+      writeFileSync(diskPath, bytes);
+    }
+  } catch {
+    // Non-fatal in read-only runtimes.
+  }
 }
 
 export function getLocalMedia(imageKey: string): LocalMediaEntry | null {
-  return localMediaStore().get(imageKey) || null;
+  const cached = localMediaStore().get(imageKey);
+  if (cached) return cached;
+  try {
+    const diskPath = mediaDiskPath(imageKey);
+    if (diskPath && existsSync(diskPath)) {
+      const bytes = new Uint8Array(readFileSync(diskPath));
+      const entry = { bytes, contentType: inferMimeFromKey(imageKey) };
+      localMediaStore().set(imageKey, entry);
+      return entry;
+    }
+  } catch {
+    // Non-fatal in read-only runtimes.
+  }
+  return null;
 }

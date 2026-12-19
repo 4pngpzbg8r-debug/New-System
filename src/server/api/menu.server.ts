@@ -818,8 +818,17 @@ register.post("/api/menu/imports", manager, async (req, res, next) => {
           textExtractor: "xlsx-sheet",
         };
       } else {
-        extracted = await extractMenuDocument(file.buffer, file.plainText, req.body.text);
-        textCandidates = parseMenuText(extracted.text, currencyCheck.data);
+        const doc = await extractMenuDocument(
+          file.buffer,
+          file.plainText,
+          req.body.text,
+          currencyCheck.data,
+        );
+        extracted = doc;
+        textCandidates =
+          doc.candidates && doc.candidates.length > 0
+            ? doc.candidates
+            : parseMenuText(doc.text, currencyCheck.data);
       }
     } catch (error: any) {
       parseError = error;
