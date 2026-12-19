@@ -103,15 +103,19 @@ routes.push({
   pattern: "/api/customers",
   handler: async ({ request }) => {
     await requireUser(request, ["management", "kids_cashier"]);
-    const term = (new URL(request.url).searchParams.get("q") || "").trim().slice(0, 100);
-    const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-    const customers = await rows(
-      term
-        ? "SELECT id,name,phone,email,created_at,updated_at FROM customers WHERE name ILIKE ? OR phone ILIKE ? OR email ILIKE ? ORDER BY updated_at DESC LIMIT 100"
-        : "SELECT id,name,phone,email,created_at,updated_at FROM customers ORDER BY updated_at DESC LIMIT 100",
-      term ? [like, like, like] : [],
-    );
-    return json({ customers });
+    try {
+      const term = (new URL(request.url).searchParams.get("q") || "").trim().slice(0, 100);
+      const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+      const customers = await rows(
+        term
+          ? "SELECT id,name,phone,email,created_at,updated_at FROM customers WHERE name ILIKE ? OR phone ILIKE ? OR email ILIKE ? ORDER BY updated_at DESC LIMIT 100"
+          : "SELECT id,name,phone,email,created_at,updated_at FROM customers ORDER BY updated_at DESC LIMIT 100",
+        term ? [like, like, like] : [],
+      );
+      return json({ customers });
+    } catch (error) {
+      throw error;
+    }
   },
 });
 
@@ -186,39 +190,43 @@ routes.push({
   pattern: "/api/memberships",
   handler: async ({ request }) => {
     await requireUser(request, ["management", "kids_cashier"]);
-    const term = (new URL(request.url).searchParams.get("q") || "").trim().slice(0, 100);
-    const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-    const enabled = await membershipEnabled({ first });
-    const plans = await rows(
-      "SELECT id,name,description,price_minor,currency,validity_days,discount_percent,covered_children,usage_limit,active,version FROM membership_plans ORDER BY active DESC,name LIMIT 100",
-    );
-    const memberships = await rows(
-      `SELECT m.id,m.customer_id,c.name AS customer_name,c.phone AS customer_phone,m.child_name,m.child_age,m.member_code,m.photo_key,m.plan_id,p.name AS plan_name,m.previous_membership_id,m.starts_at,m.expires_at,m.status,m.uses_count,p.usage_limit,m.plan_snapshot,COALESCE(mv.version,1) AS version
-     FROM memberships m
-     JOIN customers c ON c.id=m.customer_id
-     JOIN membership_plans p ON p.id=m.plan_id
-     LEFT JOIN membership_versions mv ON mv.membership_id=m.id
-     ${term ? "WHERE (m.member_code ILIKE ? OR m.child_name ILIKE ? OR c.name ILIKE ? OR c.phone ILIKE ?)" : ""}
-     ORDER BY m.created_at DESC LIMIT 250`,
-      term ? [like, like, like, like] : [],
-    );
-    return json({
-      enabled,
-      plans: plans.map((x: any) => ({
-        id: x.id,
-        name: x.name,
-        description: x.description,
-        priceMinor: Number(x.price_minor),
-        currency: x.currency,
-        validityDays: Number(x.validity_days),
-        discountPercent: Number(x.discount_percent),
-        coveredChildren: Number(x.covered_children),
-        usageLimit: x.usage_limit === null ? null : Number(x.usage_limit),
-        active: Boolean(x.active),
-        version: Number(x.version),
-      })),
-      memberships: memberships.map(membershipView),
-    });
+    try {
+      const term = (new URL(request.url).searchParams.get("q") || "").trim().slice(0, 100);
+      const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+      const enabled = await membershipEnabled({ first });
+      const plans = await rows(
+        "SELECT id,name,description,price_minor,currency,validity_days,discount_percent,covered_children,usage_limit,active,version FROM membership_plans ORDER BY active DESC,name LIMIT 100",
+      );
+      const memberships = await rows(
+        `SELECT m.id,m.customer_id,c.name AS customer_name,c.phone AS customer_phone,m.child_name,m.child_age,m.member_code,m.photo_key,m.plan_id,p.name AS plan_name,m.previous_membership_id,m.starts_at,m.expires_at,m.status,m.uses_count,p.usage_limit,m.plan_snapshot,COALESCE(mv.version,1) AS version
+       FROM memberships m
+       JOIN customers c ON c.id=m.customer_id
+       JOIN membership_plans p ON p.id=m.plan_id
+       LEFT JOIN membership_versions mv ON mv.membership_id=m.id
+       ${term ? "WHERE (m.member_code ILIKE ? OR m.child_name ILIKE ? OR c.name ILIKE ? OR c.phone ILIKE ?)" : ""}
+       ORDER BY m.created_at DESC LIMIT 250`,
+        term ? [like, like, like, like] : [],
+      );
+      return json({
+        enabled,
+        plans: plans.map((x: any) => ({
+          id: x.id,
+          name: x.name,
+          description: x.description,
+          priceMinor: Number(x.price_minor),
+          currency: x.currency,
+          validityDays: Number(x.validity_days),
+          discountPercent: Number(x.discount_percent),
+          coveredChildren: Number(x.covered_children),
+          usageLimit: x.usage_limit === null ? null : Number(x.usage_limit),
+          active: Boolean(x.active),
+          version: Number(x.version),
+        })),
+        memberships: memberships.map(membershipView),
+      });
+    } catch (error) {
+      throw error;
+    }
   },
 });
 

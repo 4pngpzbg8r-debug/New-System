@@ -14,9 +14,8 @@ import {
   User,
   UserPlus,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import { brandAssets } from "./assets.js";
-import { requestPasswordReset } from "./authBridge.js";
+import { requestMobileOtp, requestPasswordReset, verifyMobileOtp } from "./authBridge.js";
 import type { Language } from "./i18n.js";
 import type { NoticeType } from "./types.js";
 import { Alert } from "./components.js";
@@ -162,10 +161,9 @@ export function LoginView({
     setMobileBusy(true);
     setMobileNotice(null);
     try {
-      const { error } = await supabase.auth.signInWithOtp({ phone });
-      if (error) throw error;
+      const res = await requestMobileOtp(phone);
       setMobileStep("otp");
-      setMobileNotice({ kind: "success", message: `Verification code sent to ${phone}.` });
+      setMobileNotice({ kind: "success", message: `Verification code sent to ${res.phone || phone}.` });
     } catch (error: unknown) {
       const message =
         error instanceof Error
@@ -188,8 +186,7 @@ export function LoginView({
     setMobileBusy(true);
     setMobileNotice(null);
     try {
-      const { error } = await supabase.auth.verifyOtp({ phone, token, type: "sms" });
-      if (error) throw error;
+      await verifyMobileOtp(phone, token);
       notify("Signed in securely.", "success");
       await onIdentityLoaded();
     } catch (error: unknown) {

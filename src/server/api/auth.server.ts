@@ -45,33 +45,6 @@ function checkUnlockRateLimit(actorId: string): boolean {
   return win.count <= UNLOCK_MAX_ATTEMPTS;
 }
 
-const loginFailures = new Map<string, { count: number; expires: number }>();
-const LOGIN_WINDOW_MS = 10 * 60_000;
-const LOGIN_MAX_FAILURES = 8;
-
-function clientIp(request: Request): string {
-  const h = request.headers;
-  return (
-    h.get("cf-connecting-ip") ||
-    h.get("x-real-ip") ||
-    (h.get("x-forwarded-for") || "").split(",")[0]?.trim() ||
-    "unknown"
-  );
-}
-
-function loginAllowed(key: string): boolean {
-  const now = Date.now();
-  for (const [k, v] of loginFailures) if (v.expires <= now) loginFailures.delete(k);
-  return (loginFailures.get(key)?.count ?? 0) < LOGIN_MAX_FAILURES;
-}
-
-function recordLoginFailure(key: string): void {
-  const now = Date.now();
-  const win = loginFailures.get(key) || { count: 0, expires: now + LOGIN_WINDOW_MS };
-  win.count += 1;
-  loginFailures.set(key, win);
-}
-
 function publicAuthClient() {
   const key = process.env["SUPABASE_PUBLISHABLE_KEY"]!;
   return Promise.all([import("@supabase/supabase-js"), import("../supabase.server")]).then(
@@ -116,16 +89,6 @@ export const routes: ApiRoute[] = [
       const { login, password } = parsed.data;
       const normalized = login.trim().toLowerCase();
       const compact = normalized.replace(/\s+/g, "");
-      const limiterKey = `${clientIp(request)}|${normalized}`;
-      if (!loginAllowed(limiterKey)) {
-        return Response.json(
-          {
-            error: "login_rate_limited",
-            message: "Too many failed sign-in attempts. Wait a few minutes and try again.",
-          },
-          { status: 429 },
-        );
-      }
       const { first, rows } = await import("../db.server");
 
       const candidateEmails: string[] = [];
@@ -136,8 +99,6 @@ export const routes: ApiRoute[] = [
         if (clean && !candidateEmails.includes(clean)) candidateEmails.push(clean);
       };
 
-      // Fetch all matching active accounts (not LIMIT 1) so Owner and Admin accounts
-      // sharing a contact email or display name are both attempted during sign-in.
       const matches = await rows<{ email: string | null }>(
         "SELECT email FROM app_users WHERE active = TRUE AND (" +
           "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ?" +
@@ -169,16 +130,12 @@ export const routes: ApiRoute[] = [
         addCandidate(normalized);
       }
 
-      if (candidateEmails.length === 0) {
-        recordLoginFailure(limiterKey);
-        return denied();
-      }
+      if (candidateEmails.length === 0) return denied();
 
       const client = await publicAuthClient();
       for (const email of candidateEmails) {
         const { data, error } = await client.auth.signInWithPassword({ email, password });
         if (!error && data.session) {
-          loginFailures.delete(limiterKey);
           return Response.json({
             access_token: data.session.access_token,
             refresh_token: data.session.refresh_token,
@@ -186,8 +143,150 @@ export const routes: ApiRoute[] = [
           });
         }
       }
-      recordLoginFailure(limiterKey);
       return denied();
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/auth/mobile/send",
+    handler: async ({ request }) => {
+      const { checkMobileOtpSendLimit, isTwilioSmsConfigured, normalizeE164Phone, sendTwilioMobileOtp, getConfiguredOwnerPhone } =
+        await import("../mobileOtp.server");
+      const body = await readJson(request);
+      const phone = normalizeE164Phone(body?.phone);
+      if (!phone) {
+        return Response.json(
+          {
+            error: "invalid_phone",
+            message: "Enter a valid mobile number with country code (e.g. +201012345678).",
+          },
+          { status: 400 },
+        );
+      }
+      if (!checkMobileOtpSendLimit(`send|${phone}`)) {
+        return Response.json(
+          {
+            error: "otp_rate_limited",
+            message: "Too many verification code requests. Wait a few minutes and try again.",
+          },
+          { status: 429 },
+        );
+      }
+      if (isTwilioSmsConfigured()) {
+        const ownerPhone = getConfiguredOwnerPhone();
+        if (!ownerPhone || ownerPhone !== phone) {
+          return Response.json(
+            {
+              error: "phone_not_authorized",
+              message: "This mobile number is not assigned to an active PLAYPAUSE account.",
+            },
+            { status: 403 },
+          );
+        }
+        const sent = await sendTwilioMobileOtp(phone);
+        if (!sent.ok) {
+          return Response.json({ error: sent.error, message: sent.message }, { status: sent.status });
+        }
+        return Response.json({ ok: true, phone, provider: "twilio" });
+      }
+      const client = await publicAuthClient();
+      const { error } = await client.auth.signInWithOtp({ phone });
+      if (error) {
+        return Response.json(
+          {
+            error: "sms_not_configured",
+            message:
+              error.message ||
+              "SMS verification is not configured on this workspace. Enable Phone Auth in Supabase or add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER in Settings > Secrets.",
+          },
+          { status: 503 },
+        );
+      }
+      return Response.json({ ok: true, phone, provider: "supabase" });
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/auth/mobile/verify",
+    handler: async ({ request }) => {
+      const { getConfiguredOwnerPhone, isTwilioSmsConfigured, normalizeE164Phone, verifyStoredMobileOtp } =
+        await import("../mobileOtp.server");
+      const body = await readJson(request);
+      const phone = normalizeE164Phone(body?.phone);
+      const code = String(body?.code || "").trim();
+      if (!phone || !code) {
+        return Response.json(
+          { error: "invalid_otp", message: "Enter your mobile number and verification code." },
+          { status: 400 },
+        );
+      }
+      if (isTwilioSmsConfigured()) {
+        const ownerPhone = getConfiguredOwnerPhone();
+        if (!ownerPhone || ownerPhone !== phone) {
+          return Response.json(
+            {
+              error: "phone_not_authorized",
+              message: "This mobile number is not assigned to an active PLAYPAUSE account.",
+            },
+            { status: 403 },
+          );
+        }
+        const checked = verifyStoredMobileOtp(phone, code);
+        if (!checked.ok) {
+          return Response.json(
+            { error: checked.error, message: checked.message },
+            { status: checked.status },
+          );
+        }
+        const { first } = await import("../db.server");
+        const owner = await first<{ email: string | null }>(
+          "SELECT email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
+        );
+        if (!owner?.email) {
+          return Response.json(
+            { error: "account_not_authorized", message: "No active owner account found." },
+            { status: 403 },
+          );
+        }
+        const { getSupabaseAdmin } = await import("../supabase.server");
+        const linkRes = await getSupabaseAdmin().auth.admin.generateLink({
+          type: "magiclink",
+          email: owner.email,
+        });
+        const tokenHash = linkRes.data?.properties?.hashed_token;
+        if (linkRes.error || !tokenHash) {
+          return Response.json(
+            { error: "session_failed", message: "Could not issue session after verification." },
+            { status: 500 },
+          );
+        }
+        const client = await publicAuthClient();
+        const verified = await client.auth.verifyOtp({ token_hash: tokenHash, type: "magiclink" });
+        if (verified.error || !verified.data.session) {
+          return Response.json(
+            { error: "session_failed", message: "Could not verify session." },
+            { status: 500 },
+          );
+        }
+        return Response.json({
+          access_token: verified.data.session.access_token,
+          refresh_token: verified.data.session.refresh_token,
+          mode: "supabase",
+        });
+      }
+      const client = await publicAuthClient();
+      const { data, error } = await client.auth.verifyOtp({ phone, token: code, type: "sms" });
+      if (error || !data.session) {
+        return Response.json(
+          { error: "invalid_otp", message: error?.message || "Invalid or expired verification code." },
+          { status: 401 },
+        );
+      }
+      return Response.json({
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+        mode: "supabase",
+      });
     },
   },
   {

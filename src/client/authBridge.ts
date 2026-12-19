@@ -129,6 +129,18 @@ export async function setupOwnerAccount(username: string, displayName: string, p
   await signInWithUsername(username, password);
 }
 
+export async function requestMobileOtp(phone: string): Promise<{ ok: true; phone: string }> {
+  return postJson("/api/public/auth/mobile/send", { phone });
+}
+
+export async function verifyMobileOtp(
+  phone: string,
+  code: string,
+): Promise<"supabase" | "standalone"> {
+  const tokens = await postJson("/api/public/auth/mobile/verify", { phone, code });
+  return applyAuthTokens(tokens);
+}
+
 export async function signUpAccount(email: string, password: string, fullName: string) {
   return supabase.auth.signUp({
     email,

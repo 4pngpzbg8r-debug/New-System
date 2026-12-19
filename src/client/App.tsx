@@ -3,7 +3,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  Suspense,
   useRef,
   useState,
   type ErrorInfo,
@@ -81,7 +80,6 @@ import {
   MessagesView,
   SettingsView,
   MessengerWidget,
-  prefetchViews,
 } from "./views.js";
 
 class WorkspaceErrorBoundary extends Component<
@@ -887,7 +885,6 @@ export function App() {
 
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     window.addEventListener("focus", handleVisibilityOrFocus);
-    window.addEventListener("online", handleVisibilityOrFocus);
 
     // Continuous visibility-aware server sync (10s in standalone/WS-fallback mode, 45s heartbeat when WS is live)
     let tickCount = 0;
@@ -910,7 +907,6 @@ export function App() {
       window.clearInterval(syncHeartbeat);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("focus", handleVisibilityOrFocus);
-      window.removeEventListener("online", handleVisibilityOrFocus);
       if (reloadTimer.current !== null) {
         window.clearTimeout(reloadTimer.current);
         reloadTimer.current = null;
@@ -942,10 +938,6 @@ export function App() {
   useEffect(() => {
     if (auth === "ready") void refresh();
   }, [auth, refresh]);
-
-  useEffect(() => {
-    if (auth === "ready") prefetchViews();
-  }, [auth]);
 
   useEffect(() => {
     if (auth !== "ready" || !me || !["management", "kids_cashier"].includes(me.role)) return;
@@ -1874,9 +1866,7 @@ export function App() {
         <main className="main-panel">
           <div className="workspace-content">
             <WorkspaceErrorBoundary key={page} lang={lang}>
-              <Suspense fallback={<div className="workspace-loading" aria-busy="true" />}>
-                {content}
-              </Suspense>
+              {content}
             </WorkspaceErrorBoundary>
           </div>
         </main>

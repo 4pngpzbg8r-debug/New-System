@@ -218,16 +218,8 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
   }, [data.bootstrap?.dashboardSummary?.cafeOverview?.openOrders, data.orders]);
 
   useEffect(() => {
-    // Skip re-renders while the tab is hidden; catch up instantly when it is shown again.
-    const tick = () => {
-      if (!document.hidden) setNow(Date.now());
-    };
-    const timer = window.setInterval(tick, 1000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Gentle once-per-ticket overtime audio alarm when a live ticket crosses expiration

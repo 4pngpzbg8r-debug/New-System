@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,6 +24,14 @@ import {
   verifyPassword,
   verifyStandaloneToken,
 } from "@/server/oauth.server";
+import {
+  checkMobileOtpSendLimit,
+  getConfiguredOwnerPhone,
+  isTwilioSmsConfigured,
+  normalizeE164Phone,
+  sendTwilioMobileOtp,
+  verifyStoredMobileOtp,
+} from "@/server/mobileOtp.server";
 import {
   OWNER_ONLY_PERMISSIONS,
   parseCustomPermissions,
@@ -115,15 +123,13 @@ function createInitialStore(): MockStore {
   const catDessert = randomUUID();
   const catSnacks = randomUUID();
 
-  // No built-in credentials: set PLAYPAUSE_OWNER_PASSWORD / PLAYPAUSE_ADMIN_PASSWORD, or a
-  // random one-time password is generated and printed to the server console (dev/test only).
+  // Pre-hashed with scrypt; override anytime via PLAYPAUSE_OWNER_PASSWORD / PLAYPAUSE_ADMIN_PASSWORD.
   const ownerPassEnv = process.env["PLAYPAUSE_OWNER_PASSWORD"]?.trim();
   const adminPassEnv = process.env["PLAYPAUSE_ADMIN_PASSWORD"]?.trim();
-  const generated = (label: string) => {
-    const value = randomBytes(12).toString("base64url");
-    console.warn(`[mock] generated one-time ${label} password: ${value}`);
-    return value;
-  };
+  const DEFAULT_OWNER_HASH =
+    "scrypt$7f3a9c12e4b80d61a2c5f09e83b74d1a$3dc6aeb96bd99f945fee733d9edd469879d578646c553d2aaf94f34022d128e4";
+  const DEFAULT_ADMIN_HASH =
+    "scrypt$4c8e1b90f2a75d38c6e0a4b197d2f5e3$197c5eb392a4a118b890d8f6d30c2c45f6ab911f650a379d5f54f0d9a44ba829";
 
   const ownerUser: MockUser = {
     id: "owner-waelyoussef",
@@ -134,21 +140,21 @@ function createInitialStore(): MockStore {
     role: "management",
     active: true,
     isOwner: true,
-    passwordHash: hashPassword(ownerPassEnv || generated("owner")),
+    passwordHash: ownerPassEnv ? hashPassword(ownerPassEnv) : DEFAULT_OWNER_HASH,
     sessionVersion: 1,
     createdAt: now,
   };
 
   const adminUser: MockUser = {
     id: "admin-drwael",
-    email: "waelyoussef.com@gmail.com",
+    email: "dr.wael@users.playpause.app",
     username: "dr.wael",
-    name: "Wael Youssef",
-    display_name: "Wael Youssef",
+    name: "Dr. Wael",
+    display_name: "Dr. Wael",
     role: "management",
     active: true,
     isOwner: false,
-    passwordHash: hashPassword(adminPassEnv || generated("admin")),
+    passwordHash: adminPassEnv ? hashPassword(adminPassEnv) : DEFAULT_ADMIN_HASH,
     sessionVersion: 1,
     createdAt: now,
   };
@@ -933,8 +939,6 @@ export async function handleMockApiRequest(
       .toLowerCase();
     const compactLogin = login.replace(/\s+/g, "");
     const password = String(body?.password || "");
-    // Check every active candidate matching the username, email, or display name so
-    // Owner and Admin accounts sharing an email or display name resolve by password hash.
     const candidates = store.users.filter(
       (u) =>
         u.active &&
@@ -950,6 +954,104 @@ export async function handleMockApiRequest(
         401,
       );
     const session = issueStandaloneSession(store, user);
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    headers.append(
+      "Set-Cookie",
+      serializeCookie(STANDALONE_SESSION_COOKIE, session.access_token, {
+        path: "/",
+        maxAge: 7 * 24 * 60 * 60,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None",
+      }),
+    );
+    return new Response(JSON.stringify(session), { status: 200, headers });
+  }
+
+  if (method === "POST" && path === "/api/auth/mobile/send") {
+    const body = await readJson(request);
+    const phone = normalizeE164Phone(body?.phone);
+    if (!phone) {
+      return json(
+        {
+          error: "invalid_phone",
+          message: "Enter a valid mobile number with country code (e.g. +201012345678).",
+        },
+        400,
+      );
+    }
+    if (!isTwilioSmsConfigured()) {
+      return json(
+        {
+          error: "sms_not_configured",
+          message:
+            "Mobile SMS verification is not configured yet. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER in Settings > Secrets, or sign in with your username and password.",
+        },
+        503,
+      );
+    }
+    const ownerPhone = getConfiguredOwnerPhone();
+    if (!ownerPhone || ownerPhone !== phone) {
+      return json(
+        {
+          error: "phone_not_authorized",
+          message:
+            "This mobile number is not assigned to an active PLAYPAUSE account. Set PLAYPAUSE_OWNER_PHONE in Settings > Secrets.",
+        },
+        403,
+      );
+    }
+    if (!checkMobileOtpSendLimit(`send|${phone}`)) {
+      return json(
+        {
+          error: "otp_rate_limited",
+          message: "Too many verification code requests. Wait a few minutes and try again.",
+        },
+        429,
+      );
+    }
+    const sent = await sendTwilioMobileOtp(phone);
+    if (!sent.ok) {
+      return json({ error: sent.error, message: sent.message }, sent.status);
+    }
+    return json({ ok: true, phone });
+  }
+
+  if (method === "POST" && path === "/api/auth/mobile/verify") {
+    const body = await readJson(request);
+    const phone = normalizeE164Phone(body?.phone);
+    const code = String(body?.code || "").trim();
+    if (!phone) {
+      return json(
+        {
+          error: "invalid_phone",
+          message: "Enter a valid mobile number with country code (e.g. +201012345678).",
+        },
+        400,
+      );
+    }
+    const ownerPhone = getConfiguredOwnerPhone();
+    if (!ownerPhone || ownerPhone !== phone) {
+      return json(
+        {
+          error: "phone_not_authorized",
+          message: "This mobile number is not assigned to an active PLAYPAUSE account.",
+        },
+        403,
+      );
+    }
+    const verified = verifyStoredMobileOtp(phone, code);
+    if (!verified.ok) {
+      return json({ error: verified.error, message: verified.message }, verified.status);
+    }
+    const owner = store.users.find((u) => u.active && u.isOwner);
+    if (!owner) {
+      return json({ error: "account_not_authorized", message: "No active owner account." }, 403);
+    }
+    const session = issueStandaloneSession(store, owner);
     const headers = new Headers({
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
@@ -2652,9 +2754,7 @@ export async function handleMockApiRequest(
         unitMinor,
         lineMinor: unitMinor * qty,
         modifiers: [
-          resolvedVariant
-            ? { type: "variant", name: resolvedVariant, priceMinor: variantExtra }
-            : null,
+          resolvedVariant ? { type: "variant", name: resolvedVariant, priceMinor: variantExtra } : null,
           ...addonsList.map((a: string) => ({
             type: "addon",
             name: a,
@@ -2690,10 +2790,7 @@ export async function handleMockApiRequest(
       return json({ error: "cafe_shift_required", message: "Open a Café shift first." }, 409);
     const body = await readJson(request);
     if (!Array.isArray(body.items) || body.items.length === 0) {
-      return json(
-        { error: "invalid_order", message: "Order must include at least one item." },
-        400,
-      );
+      return json({ error: "invalid_order", message: "Order must include at least one item." }, 400);
     }
     const table =
       body.tableId !== undefined && body.tableId !== null
@@ -2771,10 +2868,7 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        {
-          error: "order_not_editable",
-          message: "Only an active, unsettled invoice can be changed.",
-        },
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be changed." },
         409,
       );
     }
@@ -2820,10 +2914,7 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        {
-          error: "order_not_editable",
-          message: "Only an active, unsettled invoice can be edited.",
-        },
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
         409,
       );
     }
@@ -2878,10 +2969,7 @@ export async function handleMockApiRequest(
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order || !activeCafeOrderStates.includes(order.status)) {
       return json(
-        {
-          error: "order_not_editable",
-          message: "Only an active, unsettled invoice can be edited.",
-        },
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be edited." },
         409,
       );
     }
