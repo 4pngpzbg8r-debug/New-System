@@ -161,7 +161,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   let response: Response;
   try {
     response = await fetch(path, request);
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("aborted")) {
+      throw new ApiError(499, "request_aborted", "Request was aborted.");
+    }
     if (!storageKey || !isRepeatableBody(options.body) || !(error instanceof TypeError))
       throw error;
     // A network failure can arrive after the transaction committed; retry once with the same key.

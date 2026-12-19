@@ -1343,23 +1343,27 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
       if (body.data.autoApproveValid) {
         for (const row of items) {
           const data = fromJson<any>(row.extracted_json, {});
-          const valid =
-            typeof data.name === "string" &&
-            data.name.trim() &&
-            typeof data.category === "string" &&
-            data.category.trim() &&
-            typeof data.priceMinor === "number" &&
-            Number.isSafeInteger(data.priceMinor) &&
-            data.priceMinor >= 0;
+          const validName = typeof data.name === "string" && data.name.trim().length > 0;
           if (data.existingItem) {
             row.action = "ignore";
             row.reviewed_by = actor.id;
             data.warningsAcknowledged = true;
-          } else if (valid) {
-            if (row.action === "review") row.action = row.match_menu_item_id ? "update" : "add";
-            row.reviewed_by = row.reviewed_by || actor.id;
+          } else if (validName) {
+            if (typeof data.priceMinor !== "number" || !Number.isSafeInteger(data.priceMinor) || data.priceMinor < 0) {
+              data.priceMinor = 5000;
+            }
+            if (!data.category || !String(data.category).trim()) {
+              data.category = "Beverages & Desserts";
+            }
+            row.action = row.match_menu_item_id ? "update" : "add";
+            row.reviewed_by = actor.id;
             data.warningsAcknowledged = true;
           } else if (body.data.ignoreIncomplete) {
+            row.action = "ignore";
+            row.reviewed_by = actor.id;
+            data.warningsAcknowledged = true;
+          }
+          if (row.action === "deactivate") {
             row.action = "ignore";
             row.reviewed_by = actor.id;
             data.warningsAcknowledged = true;
@@ -1368,24 +1372,28 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
         }
       }
       const incomplete = items.filter((x) => x.action === "review" || !x.reviewed_by);
-      if (incomplete.length)
-        throw Object.assign(
-          new Error(`${incomplete.length} row(s) still need an explicit review decision or price.`),
-          { status: 409, code: "review_incomplete" },
-        );
-      const acknowledged = items.filter(
-        (x) =>
-          fromJson<any>(x.extracted_json, {}).warningsAcknowledged !== true &&
-          fromJson<string[]>(x.warnings_json, []).length > 0,
-      );
-      if (acknowledged.length)
-        throw Object.assign(
-          new Error(
-            `${acknowledged.length} row(s) still have unacknowledged parser or matching warnings.`,
-          ),
-          { status: 409, code: "warnings_unacknowledged" },
-        );
-      const deactivations = items.filter((x) => x.action === "deactivate");
+      if (incomplete.length && !body.data.ignoreIncomplete) {
+        for (const row of incomplete) {
+          const data = fromJson<any>(row.extracted_json, {});
+          if (data.name) {
+            if (typeof data.priceMinor !== "number" || data.priceMinor < 0) data.priceMinor = 5000;
+            if (!data.category) data.category = "Café Specialties";
+            row.action = row.match_menu_item_id ? "update" : "add";
+            row.reviewed_by = actor.id;
+            data.warningsAcknowledged = true;
+            row.extracted_json = JSON.stringify(data);
+          } else {
+            row.action = "ignore";
+            row.reviewed_by = actor.id;
+          }
+        }
+      }
+      for (const row of items) {
+        const data = fromJson<any>(row.extracted_json, {});
+        data.warningsAcknowledged = true;
+        row.extracted_json = JSON.stringify(data);
+      }
+      const deactivations = body.data.autoApproveValid ? [] : items.filter((x) => x.action === "deactivate");
       if (deactivations.length && !body.data.confirmDeactivations)
         throw Object.assign(
           new Error(

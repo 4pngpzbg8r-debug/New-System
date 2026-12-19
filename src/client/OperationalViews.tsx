@@ -46,7 +46,7 @@ import {
 } from "../shared/permissions.js";
 import type { DailyTrendPoint } from "./components/ReportsTrendsChart.js";
 
-const ReportsTrendsChart = lazy(() => import("./components/ReportsTrendsChart.js"));
+import ReportsTrendsChart from "./components/ReportsTrendsChart";
 
 type Theme = "claymorphism" | "newtheme";
 const areas = ["kids", "cafe"] as const;
