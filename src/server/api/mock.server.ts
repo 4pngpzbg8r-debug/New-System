@@ -5,6 +5,21 @@ import { join } from "node:path";
 import { calculateCafeCharges, type CafeChargeConfig } from "@/server/domain/cafeCharges";
 import { buildBusinessInsights } from "@/server/domain/businessInsights";
 import {
+  CafeAiInsightsError,
+  generateCafeAiInsights,
+  type CafeAiInsightsSnapshot,
+} from "@/server/domain/cafeAiInsights.server";
+import {
+  calculateInventoryWasteSummary,
+  calculateMenuStockAvailability,
+  computeEffectiveLineNeed,
+  type CafeStockStatusResponse,
+  type InventoryMovementRecord,
+  type InventoryStockItem,
+  type MenuRecipeRecord,
+  type ReservedOrderLineInput,
+} from "@/shared/recipeStock";
+import {
   extractMenuDocument,
   extractSpreadsheetMenu,
   normalizedMenuName,
@@ -159,7 +174,7 @@ function createInitialStore(): MockStore {
     createdAt: now,
   };
 
-  return {
+  const store: MockStore = {
     setupComplete: true,
     users: [ownerUser, adminUser],
     tokens: new Map(),
@@ -655,6 +670,78 @@ function createInitialStore(): MockStore {
         imageUrl: null,
         updatedAt: now,
       },
+      {
+        id: randomUUID(),
+        name: "Cocoa & Syrup",
+        unit: "kg",
+        quantity: "6.000",
+        reorderLevel: "1.500",
+        active: true,
+        version: 1,
+        category: "Flavoring",
+        sku: "SYR-001",
+        supplier: "Sweet Craft",
+        description: "",
+        costMinor: 32000,
+        costCurrency: "EGP",
+        imageKey: null,
+        imageUrl: null,
+        updatedAt: now,
+      },
+      {
+        id: randomUUID(),
+        name: "Waffle & Pancake Mix",
+        unit: "kg",
+        quantity: "7.500",
+        reorderLevel: "2.000",
+        active: true,
+        version: 1,
+        category: "Bakery",
+        sku: "BAK-001",
+        supplier: "Golden Mill",
+        description: "",
+        costMinor: 18000,
+        costCurrency: "EGP",
+        imageKey: null,
+        imageUrl: null,
+        updatedAt: now,
+      },
+      {
+        id: randomUUID(),
+        name: "Sparkling Soda & Mint",
+        unit: "L",
+        quantity: "14.000",
+        reorderLevel: "3.000",
+        active: true,
+        version: 1,
+        category: "Beverages",
+        sku: "BEV-001",
+        supplier: "Sparkle Supply",
+        description: "",
+        costMinor: 3500,
+        costCurrency: "EGP",
+        imageKey: null,
+        imageUrl: null,
+        updatedAt: now,
+      },
+      {
+        id: randomUUID(),
+        name: "Cheesecake Portion",
+        unit: "piece",
+        quantity: "16.000",
+        reorderLevel: "4.000",
+        active: true,
+        version: 1,
+        category: "Desserts",
+        sku: "DES-001",
+        supplier: "Pastry Kitchen",
+        description: "",
+        costMinor: 5200,
+        costCurrency: "EGP",
+        imageKey: null,
+        imageUrl: null,
+        updatedAt: now,
+      },
     ],
     inventoryMovements: [],
     recipes: [],
@@ -663,6 +750,154 @@ function createInitialStore(): MockStore {
     imports: [],
     audit: [],
   };
+
+  const invByName = (name: string) => store.inventory.find((i) => i.name === name);
+  const menuByName = (name: string) => store.menuItems.find((m) => m.name === name);
+  const recipeTemplates: Array<{
+    menuName: string;
+    wastePercent: number;
+    lines: Array<{ invName: string; amount: string; unit: string; wastePercent?: number }>;
+  }> = [
+    {
+      menuName: "Espresso",
+      wastePercent: 4,
+      lines: [{ invName: "Espresso Beans", amount: "18", unit: "g" }],
+    },
+    {
+      menuName: "Cappuccino",
+      wastePercent: 5,
+      lines: [
+        { invName: "Espresso Beans", amount: "18", unit: "g" },
+        { invName: "Whole Milk", amount: "180", unit: "ml" },
+      ],
+    },
+    {
+      menuName: "Café Latte",
+      wastePercent: 5,
+      lines: [
+        { invName: "Espresso Beans", amount: "18", unit: "g" },
+        { invName: "Whole Milk", amount: "220", unit: "ml" },
+      ],
+    },
+    {
+      menuName: "Hot Chocolate",
+      wastePercent: 5,
+      lines: [
+        { invName: "Cocoa & Syrup", amount: "35", unit: "g" },
+        { invName: "Whole Milk", amount: "220", unit: "ml" },
+      ],
+    },
+    {
+      menuName: "Iced Spanish Latte",
+      wastePercent: 6,
+      lines: [
+        { invName: "Espresso Beans", amount: "18", unit: "g" },
+        { invName: "Whole Milk", amount: "200", unit: "ml" },
+        { invName: "Cocoa & Syrup", amount: "25", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Caramel Frappé",
+      wastePercent: 6,
+      lines: [
+        { invName: "Espresso Beans", amount: "16", unit: "g" },
+        { invName: "Whole Milk", amount: "180", unit: "ml" },
+        { invName: "Cocoa & Syrup", amount: "30", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Chocolate Milkshake",
+      wastePercent: 6,
+      lines: [
+        { invName: "Whole Milk", amount: "240", unit: "ml" },
+        { invName: "Cocoa & Syrup", amount: "40", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Classic Mojito",
+      wastePercent: 5,
+      lines: [
+        { invName: "Sparkling Soda & Mint", amount: "280", unit: "ml" },
+        { invName: "Cocoa & Syrup", amount: "15", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Belgian Waffle",
+      wastePercent: 5,
+      lines: [
+        { invName: "Waffle & Pancake Mix", amount: "140", unit: "g" },
+        { invName: "Cocoa & Syrup", amount: "30", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Mini Pancakes",
+      wastePercent: 5,
+      lines: [
+        { invName: "Waffle & Pancake Mix", amount: "120", unit: "g" },
+        { invName: "Cocoa & Syrup", amount: "25", unit: "g" },
+      ],
+    },
+    {
+      menuName: "San Sebastian Cheesecake",
+      wastePercent: 2,
+      lines: [
+        { invName: "Cheesecake Portion", amount: "1", unit: "piece" },
+        { invName: "Cocoa & Syrup", amount: "20", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Ice Cream Scoop Duo",
+      wastePercent: 4,
+      lines: [
+        { invName: "Whole Milk", amount: "140", unit: "ml" },
+        { invName: "Cocoa & Syrup", amount: "20", unit: "g" },
+      ],
+    },
+    {
+      menuName: "Popcorn Cup",
+      wastePercent: 5,
+      lines: [{ invName: "Popcorn Kernels", amount: "60", unit: "g" }],
+    },
+    {
+      menuName: "Cotton Candy Cloud",
+      wastePercent: 8,
+      lines: [{ invName: "Cocoa & Syrup", amount: "45", unit: "g" }],
+    },
+  ];
+
+  for (const tpl of recipeTemplates) {
+    const mi = menuByName(tpl.menuName);
+    if (!mi) continue;
+    const lines = tpl.lines
+      .map((line) => {
+        const inv = invByName(line.invName);
+        if (!inv) return null;
+        return {
+          inventoryItemId: inv.id,
+          name: inv.name,
+          amount: line.amount,
+          unit: line.unit,
+          inventoryUnit: inv.unit,
+          wastePercent: line.wastePercent ?? 0,
+        };
+      })
+      .filter(Boolean);
+    if (lines.length > 0) {
+      store.recipes.push({
+        id: randomUUID(),
+        menuItemId: mi.id,
+        menuItemName: mi.name,
+        version: 1,
+        wastePercent: tpl.wastePercent,
+        notes: null,
+        active: true,
+        createdAt: now,
+        lines,
+      });
+    }
+  }
+
+  return store;
 }
 
 function getStore(): MockStore {
@@ -2376,11 +2611,25 @@ export async function handleMockApiRequest(
     if (actor instanceof Response) return actor;
     const body = await readJson(request);
     const nextId = store.tables.reduce((m, t) => Math.max(m, Number(t.id)), 0) + 1;
+    const nextNumber = body.tableNumber !== undefined ? Number(body.tableNumber) : nextId;
+    if (
+      store.tables.some(
+        (t) => t.active !== false && Number(t.tableNumber ?? t.sortOrder) === nextNumber,
+      )
+    ) {
+      return json(
+        {
+          error: "duplicate_table_number",
+          message: `Table number ${nextNumber} is already in use.`,
+        },
+        409,
+      );
+    }
     const table = {
       id: nextId,
-      label: body.label || `Table ${nextId}`,
+      label: body.label || `Table ${nextNumber}`,
       sortOrder: nextId,
-      tableNumber: body.tableNumber !== undefined ? Number(body.tableNumber) : nextId,
+      tableNumber: nextNumber,
       capacity: body.capacity !== undefined ? Math.max(1, Math.min(40, Number(body.capacity))) : 4,
       reserved: Boolean(body.reserved ?? false),
       posX: body.posX !== undefined && body.posX !== null ? Number(body.posX) : null,
@@ -2632,9 +2881,30 @@ export async function handleMockApiRequest(
         409,
       );
     }
+    const nextActive = body.active !== undefined ? Boolean(body.active) : Boolean(table.active);
+    if (body.tableNumber !== undefined) {
+      const nextNum = Number(body.tableNumber);
+      if (
+        nextActive &&
+        store.tables.some(
+          (t) =>
+            t.id !== table.id &&
+            t.active !== false &&
+            Number(t.tableNumber ?? t.sortOrder) === nextNum,
+        )
+      ) {
+        return json(
+          {
+            error: "duplicate_table_number",
+            message: `Table number ${nextNum} is already in use.`,
+          },
+          409,
+        );
+      }
+      table.tableNumber = nextNum;
+    }
     if (body.label !== undefined) table.label = body.label;
-    if (body.active !== undefined) table.active = Boolean(body.active);
-    if (body.tableNumber !== undefined) table.tableNumber = Number(body.tableNumber);
+    if (body.active !== undefined) table.active = nextActive;
     if (body.capacity !== undefined) table.capacity = Number(body.capacity);
     if (body.sortOrder !== undefined) table.sortOrder = Number(body.sortOrder);
     if (body.posX !== undefined) table.posX = body.posX;
@@ -2773,12 +3043,18 @@ export async function handleMockApiRequest(
       0,
     );
     const discountMinor = Math.min(Number(order.discountMinor || 0), subtotalMinor);
-    const charges = calculateCafeCharges(subtotalMinor, discountMinor, {
-      serviceEnabled: Boolean(order.serviceChargeEnabled),
-      servicePercent: Number(order.serviceChargePercent || 0),
-      vatEnabled: Boolean(order.vatEnabled),
-      vatPercent: Number(order.vatPercent || 0),
-    });
+    const orderType = order.orderType === "takeaway" ? "takeaway" : "dine_in";
+    const charges = calculateCafeCharges(
+      subtotalMinor,
+      discountMinor,
+      {
+        serviceEnabled: Boolean(order.serviceChargeEnabled),
+        servicePercent: Number(order.serviceChargePercent || 0),
+        vatEnabled: Boolean(order.vatEnabled),
+        vatPercent: Number(order.vatPercent || 0),
+      },
+      orderType,
+    );
     return { subtotalMinor, discountMinor, charges };
   };
 
@@ -2817,21 +3093,40 @@ export async function handleMockApiRequest(
         );
       }
     }
+    const orderType: "dine_in" | "takeaway" =
+      body.orderType === "takeaway" ? "takeaway" : !table ? "takeaway" : "dine_in";
+    const isTakeaway = orderType === "takeaway";
+    const takeawaySeq = store.orders.filter((o) => o.orderType === "takeaway").length + 1;
+    const takeawayNumber = isTakeaway ? `TA-${String(takeawaySeq).padStart(3, "0")}` : null;
+    const customerName =
+      typeof body.customerName === "string" && body.customerName.trim()
+        ? body.customerName.trim().slice(0, 120)
+        : null;
+    const customerPhone =
+      typeof body.customerPhone === "string" && body.customerPhone.trim()
+        ? body.customerPhone.trim().slice(0, 40)
+        : null;
     const built = buildMockOrderLines(body.items);
     if ("error" in built && built.error) return built.error;
     const items = built.items || [];
     const subtotalMinor = items.reduce((s: number, x: any) => s + x.lineMinor, 0);
-    const charges = calculateCafeCharges(subtotalMinor, 0, store.cafeSettings);
+    const charges = calculateCafeCharges(subtotalMinor, 0, store.cafeSettings, orderType);
     const invoiceNumber = `#${String(store.orders.length + 1).padStart(3, "0")}`;
     const order = {
       id: randomUUID(),
       tableId: table ? Number(table.id) : null,
-      stationLabel: table ? `Table ${table.label}` : body.stationLabel || "Takeaway",
+      orderType,
+      takeawayNumber,
+      customerName,
+      customerPhone,
+      stationLabel: table
+        ? `Table ${table.label}`
+        : body.stationLabel || takeawayNumber || "Takeaway",
       status: "open",
       subtotalMinor,
       discountMinor: 0,
-      serviceChargeEnabled: store.cafeSettings.serviceEnabled,
-      serviceChargePercent: store.cafeSettings.servicePercent,
+      serviceChargeEnabled: isTakeaway ? false : store.cafeSettings.serviceEnabled,
+      serviceChargePercent: isTakeaway ? 0 : store.cafeSettings.servicePercent,
       serviceChargeMinor: charges.serviceMinor,
       vatEnabled: store.cafeSettings.vatEnabled,
       vatPercent: store.cafeSettings.vatPercent,
@@ -2992,12 +3287,17 @@ export async function handleMockApiRequest(
     const nextItems = (order.items || []).filter((l: any) => l.id !== params!.itemId);
     const nextSubtotal = nextItems.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
     const nextDiscount = Math.min(Number(order.discountMinor || 0), nextSubtotal);
-    const charges = calculateCafeCharges(nextSubtotal, nextDiscount, {
-      serviceEnabled: Boolean(order.serviceChargeEnabled),
-      servicePercent: Number(order.serviceChargePercent || 0),
-      vatEnabled: Boolean(order.vatEnabled),
-      vatPercent: Number(order.vatPercent || 0),
-    });
+    const charges = calculateCafeCharges(
+      nextSubtotal,
+      nextDiscount,
+      {
+        serviceEnabled: Boolean(order.serviceChargeEnabled),
+        servicePercent: Number(order.serviceChargePercent || 0),
+        vatEnabled: Boolean(order.vatEnabled),
+        vatPercent: Number(order.vatPercent || 0),
+      },
+      order.orderType === "takeaway" ? "takeaway" : "dine_in",
+    );
     if (charges.totalMinor < Number(order.paidMinor || 0)) {
       return json(
         { error: "total_below_paid", message: "Cannot remove item below already paid amount." },
@@ -3105,10 +3405,16 @@ export async function handleMockApiRequest(
     };
     const stayingSub = staying.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
     const movingSub = moving.reduce((s: number, l: any) => s + Number(l.lineMinor || 0), 0);
-    const stayingCh = calculateCafeCharges(stayingSub, Number(order.discountMinor || 0), cfg);
+    const orderType = order.orderType === "takeaway" ? "takeaway" : "dine_in";
+    const stayingCh = calculateCafeCharges(
+      stayingSub,
+      Number(order.discountMinor || 0),
+      cfg,
+      orderType,
+    );
     if (stayingCh.totalMinor < Number(order.paidMinor || 0))
       return json({ error: "total_below_paid" }, 409);
-    const movingCh = calculateCafeCharges(movingSub, 0, cfg);
+    const movingCh = calculateCafeCharges(movingSub, 0, cfg, orderType);
     order.items = staying;
     order.subtotalMinor = stayingSub;
     order.serviceChargeMinor = stayingCh.serviceMinor;
@@ -3183,6 +3489,68 @@ export async function handleMockApiRequest(
     order.version += 1;
     return json({ order });
   }
+  params = matchPath("/api/cafe/orders/:id/type", path);
+  if (method === "PATCH" && params) {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const order = store.orders.find((o) => o.id === params!.id);
+    if (!order) return json({ error: "order_not_found" }, 404);
+    if (!activeCafeOrderStates.includes(order.status)) {
+      return json(
+        { error: "order_not_editable", message: "Only an active, unsettled invoice can be changed." },
+        409,
+      );
+    }
+    if (body.version !== undefined && Number(body.version) !== Number(order.version)) {
+      return json(
+        {
+          error: "order_version_conflict",
+          message: "This order changed on another device; refresh it before editing.",
+        },
+        409,
+      );
+    }
+    if (body.orderType !== "dine_in" && body.orderType !== "takeaway") {
+      return json({ error: "invalid_order_type", message: "Order type must be dine_in or takeaway." }, 400);
+    }
+    const nextType: "dine_in" | "takeaway" = body.orderType;
+    const isTakeaway = nextType === "takeaway";
+    order.orderType = nextType;
+    if (isTakeaway && !order.takeawayNumber) {
+      const takeawaySeq = store.orders.filter((o) => o.orderType === "takeaway").length;
+      order.takeawayNumber = `TA-${String(Math.max(1, takeawaySeq)).padStart(3, "0")}`;
+    }
+    if (body.customerName !== undefined) {
+      order.customerName =
+        typeof body.customerName === "string" && body.customerName.trim()
+          ? body.customerName.trim().slice(0, 120)
+          : null;
+    }
+    if (body.customerPhone !== undefined) {
+      order.customerPhone =
+        typeof body.customerPhone === "string" && body.customerPhone.trim()
+          ? body.customerPhone.trim().slice(0, 40)
+          : null;
+    }
+    order.serviceChargeEnabled = isTakeaway ? false : Boolean(store.cafeSettings.serviceEnabled);
+    order.serviceChargePercent = isTakeaway ? 0 : Number(store.cafeSettings.servicePercent || 0);
+    const { subtotalMinor, discountMinor, charges } = recalcMockOrder(order);
+    if (charges.totalMinor < Number(order.paidMinor || 0)) {
+      return json(
+        { error: "total_below_paid", message: "Order total cannot drop below the already paid amount." },
+        409,
+      );
+    }
+    order.subtotalMinor = subtotalMinor;
+    order.discountMinor = discountMinor;
+    order.serviceChargeMinor = charges.serviceMinor;
+    order.vatMinor = charges.vatMinor;
+    order.totalMinor = charges.totalMinor;
+    order.dueMinor = Math.max(0, charges.totalMinor - Number(order.paidMinor || 0));
+    order.version = Number(order.version || 1) + 1;
+    return json({ order });
+  }
   params = matchPath("/api/cafe/orders/:id/status", path);
   if (method === "PATCH" && params) {
     const actor = requireActor(request, store, ["management", "cafe_cashier"]);
@@ -3228,6 +3596,81 @@ export async function handleMockApiRequest(
         { error: "overpayment_rejected", message: "Payment cannot exceed the outstanding amount." },
         400,
       );
+    }
+    if (order.paidMinor + amountMinor >= order.totalMinor) {
+      // Atomic recipe stock validation & deduction on full settlement
+      const deductions = new Map<string, number>();
+      for (const orderLine of order.items || []) {
+        if (orderLine.recipeDeductedAt) continue;
+        const recipe = store.recipes.find(
+          (r) => r.menuItemId === orderLine.menuItemId && r.active !== false,
+        );
+        if (!recipe || !Array.isArray(recipe.lines)) continue;
+        const qty = Math.max(0, Number(orderLine.quantity || 0));
+        if (!qty) continue;
+        for (const rLine of recipe.lines) {
+          const inv = store.inventory.find((x) => x.id === rLine.inventoryItemId);
+          if (!inv || inv.active === false) {
+            return json(
+              {
+                error: "recipe_ingredient_inactive",
+                message: `Recipe ingredient for ${orderLine.name} is inactive.`,
+              },
+              409,
+            );
+          }
+          const { perServing } = computeEffectiveLineNeed(
+            {
+              inventoryItemId: rLine.inventoryItemId,
+              quantityPerServing: Number(rLine.amount || 0),
+              unit: String(rLine.unit || inv.unit),
+              wastePercent: Number(rLine.wastePercent || 0),
+            },
+            1,
+            Number(recipe.wastePercent || 0),
+            inv.unit,
+          );
+          deductions.set(inv.id, (deductions.get(inv.id) || 0) + perServing * qty);
+        }
+      }
+      for (const [invId, need] of deductions.entries()) {
+        const inv = store.inventory.find((x) => x.id === invId)!;
+        const before = Number(inv.quantity || 0);
+        if (before + 1e-6 < need) {
+          return json(
+            {
+              error: "insufficient_inventory_stock",
+              message: `Insufficient stock for "${inv.name}". Needed ${need.toFixed(3)} ${inv.unit}; available ${before.toFixed(3)} ${inv.unit}.`,
+            },
+            409,
+          );
+        }
+      }
+      const settledTs = new Date().toISOString();
+      for (const [invId, need] of deductions.entries()) {
+        const inv = store.inventory.find((x) => x.id === invId)!;
+        const before = Number(inv.quantity || 0);
+        const after = Math.max(0, before - need);
+        inv.quantity = after.toFixed(3);
+        inv.version = (inv.version || 1) + 1;
+        inv.updatedAt = settledTs;
+        store.inventoryMovements.unshift({
+          id: randomUUID(),
+          itemId: inv.id,
+          itemName: inv.name,
+          unit: inv.unit,
+          delta: -need,
+          before,
+          after,
+          reason: `Recipe consumption for Café order ${order.id}`,
+          movementType: "sale",
+          orderId: order.id,
+          createdAt: settledTs,
+        });
+      }
+      for (const orderLine of order.items || []) {
+        if (!orderLine.recipeDeductedAt) orderLine.recipeDeductedAt = settledTs;
+      }
     }
     order.paidMinor += amountMinor;
     order.dueMinor = Math.max(0, order.totalMinor - order.paidMinor);
@@ -3592,10 +4035,243 @@ export async function handleMockApiRequest(
     store.inventoryMovements.unshift(movement);
     return json({ item, movement }, 201);
   }
+  const buildMockStockStatus = (): CafeStockStatusResponse => {
+    const inventoryItems: InventoryStockItem[] = store.inventory
+      .filter((i) => i.active !== false)
+      .map((i) => ({
+        id: String(i.id),
+        name: String(i.name),
+        unit: String(i.unit),
+        onHand: Number(i.quantity || 0),
+        lowStockThreshold: i.reorderLevel != null ? Number(i.reorderLevel) : 0,
+        costPerUnitMinor: i.costMinor != null ? Number(i.costMinor) : 0,
+        active: i.active !== false,
+      }));
+
+    const recipes: MenuRecipeRecord[] = store.recipes
+      .filter((r) => r.active !== false)
+      .map((r) => ({
+        id: String(r.id),
+        menuItemId: String(r.menuItemId),
+        yieldQuantity: 1,
+        wastePercent: Number(r.wastePercent || 0),
+        active: r.active !== false,
+        lines: (r.lines || []).map((l: any) => ({
+          inventoryItemId: String(l.inventoryItemId),
+          quantityPerServing: Number(l.amount || 0),
+          unit: String(l.unit || "unit"),
+          wastePercent: Number(l.wastePercent || 0),
+          ingredientName: l.name ? String(l.name) : undefined,
+        })),
+      }));
+
+    const reservedOrderLines: ReservedOrderLineInput[] = [];
+    const soldLines: Array<{ menuItemId: string; quantity: number }> = [];
+    for (const order of store.orders) {
+      if (activeCafeOrderStates.includes(order.status)) {
+        for (const item of order.items || []) {
+          reservedOrderLines.push({
+            menuItemId: String(item.menuItemId),
+            quantity: Number(item.quantity || 0),
+            recipeDeductedAt: item.recipeDeductedAt ?? null,
+          });
+        }
+      } else if (order.status === "paid") {
+        for (const item of order.items || []) {
+          soldLines.push({
+            menuItemId: String(item.menuItemId),
+            quantity: Number(item.quantity || 0),
+          });
+        }
+      }
+    }
+
+    const stockCalc = calculateMenuStockAvailability({
+      menuItems: store.menuItems
+        .filter((m) => m.active !== false)
+        .map((m) => ({
+          id: String(m.id),
+          name: String(m.name),
+          nameAr: m.nameAr ?? null,
+          active: m.active !== false,
+        })),
+      inventoryItems,
+      recipes,
+      reservedOrderLines,
+    });
+
+    const movements: InventoryMovementRecord[] = store.inventoryMovements.map((mv) => ({
+      id: mv.id,
+      inventoryItemId: String(mv.itemId),
+      movementType: String(mv.movementType || mv.type || ""),
+      quantityDelta: Number(mv.delta || 0),
+      createdAt: mv.createdAt,
+      note: mv.reason ?? null,
+    }));
+
+    const wasteSummary = calculateInventoryWasteSummary({
+      inventoryItems,
+      movements,
+      recipes,
+      soldLines,
+    });
+
+    return {
+      generatedAt: new Date().toISOString(),
+      itemsByMenuItemId: stockCalc.itemsByMenuItemId,
+      summary: stockCalc.summary,
+      wasteSummary,
+    };
+  };
+
+  if (method === "GET" && path === "/api/cafe/stock-status") {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    return json(buildMockStockStatus());
+  }
+
+  if (method === "POST" && path === "/api/cafe/ai-insights") {
+    const actor = requireActor(request, store, ["management", "cafe_cashier"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request).catch(() => ({}));
+    const lang: "en" | "ar" = body?.lang === "ar" ? "ar" : "en";
+    const stockStatus = buildMockStockStatus();
+    const activeTables = store.tables.filter((t) => t.active !== false);
+    const tableViews = activeTables.map(computeMockTableView);
+    const occupied = tableViews.filter((t) => t.status === "occupied").length;
+    const free = tableViews.filter((t) => t.status === "free").length;
+    const reserved = tableViews.filter((t) => t.status === "reserved").length;
+    const cleaning = tableViews.filter((t) => t.status === "cleaning").length;
+    const unavailable = tableViews.filter((t) => t.status === "unavailable").length;
+    const openShift = store.shifts.find((s) => s.area === "cafe" && s.status === "open") || null;
+    const activeOrders = store.orders.filter((o) => activeCafeOrderStates.includes(o.status));
+    const paidOrders = store.orders.filter((o) => o.status === "paid");
+    const paidRevenueMinor = paidOrders.reduce((s, o) => s + Number(o.totalMinor || 0), 0);
+    const itemStats = new Map<string, { name: string; quantity: number; revenueMinor: number }>();
+    for (const o of [...activeOrders, ...paidOrders]) {
+      for (const l of o.items || []) {
+        const keyName = String(l.name || "Item");
+        const cur = itemStats.get(keyName) || { name: keyName, quantity: 0, revenueMinor: 0 };
+        cur.quantity += Number(l.quantity || 0);
+        cur.revenueMinor += Number(l.lineMinor || 0);
+        itemStats.set(keyName, cur);
+      }
+    }
+    const lowestCapacityItems = Object.values(stockStatus.itemsByMenuItemId)
+      .filter((item) => item.tracked)
+      .sort((a, b) => (a.producibleCount ?? 9999) - (b.producibleCount ?? 9999))
+      .slice(0, 5)
+      .map((item) => ({
+        name: lang === "ar" ? item.nameAr || item.name : item.name,
+        status: item.status,
+        producibleCount: item.producibleCount,
+        bottleneckName: item.bottleneckIngredient
+          ? lang === "ar"
+            ? item.bottleneckIngredient.nameAr || item.bottleneckIngredient.name
+            : item.bottleneckIngredient.name
+          : null,
+      }));
+    const snapshot: CafeAiInsightsSnapshot = {
+      lang,
+      currency: store.pricing.currency,
+      shift: openShift
+        ? {
+            status: String(openShift.status),
+            openedAt: openShift.openedAt ?? null,
+            invoiceCount: paidOrders.length,
+            openOrderCount: activeOrders.length,
+            grossSalesMinor: paidRevenueMinor,
+            netSalesMinor: paidRevenueMinor,
+            totalRefundsMinor: 0,
+          }
+        : null,
+      tables: { total: tableViews.length, occupied, free, reserved, cleaning, unavailable },
+      orders: {
+        activeCount: activeOrders.length,
+        paidTodayCount: paidOrders.length,
+        paidTodayRevenueMinor: paidRevenueMinor,
+        averageTicketMinor: paidOrders.length ? Math.round(paidRevenueMinor / paidOrders.length) : 0,
+        topItems: [...itemStats.values()].sort((a, b) => b.quantity - a.quantity).slice(0, 5),
+      },
+      stockAndWaste: {
+        trackedItems: stockStatus.summary.trackedItems,
+        inStockItems: stockStatus.summary.inStockItems,
+        lowStockItems: stockStatus.summary.lowStockItems,
+        outOfStockItems: stockStatus.summary.outOfStockItems,
+        wasteLossMinor: stockStatus.wasteSummary.wasteLossMinor,
+        damageLossMinor: stockStatus.wasteSummary.damageLossMinor,
+        totalLossMinor: stockStatus.wasteSummary.totalLossMinor,
+        expectedRecipeWasteMinor: stockStatus.wasteSummary.expectedRecipeWasteMinor,
+        lowestCapacityItems,
+      },
+    };
+    try {
+      const insights = await generateCafeAiInsights(snapshot);
+      return json({ insights, snapshot });
+    } catch (error) {
+      if (error instanceof CafeAiInsightsError) {
+        return json({ error: error.code, message: error.message }, error.status);
+      }
+      throw error;
+    }
+  }
+
   if (method === "GET" && path === "/api/inventory/recipes") {
     const actor = requireActor(request, store, ["management"]);
     if (actor instanceof Response) return actor;
-    return json({ recipes: store.recipes });
+    return json({ recipes: store.recipes.filter((r) => r.active !== false) });
+  }
+  params = matchPath("/api/inventory/recipes/:menuItemId", path);
+  if (method === "PUT" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const mi = store.menuItems.find((m) => m.id === params!.menuItemId);
+    if (!mi) return json({ error: "menu_item_not_found" }, 404);
+    const prior = store.recipes.find((r) => r.menuItemId === mi.id && r.active !== false);
+    const priorVersion = prior ? Number(prior.version || 1) : 0;
+    if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== priorVersion) {
+      return json(
+        { error: "recipe_version_conflict", message: "Recipe changed on another device." },
+        409,
+      );
+    }
+    const rawLines = Array.isArray(body.lines) ? body.lines : [];
+    if (!rawLines.length) {
+      return json({ error: "invalid_recipe", message: "Recipe needs at least one ingredient." }, 400);
+    }
+    const lines = [];
+    for (const line of rawLines) {
+      const inv = store.inventory.find((x) => x.id === line.inventoryItemId && x.active !== false);
+      if (!inv) {
+        return json(
+          { error: "recipe_ingredient_invalid", message: "Ingredient was not found." },
+          400,
+        );
+      }
+      lines.push({
+        inventoryItemId: inv.id,
+        name: inv.name,
+        amount: String(line.amount),
+        unit: String(line.unit || inv.unit),
+        inventoryUnit: inv.unit,
+        wastePercent: Number(line.wastePercent || 0),
+      });
+    }
+    if (prior) prior.active = false;
+    const recipe = {
+      id: randomUUID(),
+      menuItemId: mi.id,
+      menuItemName: mi.name,
+      version: priorVersion + 1,
+      wastePercent: Number(body.wastePercent || 0),
+      notes: body.notes ? String(body.notes) : null,
+      active: true,
+      createdAt: new Date().toISOString(),
+      lines,
+    };
+    store.recipes.unshift(recipe);
+    return json({ recipe });
   }
   if (method === "GET" && path === "/api/inventory/stocktakes") {
     const actor = requireActor(request, store, ["management"]);
@@ -3624,7 +4300,8 @@ export async function handleMockApiRequest(
       }
     >();
     for (const mv of store.inventoryMovements) {
-      if (mv.type !== "waste" && mv.type !== "damage") continue;
+      const kind = mv.movementType || mv.type;
+      if (kind !== "waste" && kind !== "damage") continue;
       const item = store.inventory.find((x) => x.id === mv.itemId);
       const qty = Math.abs(Number(mv.delta || 0));
       const existing = byItem.get(mv.itemId) || {

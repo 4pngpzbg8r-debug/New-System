@@ -27,6 +27,13 @@ import {
   computeInventoryAging,
 } from "../client/inventoryAging.js";
 import { CAFE_FLOOR_16_SLOTS, buildCafeFloorHotspots } from "../client/CafeFloor3D.js";
+import {
+  CAFE_POS_SCENE_DARK,
+  CAFE_POS_SCENE_LIGHT,
+  CAFE_SCENE_16_SLOTS,
+  getCafeSceneSlot,
+  getCafeTableCropStyle,
+} from "../client/components/CafePosStage.js";
 import { calculateCafeCharges } from "../server/domain/cafeCharges.js";
 import { handleMockApiRequest } from "../server/api/mock.server.js";
 
@@ -494,8 +501,11 @@ describe("Café 16-table RTL ordering, invoice notes, layout persistence & shift
       }),
     );
     const { shifts } = await shiftsRes.json();
-    const cafeShift = shifts.find((s: any) => s.area === "cafe" && s.status === "open");
+    const cafeShift = (shifts as Array<{ id: string; area: string; status: string }>).find(
+      (s) => s.area === "cafe" && s.status === "open",
+    );
     expect(cafeShift).toBeTruthy();
+    if (!cafeShift) throw new Error("Expected open cafe shift");
 
     const menuRes = await handleMockApiRequest(
       "GET",
@@ -605,7 +615,9 @@ describe("Café 16-table RTL ordering, invoice notes, layout persistence & shift
         }),
       )
     ).json();
-    expect(tablesAfterSave.tables.find((t: any) => t.id === 1).posX).toBe(88);
+    expect(
+      (tablesAfterSave.tables as Array<{ id: number; posX?: number }>).find((t) => t.id === 1)?.posX,
+    ).toBe(88);
 
     const resetLayoutRes = await handleMockApiRequest(
       "POST",
@@ -937,7 +949,7 @@ describe("Master UI/UX Upgrade: Inventory Aging, 16-Table 3D Floor Hotspots & Im
       label: String(idx + 1),
       active: true,
     }));
-    const orderMap = new Map<number, any>([
+    const orderMap = new Map<number, Record<string, unknown>>([
       [3, { status: "open", totalMinor: 14500, items: [{ quantity: 2 }, { quantity: 1 }] }],
     ]);
     const reservedSet = new Set<number>([7]);
@@ -1039,3 +1051,151 @@ describe("Master UI/UX Upgrade: Inventory Aging, 16-Table 3D Floor Hotspots & Im
     expect(fakeRes.status).toBe(400);
   });
 });
+
+describe("Dual-theme 16-table visual scene layout & table crop styles", () => {
+  it("defines 16 calibrated 16:9 slots (14 small tables + 2 large rectangular tables) across light & dark themes", () => {
+    expect(CAFE_SCENE_16_SLOTS).toHaveLength(16);
+    expect(new Set(CAFE_SCENE_16_SLOTS.map((s) => s.slot)).size).toBe(16);
+
+    const booths = CAFE_SCENE_16_SLOTS.filter((s) => s.kind === "native-booth");
+    const smallTables = CAFE_SCENE_16_SLOTS.filter((s) => s.kind !== "native-booth");
+    expect(booths).toHaveLength(2);
+    expect(smallTables).toHaveLength(14);
+    expect(booths.map((b) => b.slot)).toEqual([10, 15]);
+
+    // Every slot stays strictly inside safe full-width stage bounds away from top/bottom bars
+    for (const slot of CAFE_SCENE_16_SLOTS) {
+      expect(slot.x).toBeGreaterThan(5);
+      expect(slot.x).toBeLessThan(95);
+      expect(slot.y).toBeGreaterThan(35);
+      expect(slot.y).toBeLessThan(84);
+    }
+
+    const slot5 = getCafeSceneSlot(5);
+    expect(slot5.slot).toBe(5);
+
+    const lightCrop = getCafeTableCropStyle(5, false);
+    const darkCrop = getCafeTableCropStyle(5, true);
+    expect(lightCrop.backgroundImage).toContain(CAFE_POS_SCENE_LIGHT);
+    expect(darkCrop.backgroundImage).toContain(CAFE_POS_SCENE_DARK);
+    expect(lightCrop.backgroundPosition).toBe(`${slot5.x}% ${slot5.y}%`);
+    expect(darkCrop.backgroundPosition).toBe(`${slot5.x}% ${slot5.y}%`);
+  });
+});
+
+describe("Takeaway order type & 0% service charge auto-exclusion", () => {
+  it("excludes service charge for takeaway while keeping VAT in server and optimistic calculations", async () => {
+    const { calculateCafeCharges } = await import("../server/domain/cafeCharges.js");
+    const { computeOptimisticCafeTotals } = await import("../client/posHelpers.js");
+    const cfg = { serviceEnabled: true, servicePercent: 12, vatEnabled: true, vatPercent: 14 };
+
+    const dineIn = calculateCafeCharges(10000, 0, cfg, "dine_in");
+    expect(dineIn.serviceMinor).toBe(1200);
+    expect(dineIn.vatMinor).toBe(1400);
+    expect(dineIn.totalMinor).toBe(12600);
+
+    const takeaway = calculateCafeCharges(10000, 0, cfg, "takeaway");
+    expect(takeaway.serviceMinor).toBe(0);
+    expect(takeaway.vatMinor).toBe(1400);
+    expect(takeaway.totalMinor).toBe(11400);
+
+    const optTakeaway = computeOptimisticCafeTotals(
+      [{ lineMinor: 10000, quantity: 1 }],
+      0,
+      cfg,
+      0,
+      "takeaway",
+    );
+    expect(optTakeaway.serviceChargeMinor).toBe(0);
+    expect(optTakeaway.vatMinor).toBe(1400);
+    expect(optTakeaway.totalMinor).toBe(11400);
+  });
+
+  it("creates takeaway orders with TA-xxx number and 0% service, and toggles dine_in <-> takeaway via PATCH /api/cafe/orders/:id/type", async () => {
+    const loginRes = await handleMockApiRequest(
+      "POST",
+      "/api/auth/login",
+      new Request("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ login: "waelyoussef", password: "TestPassword123" }),
+      }),
+    );
+    const { access_token: token } = (await loginRes.json()) as { access_token: string };
+
+    const menuRes = await handleMockApiRequest(
+      "GET",
+      "/api/menu",
+      new Request("http://localhost:3000/api/menu", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const menuJson = (await menuRes.json()) as { items?: Array<{ id: string; priceMinor: number }> };
+    const firstItem = menuJson.items?.[0];
+    expect(firstItem).toBeTruthy();
+
+    await handleMockApiRequest(
+      "POST",
+      "/api/cafe/shifts/open",
+      new Request("http://localhost:3000/api/cafe/shifts/open", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "open-shift-takeaway-test",
+        },
+        body: JSON.stringify({ openingCashMinor: 50000, currency: "EGP" }),
+      }),
+    );
+
+    const createRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "create-takeaway-test-1",
+        },
+        body: JSON.stringify({
+          orderType: "takeaway",
+          customerName: "Omar",
+          customerPhone: "01001234567",
+          items: [{ menuItemId: firstItem!.id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { order: Record<string, unknown> };
+    expect(created.order.orderType).toBe("takeaway");
+    expect(String(created.order.takeawayNumber || "")).toMatch(/^TA-\d+/);
+    expect(created.order.serviceChargeEnabled).toBe(false);
+    expect(created.order.serviceChargePercent).toBe(0);
+    expect(created.order.serviceChargeMinor).toBe(0);
+    expect(created.order.customerName).toBe("Omar");
+
+    const orderId = String(created.order.id);
+    const switchRes = await handleMockApiRequest(
+      "PATCH",
+      `/api/cafe/orders/${orderId}/type`,
+      new Request(`http://localhost:3000/api/cafe/orders/${orderId}/type`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "switch-to-dine-in-test-1",
+        },
+        body: JSON.stringify({ orderType: "dine_in", version: created.order.version }),
+      }),
+    );
+    expect(switchRes.status).toBe(200);
+    const switched = (await switchRes.json()) as { order: Record<string, unknown> };
+    expect(switched.order.orderType).toBe("dine_in");
+    expect(Number(switched.order.serviceChargeMinor || 0)).toBeGreaterThanOrEqual(0);
+    expect(Number(switched.order.totalMinor || 0)).toBeGreaterThanOrEqual(
+      Number(created.order.totalMinor || 0),
+    );
+  });
+});
+

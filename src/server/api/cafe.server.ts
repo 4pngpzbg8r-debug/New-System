@@ -8,7 +8,28 @@ import {
   withTransaction as hostedTransaction,
   type TxConnection,
 } from "@/server/db.server";
-import { calculateCafeCharges, type CafeChargeConfig } from "@/server/domain/cafeCharges";
+import {
+  calculateCafeCharges,
+  resolveEffectiveCafeChargeConfig,
+  type CafeChargeConfig,
+  type CafeOrderType,
+} from "@/server/domain/cafeCharges";
+import {
+  CafeAiInsightsError,
+  generateCafeAiInsights,
+  type CafeAiInsightsSnapshot,
+} from "@/server/domain/cafeAiInsights.server";
+import {
+  calculateInventoryWasteSummary,
+  calculateMenuStockAvailability,
+  type CafeStockStatusResponse,
+  type InventoryMovementRecord,
+  type InventoryStockItem,
+  type MenuItemStockSeed,
+  type MenuRecipeRecord,
+  type RecipeLineInput,
+  type ReservedOrderLineInput,
+} from "@/shared/recipeStock";
 import {
   HttpError,
   json,
@@ -199,6 +220,9 @@ const orderSchema = z
     items: z.array(orderLineSchema).min(1).max(40),
     stationLabel: z.string().trim().max(64).nullable().optional(),
     tableId: z.number().int().min(1).max(65535).nullable().optional(),
+    orderType: z.enum(["dine_in", "takeaway"]).optional(),
+    customerName: z.string().trim().max(120).nullable().optional(),
+    customerPhone: z.string().trim().max(40).nullable().optional(),
     notes: z.string().trim().max(500).nullable().optional(),
     version: z.number().int().min(1).optional(),
   })
@@ -214,6 +238,15 @@ const orderItemsUpdateSchema = z
 const orderNotesUpdateSchema = z
   .object({
     notes: z.string().trim().max(500).nullable(),
+    version: z.number().int().min(1),
+  })
+  .strict();
+
+const orderTypeUpdateSchema = z
+  .object({
+    orderType: z.enum(["dine_in", "takeaway"]),
+    customerName: z.string().trim().max(120).nullable().optional(),
+    customerPhone: z.string().trim().max(40).nullable().optional(),
     version: z.number().int().min(1),
   })
   .strict();
@@ -811,9 +844,15 @@ async function orderView(connection: PoolConnection, orderId: string) {
     "SELECT * FROM cafe_order_items WHERE order_id=? ORDER BY created_at,id",
     [orderId],
   );
+  const resolvedOrderType: CafeOrderType =
+    order.order_type === "takeaway" || order.table_id == null ? "takeaway" : "dine_in";
   return {
     id: order.id,
     tableId: order.table_id == null ? null : Number(order.table_id),
+    orderType: resolvedOrderType,
+    customerName: order.customer_name ?? null,
+    customerPhone: order.customer_phone ?? null,
+    takeawayNumber: order.takeaway_number ?? null,
     stationLabel: order.station_label,
     status: order.status,
     subtotalMinor: Number(order.subtotal_minor),
@@ -878,6 +917,10 @@ async function buildReceiptSnapshot(
     issuedAt: order.settledAt,
     stationLabel: order.stationLabel,
     tableLabel: order.stationLabel,
+    orderType: order.orderType,
+    takeawayNumber: order.takeawayNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
     cashierName,
     shiftId: order.shiftId,
     paymentMethod: order.paymentMethod,
@@ -1012,6 +1055,12 @@ async function ensureCafeOrderColumns() {
   try {
     await pool.execute("ALTER TABLE cafe_orders ADD COLUMN IF NOT EXISTS notes TEXT");
     await pool.execute(
+      "ALTER TABLE cafe_orders ADD COLUMN IF NOT EXISTS order_type VARCHAR(16) NOT NULL DEFAULT 'dine_in'",
+    );
+    await pool.execute("ALTER TABLE cafe_orders ADD COLUMN IF NOT EXISTS customer_name VARCHAR(120)");
+    await pool.execute("ALTER TABLE cafe_orders ADD COLUMN IF NOT EXISTS customer_phone VARCHAR(40)");
+    await pool.execute("ALTER TABLE cafe_orders ADD COLUMN IF NOT EXISTS takeaway_number VARCHAR(32)");
+    await pool.execute(
       "CREATE TABLE IF NOT EXISTS cafe_daily_sequences (business_date DATE PRIMARY KEY, last_number INTEGER NOT NULL DEFAULT 0)",
     );
   } catch {
@@ -1034,6 +1083,13 @@ function cafeBusinessDate(at = new Date()) {
 async function hasCafeOrderNotesColumn(connection: PoolConnection): Promise<boolean> {
   const [cols] = await connection.query<RowDataPacket[]>(
     "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='cafe_orders' AND column_name='notes' LIMIT 1",
+  );
+  return cols.length > 0;
+}
+
+async function hasCafeOrderTypeColumns(connection: PoolConnection): Promise<boolean> {
+  const [cols] = await connection.query<RowDataPacket[]>(
+    "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='cafe_orders' AND column_name='order_type' LIMIT 1",
   );
   return cols.length > 0;
 }
@@ -1191,6 +1247,16 @@ cafeRouter.post("/api/cafe/tables", manager, async (req, res, next) => {
       );
       const nextOrder = Number((orderRows as any[])[0].next_order);
       const tableNumber = tableNumberRaw !== undefined ? Number(tableNumberRaw) : nextOrder;
+      const [dupNums] = await connection.execute<RowDataPacket[]>(
+        "SELECT id FROM cafe_tables WHERE active=TRUE AND table_number=? LIMIT 1 FOR UPDATE",
+        [tableNumber],
+      );
+      if ((dupNums as any[]).length) {
+        throw Object.assign(new Error(`Table number ${tableNumber} is already in use.`), {
+          status: 409,
+          code: "duplicate_table_number",
+        });
+      }
       const capacity = capacityRaw !== undefined ? Number(capacityRaw) : 4;
       const reserved = Boolean(reservedRaw ?? false);
       const posX =
@@ -1270,6 +1336,10 @@ cafeRouter.post("/api/cafe/tables", manager, async (req, res, next) => {
     if (result.event) publishCommittedEvent(result.event);
     return res.status(result.event ? 201 : 200).json(result.response);
   } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "cafe_table_create_failed", message: error.message });
     if (error?.code === "23505") return res.status(409).json({ error: "duplicate_table_label" });
     return next(error);
   }
@@ -1384,6 +1454,18 @@ cafeRouter.patch("/api/cafe/tables/:id", manager, async (req, res, next) => {
         tableNumberRaw !== undefined
           ? Number(tableNumberRaw)
           : Number(table.table_number ?? table.sort_order);
+      if (nextActive) {
+        const [dupNums] = await connection.execute<RowDataPacket[]>(
+          "SELECT id FROM cafe_tables WHERE active=TRUE AND table_number=? AND id<>? LIMIT 1 FOR UPDATE",
+          [nextTableNumber, id],
+        );
+        if ((dupNums as any[]).length) {
+          throw Object.assign(new Error(`Table number ${nextTableNumber} is already in use.`), {
+            status: 409,
+            code: "duplicate_table_number",
+          });
+        }
+      }
       const nextSortOrder =
         sortOrderRaw !== undefined ? Number(sortOrderRaw) : Number(table.sort_order);
       const nextCapacity =
@@ -2045,6 +2127,10 @@ cafeRouter.get("/api/cafe/orders", cafeUser, async (req, res, next) => {
       map.set(x.id, {
         id: x.id,
         tableId: x.table_id == null ? null : Number(x.table_id),
+        orderType: x.order_type === "takeaway" || x.table_id == null ? "takeaway" : "dine_in",
+        customerName: x.customer_name ?? null,
+        customerPhone: x.customer_phone ?? null,
+        takeawayNumber: x.takeaway_number ?? null,
         stationLabel: x.station_label,
         status: x.status,
         subtotalMinor: Number(x.subtotal_minor),
@@ -2167,13 +2253,52 @@ cafeRouter.post("/api/cafe/orders", cafeUser, async (req, res, next) => {
           ),
           { status: 409, code: "shift_currency_mismatch" },
         );
-      const chargeSettings = await getCafeChargeSettings(connection);
-      const charges = calculateCafeCharges(subtotal, 0, chargeSettings);
+      const rawChargeSettings = await getCafeChargeSettings(connection);
+      const orderType: CafeOrderType =
+        parsed.data.orderType === "takeaway" || tableId === null ? "takeaway" : "dine_in";
+      const chargeSettings = resolveEffectiveCafeChargeConfig(rawChargeSettings, orderType);
+      const charges = calculateCafeCharges(subtotal, 0, chargeSettings, orderType);
       const orderId = randomUUID();
       const invoiceNumber = await allocateCafeInvoiceNumber(connection);
+      const takeawayNumber =
+        orderType === "takeaway" ? `TA-${String(invoiceNumber).replace(/\D/g, "").slice(-3) || "001"}` : null;
+      const customerName = parsed.data.customerName?.trim() || null;
+      const customerPhone = parsed.data.customerPhone?.trim() || null;
+      if (orderType === "takeaway" && !stationLabel) {
+        stationLabel = takeawayNumber || "Takeaway";
+      }
       const orderNotes = parsed.data.notes?.trim() || null;
       const hasNotes = await hasCafeOrderNotesColumn(connection);
-      if (hasNotes) {
+      const hasTypeCols = await hasCafeOrderTypeColumns(connection);
+      if (hasNotes && hasTypeCols) {
+        await connection.execute(
+          "INSERT INTO cafe_orders (id,station_label,status,subtotal_minor,discount_minor,total_minor,paid_minor,currency,shift_id,version,created_by,updated_by,idempotency_key,table_id,invoice_number,notes,order_type,customer_name,customer_phone,takeaway_number,service_charge_enabled,service_charge_percent,service_charge_minor,vat_enabled,vat_percent,vat_minor) VALUES (?,?,'open',?,0,?,0,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          [
+            orderId,
+            stationLabel,
+            subtotal,
+            charges.totalMinor,
+            currency,
+            shift.id,
+            actor.id,
+            actor.id,
+            key,
+            tableId,
+            invoiceNumber,
+            orderNotes,
+            orderType,
+            customerName,
+            customerPhone,
+            takeawayNumber,
+            chargeSettings.serviceEnabled,
+            chargeSettings.servicePercent,
+            charges.serviceMinor,
+            chargeSettings.vatEnabled,
+            chargeSettings.vatPercent,
+            charges.vatMinor,
+          ],
+        );
+      } else if (hasNotes) {
         await connection.execute(
           "INSERT INTO cafe_orders (id,station_label,status,subtotal_minor,discount_minor,total_minor,paid_minor,currency,shift_id,version,created_by,updated_by,idempotency_key,table_id,invoice_number,notes,service_charge_enabled,service_charge_percent,service_charge_minor,vat_enabled,vat_percent,vat_minor) VALUES (?,?,'open',?,0,?,0,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)",
           [
@@ -2352,6 +2477,125 @@ cafeRouter.patch("/api/cafe/orders/:id/notes", cafeUser, async (req, res, next) 
   }
 });
 
+cafeRouter.patch("/api/cafe/orders/:id/type", cafeUser, async (req, res, next) => {
+  const orderId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!UUID.test(orderId)) return res.status(400).json({ error: "invalid_order_id" });
+  const parsed = orderTypeUpdateSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "invalid_order_type" });
+  let key: string;
+  try {
+    key = requiredIdempotencyKey(req);
+  } catch (error: any) {
+    return res
+      .status(error.status || 400)
+      .json({ error: error.code || "idempotency_key_required" });
+  }
+  const actor = userOf(req);
+  try {
+    await ensureCafeOrderColumns();
+    const result = await withTransaction(async (connection) => {
+      await lockAppState(connection);
+      const duplicate = await findIdempotent<any>(connection, key, actor.id, "cafe.order.type");
+      if (duplicate) return { response: duplicate, event: null };
+      const [orders] = await connection.execute<RowDataPacket[]>(
+        "SELECT * FROM cafe_orders WHERE id=? FOR UPDATE",
+        [orderId],
+      );
+      const order = orders[0];
+      if (!order || !occupiedTableStates.includes(order.status)) {
+        throw Object.assign(new Error("Only an active, unsettled invoice can be updated."), {
+          status: 409,
+          code: "order_not_editable",
+        });
+      }
+      if (Number(order.version) !== parsed.data.version) {
+        throw Object.assign(
+          new Error("This order changed on another device; refresh it before editing."),
+          { status: 409, code: "order_version_conflict" },
+        );
+      }
+      const nextType: CafeOrderType = parsed.data.orderType;
+      const baseChargeSettings = await getCafeChargeSettings(connection);
+      const effectiveCharges = resolveEffectiveCafeChargeConfig(baseChargeSettings, nextType);
+      const charges = calculateCafeCharges(
+        Number(order.subtotal_minor),
+        Number(order.discount_minor),
+        effectiveCharges,
+        nextType,
+      );
+      if (charges.totalMinor < Number(order.paid_minor)) {
+        throw Object.assign(new Error("Order total cannot drop below the already paid amount."), {
+          status: 409,
+          code: "total_below_paid",
+        });
+      }
+      const hasTypeCols = await hasCafeOrderTypeColumns(connection);
+      const nextCustomerName =
+        parsed.data.customerName !== undefined
+          ? parsed.data.customerName?.trim() || null
+          : order.customer_name ?? null;
+      const nextCustomerPhone =
+        parsed.data.customerPhone !== undefined
+          ? parsed.data.customerPhone?.trim() || null
+          : order.customer_phone ?? null;
+      const nextTakeawayNumber =
+        nextType === "takeaway"
+          ? order.takeaway_number ||
+            `TA-${String(order.invoice_number || "").replace(/\D/g, "").slice(-3) || "001"}`
+          : order.takeaway_number ?? null;
+      if (hasTypeCols) {
+        await connection.execute(
+          "UPDATE cafe_orders SET order_type=?,customer_name=?,customer_phone=?,takeaway_number=?,service_charge_enabled=?,service_charge_percent=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?",
+          [
+            nextType,
+            nextCustomerName,
+            nextCustomerPhone,
+            nextTakeawayNumber,
+            effectiveCharges.serviceEnabled,
+            effectiveCharges.servicePercent,
+            charges.serviceMinor,
+            charges.vatMinor,
+            charges.totalMinor,
+            actor.id,
+            orderId,
+          ],
+        );
+      } else {
+        await connection.execute(
+          "UPDATE cafe_orders SET service_charge_enabled=?,service_charge_percent=?,service_charge_minor=?,vat_minor=?,total_minor=?,version=version+1,updated_by=? WHERE id=?",
+          [
+            effectiveCharges.serviceEnabled,
+            effectiveCharges.servicePercent,
+            charges.serviceMinor,
+            charges.vatMinor,
+            charges.totalMinor,
+            actor.id,
+            orderId,
+          ],
+        );
+      }
+      const response = { order: await orderView(connection, orderId) };
+      const event = await writeEvent(connection, actor.id, "order", orderId, "type_updated", {
+        id: orderId,
+        orderType: nextType,
+        serviceChargeMinor: charges.serviceMinor,
+        totalMinor: charges.totalMinor,
+        version: Number(order.version) + 1,
+      });
+      await saveIdempotent(connection, key, actor.id, "cafe.order.type", response);
+      return { response, event };
+    });
+    if (result.event) publishCommittedEvent(result.event);
+    return res.json(result.response);
+  } catch (error: any) {
+    if (error?.status)
+      return res
+        .status(error.status)
+        .json({ error: error.code || "order_type_failed", message: error.message });
+    return next(error);
+  }
+});
+
 cafeRouter.post("/api/cafe/orders/:id/items", cafeUser, async (req, res, next) => {
   const orderId = typeof req.params.id === "string" ? req.params.id : "";
   if (!UUID.test(orderId)) return res.status(400).json({ error: "invalid_order_id" });
@@ -2399,12 +2643,17 @@ cafeRouter.post("/api/cafe/orders/:id/items", cafeUser, async (req, res, next) =
         });
       const added = lines.reduce((sum, line) => sum + line.lineMinor, 0);
       const nextSubtotal = Number(order.subtotal_minor) + added;
-      const charges = calculateCafeCharges(nextSubtotal, Number(order.discount_minor), {
-        serviceEnabled: Boolean(order.service_charge_enabled),
-        servicePercent: Number(order.service_charge_percent),
-        vatEnabled: Boolean(order.vat_enabled),
-        vatPercent: Number(order.vat_percent),
-      });
+      const charges = calculateCafeCharges(
+        nextSubtotal,
+        Number(order.discount_minor),
+        {
+          serviceEnabled: Boolean(order.service_charge_enabled),
+          servicePercent: Number(order.service_charge_percent),
+          vatEnabled: Boolean(order.vat_enabled),
+          vatPercent: Number(order.vat_percent),
+        },
+        order.order_type === "takeaway" || order.table_id == null ? "takeaway" : "dine_in",
+      );
       for (const line of lines)
         await connection.execute(
           "INSERT INTO cafe_order_items (id,order_id,menu_item_id,name_snapshot,category_snapshot,quantity,unit_minor,line_minor,modifiers_snapshot,notes,recipe_snapshot_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -2542,6 +2791,7 @@ cafeRouter.patch("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, res
           vatEnabled: Boolean(order.vat_enabled),
           vatPercent: Number(order.vat_percent),
         },
+        order.order_type === "takeaway" || order.table_id == null ? "takeaway" : "dine_in",
       );
       if (charges.totalMinor < Number(order.paid_minor))
         throw Object.assign(new Error("Order total cannot drop below the already paid amount."), {
@@ -2657,6 +2907,7 @@ cafeRouter.delete("/api/cafe/orders/:id/items/:itemId", cafeUser, async (req, re
           vatEnabled: Boolean(order.vat_enabled),
           vatPercent: Number(order.vat_percent),
         },
+        order.order_type === "takeaway" || order.table_id == null ? "takeaway" : "dine_in",
       );
       if (charges.totalMinor < Number(order.paid_minor))
         throw Object.assign(new Error("Cannot remove item below already paid amount."), {
@@ -3512,3 +3763,287 @@ cafeRouter.post("/api/cafe/orders/:id/reopen", manager, async (req, res, next) =
     return next(error);
   }
 });
+
+async function buildCafeStockStatusPayload(
+  connection: PoolConnection,
+): Promise<CafeStockStatusResponse> {
+  const [menuRows] = await connection.execute<RowDataPacket[]>(
+    "SELECT id,name,name_ar,active FROM menu_items WHERE active=TRUE",
+  );
+  const menuItems: MenuItemStockSeed[] = (menuRows as any[]).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    nameAr: row.name_ar ?? null,
+    active: Boolean(row.active),
+  }));
+
+  const [invRows] = await connection.execute<RowDataPacket[]>(
+    "SELECT id,name,unit,quantity,reorder_level,cost_minor,active FROM inventory_items WHERE active=TRUE",
+  );
+  const inventoryItems: InventoryStockItem[] = (invRows as any[]).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    unit: String(row.unit),
+    onHand: Number(row.quantity || 0),
+    lowStockThreshold: row.reorder_level != null ? Number(row.reorder_level) : 0,
+    costPerUnitMinor: row.cost_minor != null ? Number(row.cost_minor) : 0,
+    active: Boolean(row.active),
+  }));
+
+  const [recipeRows] = await connection.execute<RowDataPacket[]>(
+    "SELECT id,menu_item_id,waste_percent,active FROM inventory_recipes WHERE active=TRUE ORDER BY version DESC",
+  );
+  const recipeIds = (recipeRows as any[]).map((r) => String(r.id));
+  const [lineRows] = recipeIds.length
+    ? await connection.execute<RowDataPacket[]>(
+        `SELECT rl.recipe_id,rl.inventory_item_id,rl.amount,rl.unit,rl.waste_percent,i.name AS ingredient_name
+         FROM inventory_recipe_lines rl
+         LEFT JOIN inventory_items i ON i.id = rl.inventory_item_id
+         WHERE rl.recipe_id IN (${recipeIds.map(() => "?").join(",")})`,
+        recipeIds,
+      )
+    : ([[]] as [RowDataPacket[]]);
+
+  const linesByRecipeId = new Map<string, RecipeLineInput[]>();
+  for (const row of lineRows as any[]) {
+    const rid = String(row.recipe_id);
+    const list = linesByRecipeId.get(rid) || [];
+    list.push({
+      inventoryItemId: String(row.inventory_item_id),
+      quantityPerServing: Number(row.amount || 0),
+      unit: String(row.unit || "unit"),
+      wastePercent: Number(row.waste_percent || 0),
+      ingredientName: row.ingredient_name ? String(row.ingredient_name) : undefined,
+    });
+    linesByRecipeId.set(rid, list);
+  }
+
+  const seenMenuIds = new Set<string>();
+  const recipes: MenuRecipeRecord[] = [];
+  for (const r of recipeRows as any[]) {
+    const menuItemId = String(r.menu_item_id);
+    if (seenMenuIds.has(menuItemId)) continue;
+    seenMenuIds.add(menuItemId);
+    recipes.push({
+      id: String(r.id),
+      menuItemId,
+      yieldQuantity: 1,
+      wastePercent: Number(r.waste_percent || 0),
+      active: Boolean(r.active),
+      lines: linesByRecipeId.get(String(r.id)) || [],
+    });
+  }
+
+  const [openLineRows] = await connection.execute<RowDataPacket[]>(
+    `SELECT oi.menu_item_id, oi.quantity, oi.recipe_deducted_at, oi.recipe_snapshot_json
+     FROM cafe_order_items oi
+     JOIN cafe_orders o ON o.id = oi.order_id
+     WHERE o.status IN (${occupiedTableStates.map(() => "?").join(",")})
+       AND oi.recipe_deducted_at IS NULL`,
+    occupiedTableStates,
+  );
+  const reservedOrderLines: ReservedOrderLineInput[] = (openLineRows as any[]).map((row) => {
+    const snapshot = fromJson<any>(row.recipe_snapshot_json, null);
+    let snapshotLines: RecipeLineInput[] | null = null;
+    if (snapshot && Array.isArray(snapshot.ingredients)) {
+      snapshotLines = snapshot.ingredients.map((ing: any) => ({
+        inventoryItemId: String(ing.inventoryItemId),
+        quantityPerServing: Number(ing.amountMilli || 0) / 1000,
+        unit: String(ing.stockUnit || ing.recipeUnit || "unit"),
+        wastePercent: Number(ing.wastePercent || 0),
+        ingredientName: ing.name ? String(ing.name) : undefined,
+      }));
+    }
+    return {
+      menuItemId: String(row.menu_item_id),
+      quantity: Number(row.quantity || 0),
+      recipeDeductedAt: row.recipe_deducted_at ?? null,
+      recipeSnapshotLines: snapshotLines,
+      recipeYield: 1,
+      recipeWastePercent: snapshotLines ? 0 : undefined,
+    };
+  });
+
+  const stockCalc = calculateMenuStockAvailability({
+    menuItems,
+    inventoryItems,
+    recipes,
+    reservedOrderLines,
+  });
+
+  const [movementRows] = await connection.execute<RowDataPacket[]>(
+    "SELECT id,item_id,movement_type,delta_milli,created_at,reason FROM inventory_movements WHERE movement_type IN ('waste','damage') ORDER BY created_at DESC LIMIT 500",
+  );
+  const movements: InventoryMovementRecord[] = (movementRows as any[]).map((m) => ({
+    id: String(m.id),
+    inventoryItemId: String(m.item_id),
+    movementType: String(m.movement_type),
+    quantityDelta: Number(m.delta_milli || 0) / 1000,
+    createdAt: m.created_at,
+    note: m.reason ?? null,
+  }));
+
+  const [soldRows] = await connection.execute<RowDataPacket[]>(
+    `SELECT oi.menu_item_id, SUM(oi.quantity)::int AS qty
+     FROM cafe_order_items oi
+     JOIN cafe_orders o ON o.id = oi.order_id
+     WHERE o.status = 'paid' AND COALESCE(o.settled_at, o.created_at) >= CURRENT_DATE - INTERVAL '7 days'
+     GROUP BY oi.menu_item_id`,
+  );
+  const soldLines = (soldRows as any[]).map((r) => ({
+    menuItemId: String(r.menu_item_id),
+    quantity: Number(r.qty || 0),
+  }));
+
+  const wasteSummary = calculateInventoryWasteSummary({
+    inventoryItems,
+    movements,
+    recipes,
+    soldLines,
+  });
+
+  return {
+    generatedAt: new Date().toISOString(),
+    itemsByMenuItemId: stockCalc.itemsByMenuItemId,
+    summary: stockCalc.summary,
+    wasteSummary,
+  };
+}
+
+cafeRouter.get("/api/cafe/stock-status", cafeUser, async (_req, res, next) => {
+  try {
+    const payload = await buildCafeStockStatusPayload(pool as unknown as PoolConnection);
+    return res.json(payload);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+cafeRouter.post("/api/cafe/ai-insights", cafeUser, async (req, res, next) => {
+  try {
+    await ensureCafeTableColumns();
+    const lang = req.body?.lang === "ar" ? "ar" : "en";
+    const [pricingRows] = await pool.execute<RowDataPacket[]>(
+      "SELECT currency FROM pricing_config WHERE id=1",
+    );
+    const currency = String((pricingRows as any[])[0]?.currency || "EGP");
+    const [tableRows] = await pool.execute<RowDataPacket[]>(
+      `SELECT t.id,t.reserved,t.status_override,
+       (SELECT o.status FROM cafe_orders o WHERE o.table_id=t.id AND o.status IN (${occupiedTableStates.map(() => "?").join(",")}) LIMIT 1) AS active_status
+       FROM cafe_tables t WHERE t.active=TRUE`,
+      occupiedTableStates,
+    );
+    let occupied = 0;
+    let free = 0;
+    let reserved = 0;
+    let cleaning = 0;
+    let unavailable = 0;
+    for (const row of tableRows as any[]) {
+      if (row.active_status) occupied += 1;
+      else if (row.status_override === "unavailable") unavailable += 1;
+      else if (row.status_override === "cleaning") cleaning += 1;
+      else if (row.status_override === "reserved" || row.reserved) reserved += 1;
+      else free += 1;
+    }
+
+    const [shiftRows] = await pool.execute<RowDataPacket[]>(
+      "SELECT * FROM shifts WHERE area='cafe' AND status='open' ORDER BY opened_at DESC LIMIT 1",
+    );
+    const openShift = (shiftRows as any[])[0] || null;
+    const [todayOrderRows] = await pool.execute<RowDataPacket[]>(
+      `SELECT o.id,o.status,o.total_minor,o.paid_minor
+       FROM cafe_orders o
+       WHERE o.created_at >= CURRENT_DATE OR o.status IN (${occupiedTableStates.map(() => "?").join(",")})`,
+      occupiedTableStates,
+    );
+    const activeCount = (todayOrderRows as any[]).filter((o) =>
+      occupiedTableStates.includes(String(o.status)),
+    ).length;
+    const paidToday = (todayOrderRows as any[]).filter((o) => o.status === "paid");
+    const paidTodayRevenueMinor = paidToday.reduce(
+      (sum, o) => sum + Number(o.total_minor || 0),
+      0,
+    );
+    const [topItemRows] = await pool.execute<RowDataPacket[]>(
+      `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS rev
+       FROM cafe_order_items oi
+       JOIN cafe_orders o ON o.id=oi.order_id
+       WHERE o.status IN ('paid','open','sent','preparing','ready','served')
+         AND o.created_at >= CURRENT_DATE - INTERVAL '1 day'
+       GROUP BY oi.name_snapshot
+       ORDER BY qty DESC
+       LIMIT 5`,
+    );
+
+    const stockStatus = await buildCafeStockStatusPayload(pool as unknown as PoolConnection);
+    const lowestCapacityItems = Object.values(stockStatus.itemsByMenuItemId)
+      .filter((item) => item.tracked)
+      .sort((a, b) => (a.producibleCount ?? 9999) - (b.producibleCount ?? 9999))
+      .slice(0, 5)
+      .map((item) => ({
+        name: lang === "ar" ? item.nameAr || item.name : item.name,
+        status: item.status,
+        producibleCount: item.producibleCount,
+        bottleneckName: item.bottleneckIngredient
+          ? lang === "ar"
+            ? item.bottleneckIngredient.nameAr || item.bottleneckIngredient.name
+            : item.bottleneckIngredient.name
+          : null,
+      }));
+
+    const snapshot: CafeAiInsightsSnapshot = {
+      lang,
+      currency,
+      shift: openShift
+        ? {
+            status: String(openShift.status),
+            openedAt: openShift.opened_at ?? null,
+            invoiceCount: paidToday.length,
+            openOrderCount: activeCount,
+            grossSalesMinor: paidTodayRevenueMinor,
+            netSalesMinor: paidTodayRevenueMinor,
+            totalRefundsMinor: 0,
+          }
+        : null,
+      tables: {
+        total: (tableRows as any[]).length,
+        occupied,
+        free,
+        reserved,
+        cleaning,
+        unavailable,
+      },
+      orders: {
+        activeCount,
+        paidTodayCount: paidToday.length,
+        paidTodayRevenueMinor,
+        averageTicketMinor: paidToday.length ? Math.round(paidTodayRevenueMinor / paidToday.length) : 0,
+        topItems: (topItemRows as any[]).map((r) => ({
+          name: String(r.name),
+          quantity: Number(r.qty || 0),
+          revenueMinor: Number(r.rev || 0),
+        })),
+      },
+      stockAndWaste: {
+        trackedItems: stockStatus.summary.trackedItems,
+        inStockItems: stockStatus.summary.inStockItems,
+        lowStockItems: stockStatus.summary.lowStockItems,
+        outOfStockItems: stockStatus.summary.outOfStockItems,
+        wasteLossMinor: stockStatus.wasteSummary.wasteLossMinor,
+        damageLossMinor: stockStatus.wasteSummary.damageLossMinor,
+        totalLossMinor: stockStatus.wasteSummary.totalLossMinor,
+        expectedRecipeWasteMinor: stockStatus.wasteSummary.expectedRecipeWasteMinor,
+        lowestCapacityItems,
+      },
+    };
+
+    const insights = await generateCafeAiInsights(snapshot);
+    return res.json({ insights, snapshot });
+  } catch (error: any) {
+    if (error instanceof CafeAiInsightsError) {
+      return res.status(error.status).json({ error: error.code, message: error.message });
+    }
+    return next(error);
+  }
+});
+

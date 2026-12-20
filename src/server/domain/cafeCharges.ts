@@ -1,3 +1,5 @@
+export type CafeOrderType = "dine_in" | "takeaway";
+
 export interface CafeChargeConfig {
   serviceEnabled: boolean;
   servicePercent: number;
@@ -5,10 +7,25 @@ export interface CafeChargeConfig {
   vatPercent: number;
 }
 
+export function resolveEffectiveCafeChargeConfig(
+  config: CafeChargeConfig,
+  orderType: CafeOrderType = "dine_in",
+): CafeChargeConfig {
+  if (orderType === "takeaway") {
+    return {
+      ...config,
+      serviceEnabled: false,
+      servicePercent: 0,
+    };
+  }
+  return config;
+}
+
 export function calculateCafeCharges(
   subtotalMinor: number,
   discountMinor: number,
   config: CafeChargeConfig,
+  orderType: CafeOrderType = "dine_in",
 ) {
   if (
     !Number.isSafeInteger(subtotalMinor) ||
@@ -21,17 +38,20 @@ export function calculateCafeCharges(
       "Café subtotal and discount must be valid non-negative minor-unit amounts.",
     );
   }
-  for (const percent of [config.servicePercent, config.vatPercent]) {
+  const effectiveConfig = resolveEffectiveCafeChargeConfig(config, orderType);
+  for (const percent of [effectiveConfig.servicePercent, effectiveConfig.vatPercent]) {
     if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
       throw new RangeError("Café charge percentages must be between 0 and 100.");
     }
   }
 
   const taxableMinor = subtotalMinor - discountMinor;
-  const serviceMinor = config.serviceEnabled
-    ? Math.round((taxableMinor * config.servicePercent) / 100)
+  const serviceMinor = effectiveConfig.serviceEnabled
+    ? Math.round((taxableMinor * effectiveConfig.servicePercent) / 100)
     : 0;
-  const vatMinor = config.vatEnabled ? Math.round((taxableMinor * config.vatPercent) / 100) : 0;
+  const vatMinor = effectiveConfig.vatEnabled
+    ? Math.round((taxableMinor * effectiveConfig.vatPercent) / 100)
+    : 0;
   const totalMinor = taxableMinor + serviceMinor + vatMinor;
   if (!Number.isSafeInteger(totalMinor))
     throw new RangeError("Café invoice total exceeds the supported money range.");

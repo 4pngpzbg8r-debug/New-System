@@ -1548,7 +1548,17 @@ export function App() {
       content = <KidsView {...props} />;
       break;
     case "cafe":
-      content = <CafeView {...props} />;
+      content = (
+        <CafeView
+          {...props}
+          dark={dark}
+          onToggleDark={() => toggleWorkspaceDark((x) => !x)}
+          onToggleLang={() => setLang((x) => (x === "ar" ? "en" : "ar"))}
+          onLock={lockAccount}
+          onLogout={() => void logout()}
+          onOpenLauncher={() => setLauncherOpen(true)}
+        />
+      );
       break;
     case "menu":
       content = <MenuView {...props} />;
@@ -1662,8 +1672,12 @@ export function App() {
     <>
       {splashOverlay}
       <OfflineIndicator lang={lang} />
-      <div className="app-shell" dir={lang === "ar" ? "rtl" : "ltr"}>
-        <header className="pp-topbar">
+      <div
+        className={`app-shell${page === "cafe" ? " is-cafe-fullscreen" : ""}`}
+        dir={lang === "ar" ? "rtl" : "ltr"}
+      >
+        {page !== "cafe" && (
+          <header className="pp-topbar">
           <div className="topbar-main">
             <button
               type="button"
@@ -1861,20 +1875,22 @@ export function App() {
               </button>
             ))}
           </nav>
-        </header>
+          </header>
+        )}
 
-        <main className="main-panel">
-          <div className="workspace-content">
+        <main className={`main-panel${page === "cafe" ? " is-cafe-fullscreen" : ""}`}>
+          <div className={`workspace-content${page === "cafe" ? " is-cafe-fullscreen" : ""}`}>
             <WorkspaceErrorBoundary key={page} lang={lang}>
               {content}
             </WorkspaceErrorBoundary>
           </div>
         </main>
 
-        <div
-          className="pp-floating-dock"
-          aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
-        >
+        {page !== "cafe" && (
+          <div
+            className="pp-floating-dock"
+            aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
+          >
           <button
             type="button"
             className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}
@@ -1928,6 +1944,7 @@ export function App() {
           </button>
           <MessengerWidget {...props} />
         </div>
+        )}
 
         {launcherOpen ? (
           <div

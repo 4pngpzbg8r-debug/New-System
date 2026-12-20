@@ -236,13 +236,16 @@ export function computeOptimisticCafeTotals(
   discountMinor: number,
   charges: OptimisticChargeConfig,
   paidMinor = 0,
+  orderType: "dine_in" | "takeaway" = "dine_in",
 ) {
   const subtotalMinor = items.reduce((sum, line) => sum + Number(line?.lineMinor || 0), 0);
   const safeDiscount = Math.min(Math.max(0, Number(discountMinor || 0)), subtotalMinor);
   const taxableMinor = Math.max(0, subtotalMinor - safeDiscount);
-  const serviceChargeMinor = charges.serviceEnabled
-    ? Math.round((taxableMinor * Number(charges.servicePercent || 0)) / 100)
-    : 0;
+  const isTakeaway = orderType === "takeaway";
+  const serviceChargeMinor =
+    !isTakeaway && charges.serviceEnabled
+      ? Math.round((taxableMinor * Number(charges.servicePercent || 0)) / 100)
+      : 0;
   const vatMinor = charges.vatEnabled
     ? Math.round((taxableMinor * Number(charges.vatPercent || 0)) / 100)
     : 0;
@@ -271,6 +274,9 @@ export function buildOptimisticOrderWithLine(
     currency: string;
     shiftId: string;
     charges: OptimisticChargeConfig;
+    orderType?: "dine_in" | "takeaway";
+    customerName?: string | null;
+    customerPhone?: string | null;
     tempOrderId?: string;
     tempLineId?: string;
   },
@@ -332,15 +338,26 @@ export function buildOptimisticOrderWithLine(
     nextItems = [...currentItems, newLine];
   }
 
+  const resolvedOrderType: "dine_in" | "takeaway" =
+    existingOrder?.orderType === "takeaway" || params.orderType === "takeaway"
+      ? "takeaway"
+      : "dine_in";
   const baseOrder = existingOrder || {
     id: params.tempOrderId || `opt-order-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    tableId: table.id,
-    stationLabel: /^\d+$/.test(String(table.label)) ? `Table ${table.label}` : table.label,
+    tableId: table ? table.id : null,
+    stationLabel: table
+      ? /^\d+$/.test(String(table.label))
+        ? `Table ${table.label}`
+        : table.label
+      : "Takeaway",
+    orderType: resolvedOrderType,
+    customerName: params.customerName ?? null,
+    customerPhone: params.customerPhone ?? null,
     status: "open",
     notes: existingOrder?.notes ?? null,
     discountMinor: 0,
-    serviceChargeEnabled: charges.serviceEnabled,
-    serviceChargePercent: charges.servicePercent,
+    serviceChargeEnabled: resolvedOrderType === "takeaway" ? false : charges.serviceEnabled,
+    serviceChargePercent: resolvedOrderType === "takeaway" ? 0 : charges.servicePercent,
     vatEnabled: charges.vatEnabled,
     vatPercent: charges.vatPercent,
     paidMinor: 0,
@@ -362,6 +379,7 @@ export function buildOptimisticOrderWithLine(
       vatPercent: Number(baseOrder.vatPercent || 0),
     },
     Number(baseOrder.paidMinor || 0),
+    resolvedOrderType,
   );
 
   return {
@@ -399,6 +417,7 @@ export function buildOptimisticOrderWithQty(order: any, lineId: string, delta: n
       vatPercent: Number(order.vatPercent || 0),
     },
     Number(order.paidMinor || 0),
+    order.orderType === "takeaway" ? "takeaway" : "dine_in",
   );
 
   return {

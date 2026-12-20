@@ -12,6 +12,12 @@ type Recipient = { id: string; name: string; role: string };
 type ActiveThread =
   { kind: "channel"; channel: "team" | "kids" | "cafe" } | { kind: "direct"; recipientId: string };
 
+export interface MessengerWidgetProps extends ViewProps {
+  externalOpen?: boolean;
+  onExternalOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
+}
+
 export function MessengerWidget({
   user,
   data,
@@ -20,8 +26,17 @@ export function MessengerWidget({
   refresh,
   notify,
   onlineStaff = [],
-}: ViewProps) {
-  const [open, setOpen] = useState(false);
+  externalOpen,
+  onExternalOpenChange,
+  hideTrigger = false,
+}: MessengerWidgetProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = typeof externalOpen === "boolean" ? externalOpen : internalOpen;
+  const setOpen = (next: boolean | ((current: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    if (typeof externalOpen !== "boolean") setInternalOpen(resolved);
+    onExternalOpenChange?.(resolved);
+  };
   const [thread, setThread] = useState<ActiveThread>({ kind: "channel", channel: "team" });
   const [threadSearch, setThreadSearch] = useState("");
   const [recipients, setRecipients] = useState<Recipient[]>([]);
@@ -410,17 +425,19 @@ export function MessengerWidget({
         </section>
       )}
 
-      <button
-        type="button"
-        className={`floating-messenger-glass-btn floating-icon-only${unreadCount > 0 ? " has-unread" : ""}${open ? " is-open" : ""}`}
-        onClick={() => setOpen((current) => !current)}
-        aria-label={text("messages")}
-        aria-expanded={open}
-        title={text("messages")}
-      >
-        <img src={brandAssets.chatIcon} alt="" className="floating-btn-standalone-chat" />
-        {unreadCount > 0 && <i className="messenger-unread">{Math.min(unreadCount, 99)}</i>}
-      </button>
+      {!hideTrigger && (
+        <button
+          type="button"
+          className={`floating-messenger-glass-btn floating-icon-only${unreadCount > 0 ? " has-unread" : ""}${open ? " is-open" : ""}`}
+          onClick={() => setOpen((current) => !current)}
+          aria-label={text("messages")}
+          aria-expanded={open}
+          title={text("messages")}
+        >
+          <img src={brandAssets.chatIcon} alt="" className="floating-btn-standalone-chat" />
+          {unreadCount > 0 && <i className="messenger-unread">{Math.min(unreadCount, 99)}</i>}
+        </button>
+      )}
     </div>
   );
 }
