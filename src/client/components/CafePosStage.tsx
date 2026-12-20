@@ -4,7 +4,7 @@ import type { CafeTable } from "./cafeFloorGeometry.js";
 
 /**
  * Exact 16-table coordinates calibrated onto the uploaded Light & Dark 4K Café visual references
- * (IMG_0553_fd7ae03e.png / IMG_0554_d014e271.png, 4192x2368, ~16:9):
+ * (IMG_0553_fd7ae03e.webp / IMG_0554_d014e271.webp, 2048x1157, ~16:9):
  * - Front row (left -> right): 1 (far-left square), 2 (square), 3 (square), 4 (square), 5 (round)
  * - Middle row (right -> left): 6 (round), 7 (square), 8 (square), 9 (square)
  * - Left feature table: 10 (rectangular large 4-chair)
@@ -20,9 +20,9 @@ export interface CafeSceneSlot {
   heightPct: number;
 }
 
-export const CAFE_POS_SCENE_LIGHT = "/assets/aistudio/IMG_0553_fd7ae03e.png";
+export const CAFE_POS_SCENE_LIGHT = "/assets/aistudio/IMG_0553_fd7ae03e.webp";
 
-export const CAFE_POS_SCENE_DARK = "/assets/aistudio/IMG_0554_d014e271.png";
+export const CAFE_POS_SCENE_DARK = "/assets/aistudio/IMG_0554_d014e271.webp";
 
 export const CAFE_POS_SCENE_IMAGE = CAFE_POS_SCENE_LIGHT;
 

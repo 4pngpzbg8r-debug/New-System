@@ -1,5 +1,3 @@
-import "@testing-library/jest-dom/vitest";
-
 if (!process.env["PLAYPAUSE_OWNER_PASSWORD"]) {
   process.env["PLAYPAUSE_OWNER_PASSWORD"] = "TestPassword123";
 }
