@@ -12,6 +12,7 @@ import { routes as membershipRoutes } from "./memberships.server";
 import { routes as shiftRoutes } from "./shifts.server";
 import { routes as inventoryRoutes } from "./inventory.server";
 import { routes as uploadRoutes } from "./uploads.server";
+import { routes as approvalRoutes } from "./approvals.server";
 
 export const routes: ApiRoute[] = [
   ...authRoutes,
@@ -25,4 +26,5 @@ export const routes: ApiRoute[] = [
   ...inventoryRoutes,
   ...uploadRoutes,
   ...teamRoutes,
+  ...approvalRoutes,
 ];

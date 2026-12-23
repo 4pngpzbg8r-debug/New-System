@@ -1,6 +1,7 @@
 // Static Vite URL imports and direct public asset paths ensure identical URLs across SSR and client hydration.
 import robot from "../images/Robot.png?url";
-import logoSymbol from "../images/Logo symbol.PNG?url";
+import introLogoSymbol from "../images/Logo symbol.PNG?url";
+const logoSymbol = "/assets/playpause-app-icon.webp";
 import ticketFormat from "../images/ticket-format.webp?url";
 import membershipCard from "../images/membership-card.webp?url";
 import calendar from "../images/calendar.png?url";
@@ -43,6 +44,7 @@ const iconSettings = "/assets/aistudio/Gemini_Generated_Image_h0u8e6h0u8e6h0u8_6
 export const brandAssets = {
   robot,
   logoSymbol,
+  introLogoSymbol,
   ticketFormat,
   membershipCard,
   calendar,

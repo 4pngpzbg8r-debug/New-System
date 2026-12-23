@@ -3014,6 +3014,18 @@ cafeRouter.patch("/api/cafe/orders/:id/status", cafeUser, async (req, res, next)
           new Error("This order changed on another device; refresh it before updating."),
           { status: 409, code: "order_version_conflict" },
         );
+      if (
+        status === "cancelled" &&
+        actor.role !== "management" &&
+        (String(order.status) !== "open" || Number(order.paid_minor) > 0)
+      ) {
+        throw Object.assign(
+          new Error(
+            "Manager authorization is required to cancel a committed or paid order. Submit an approval request.",
+          ),
+          { status: 403, code: "manager_approval_required" },
+        );
+      }
       if (status === "cancelled" && Number(order.paid_minor) > 0)
         throw Object.assign(new Error("Refund the paid amount before cancelling the order."), {
           status: 409,

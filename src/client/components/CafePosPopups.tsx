@@ -2417,7 +2417,7 @@ export const CafeSettingsPopup: React.FC<CafeSettingsPopupProps> = ({
           <div className="pp-settings-cards">
             <div className="pp-settings-row-card">
               <div>
-                <strong>{isAr ? "مخطط الصالة (16 طاولة)" : "Floor Plan Layout (16 tables)"}</strong>
+                <strong>{isAr ? "مخطط الصالة (20 طاولة)" : "Floor Plan Layout (20 tables)"}</strong>
                 <small>
                   {layoutLocked
                     ? isAr

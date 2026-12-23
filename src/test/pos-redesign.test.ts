@@ -1052,22 +1052,22 @@ describe("Master UI/UX Upgrade: Inventory Aging, 16-Table 3D Floor Hotspots & Im
   });
 });
 
-describe("Dual-theme 16-table visual scene layout & table crop styles", () => {
-  it("defines 16 calibrated 16:9 slots (14 small tables + 2 large rectangular tables) across light & dark themes", () => {
-    expect(CAFE_SCENE_16_SLOTS).toHaveLength(16);
-    expect(new Set(CAFE_SCENE_16_SLOTS.map((s) => s.slot)).size).toBe(16);
+describe("Dual-theme 20-table visual scene layout & table crop styles", () => {
+  it("defines 20 calibrated 16:9 slots (18 round tables + 2 rectangular sofa tables 15 & 20) across light & dark themes", () => {
+    expect(CAFE_SCENE_16_SLOTS).toHaveLength(20);
+    expect(new Set(CAFE_SCENE_16_SLOTS.map((s) => s.slot)).size).toBe(20);
 
     const booths = CAFE_SCENE_16_SLOTS.filter((s) => s.kind === "native-booth");
     const smallTables = CAFE_SCENE_16_SLOTS.filter((s) => s.kind !== "native-booth");
     expect(booths).toHaveLength(2);
-    expect(smallTables).toHaveLength(14);
-    expect(booths.map((b) => b.slot)).toEqual([10, 15]);
+    expect(smallTables).toHaveLength(18);
+    expect(booths.map((b) => b.slot)).toEqual([15, 20]);
 
     // Every slot stays strictly inside safe full-width stage bounds away from top/bottom bars
     for (const slot of CAFE_SCENE_16_SLOTS) {
       expect(slot.x).toBeGreaterThan(5);
       expect(slot.x).toBeLessThan(95);
-      expect(slot.y).toBeGreaterThan(35);
+      expect(slot.y).toBeGreaterThan(28);
       expect(slot.y).toBeLessThan(84);
     }
 
@@ -1198,4 +1198,263 @@ describe("Takeaway order type & 0% service charge auto-exclusion", () => {
     );
   });
 });
+
+describe("Security safeguards: approval workflow, RBAC guards, secret-stripped export & non-destructive reset", () => {
+  it("blocks cashier committed-order cancellation, blocks self-approval, strips secrets on export, and preserves financial records on reset", async () => {
+    const login = async (user: string, password: string) => {
+      const res = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: user, password }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { access_token: string }).access_token;
+    };
+
+    const ownerToken = await login("waelyoussef", "TestPassword123");
+
+    // Create a cafe cashier and a second manager account
+    const createUser = async (username: string, role: string, password: string) => {
+      const res = await handleMockApiRequest(
+        "POST",
+        "/api/team/local-users",
+        new Request("http://localhost:3000/api/team/local-users", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${ownerToken}`,
+          },
+          body: JSON.stringify({
+            username,
+            displayName: username,
+            role,
+            password,
+          }),
+        }),
+      );
+      expect([201, 409]).toContain(res.status);
+    };
+
+    await createUser("sec_cafe_cashier", "cafe_cashier", "CashierPass123!");
+    await createUser("sec_manager_two", "management", "ManagerPass123!");
+    const cashierToken = await login("sec_cafe_cashier", "CashierPass123!");
+    const manager2Token = await login("sec_manager_two", "ManagerPass123!");
+
+    // Fetch a menu item and create + pay an order as owner
+    const menuJson = (await (
+      await handleMockApiRequest(
+        "GET",
+        "/api/menu",
+        new Request("http://localhost:3000/api/menu", {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        }),
+      )
+    ).json()) as { items: Array<{ id: string }> };
+
+    const orderRes = await handleMockApiRequest(
+      "POST",
+      "/api/cafe/orders",
+      new Request("http://localhost:3000/api/cafe/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+          "Idempotency-Key": `sec-order-${Date.now()}`,
+        },
+        body: JSON.stringify({
+          tableId: 15,
+          stationLabel: "15",
+          items: [{ menuItemId: menuJson.items[0].id, quantity: 1 }],
+        }),
+      }),
+    );
+    expect(orderRes.status).toBe(201);
+    const { order } = (await orderRes.json()) as {
+      order: { id: string; dueMinor: number };
+    };
+
+    const payRes = await handleMockApiRequest(
+      "POST",
+      `/api/cafe/orders/${order.id}/payments`,
+      new Request(`http://localhost:3000/api/cafe/orders/${order.id}/payments`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+          "Idempotency-Key": `sec-pay-${Date.now()}`,
+        },
+        body: JSON.stringify({ amountMinor: order.dueMinor, method: "cash" }),
+      }),
+    );
+    expect(payRes.status).toBe(200);
+
+    // 1. Cafe cashier MUST receive 403 when attempting to cancel a paid/committed order
+    const cancelRes = await handleMockApiRequest(
+      "PATCH",
+      `/api/cafe/orders/${order.id}/status`,
+      new Request(`http://localhost:3000/api/cafe/orders/${order.id}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cashierToken}`,
+        },
+        body: JSON.stringify({ status: "cancelled" }),
+      }),
+    );
+    expect(cancelRes.status).toBe(403);
+    expect(((await cancelRes.json()) as { error: string }).error).toBe(
+      "manager_approval_required",
+    );
+
+    // 2. Self-approval MUST be blocked (403 self_approval_forbidden)
+    const selfReqRes = await handleMockApiRequest(
+      "POST",
+      "/api/approvals",
+      new Request("http://localhost:3000/api/approvals", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({
+          actionType: "cafe_refund",
+          entityType: "cafe_order",
+          entityId: order.id,
+          originalAmountMinor: order.dueMinor,
+          adjustedAmountMinor: order.dueMinor,
+          reason: "Customer changed order before prep",
+        }),
+      }),
+    );
+    expect(selfReqRes.status).toBe(201);
+    const { approval } = (await selfReqRes.json()) as { approval: { id: string } };
+
+    const selfApproveRes = await handleMockApiRequest(
+      "POST",
+      `/api/approvals/${approval.id}/decision`,
+      new Request(`http://localhost:3000/api/approvals/${approval.id}/decision`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ decision: "approved" }),
+      }),
+    );
+    expect(selfApproveRes.status).toBe(403);
+    expect(((await selfApproveRes.json()) as { error: string }).error).toBe(
+      "self_approval_forbidden",
+    );
+
+    // Different manager CAN approve
+    const approveRes = await handleMockApiRequest(
+      "POST",
+      `/api/approvals/${approval.id}/decision`,
+      new Request(`http://localhost:3000/api/approvals/${approval.id}/decision`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${manager2Token}`,
+        },
+        body: JSON.stringify({ decision: "approved", note: "Verified with customer" }),
+      }),
+    );
+    expect(approveRes.status).toBe(200);
+    expect(((await approveRes.json()) as { approval: { status: string } }).approval.status).toBe(
+      "approved",
+    );
+
+    // 3. Export RBAC: cashier blocked, manager succeeds with zero secret keys
+    const cashierExport = await handleMockApiRequest(
+      "GET",
+      "/api/data/export",
+      new Request("http://localhost:3000/api/data/export", {
+        headers: { Authorization: `Bearer ${cashierToken}` },
+      }),
+    );
+    expect(cashierExport.status).toBe(403);
+
+    const managerExport = await handleMockApiRequest(
+      "GET",
+      "/api/data/export",
+      new Request(
+        "http://localhost:3000/api/data/export?categories=cafeOrders,payments,approvals,audit",
+        {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        },
+      ),
+    );
+    expect(managerExport.status).toBe(200);
+    const exportedJson = (await managerExport.json()) as {
+      counts: Record<string, number>;
+      data: Record<string, unknown[]>;
+    };
+    const rawExport = JSON.stringify(exportedJson.data);
+    expect(rawExport).not.toMatch(/"(passwordHash|password|secret|private_key)"/i);
+    expect(exportedJson.counts.cafeOrders).toBeGreaterThanOrEqual(1);
+    const beforeOrdersCount = exportedJson.counts.cafeOrders;
+    const beforePaymentsCount = exportedJson.counts.payments;
+
+    // 4. Controlled reset rejects without RESET phrase and preserves records when confirmed
+    const badReset = await handleMockApiRequest(
+      "POST",
+      "/api/data/reset",
+      new Request("http://localhost:3000/api/data/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({
+          mode: "reporting_period",
+          confirmPhrase: "wrong",
+          acknowledged: true,
+        }),
+      }),
+    );
+    expect(badReset.status).toBe(400);
+
+    const okReset = await handleMockApiRequest(
+      "POST",
+      "/api/data/reset",
+      new Request("http://localhost:3000/api/data/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({
+          mode: "reporting_period",
+          periodLabel: "2026-12",
+          confirmPhrase: "RESET",
+          acknowledged: true,
+        }),
+      }),
+    );
+    expect(okReset.status).toBe(200);
+    const resetJson = (await okReset.json()) as {
+      reset: { historicalFinancialRecordsPreserved: boolean };
+    };
+    expect(resetJson.reset.historicalFinancialRecordsPreserved).toBe(true);
+
+    // Historical orders & payments remain intact
+    const afterExport = (await (
+      await handleMockApiRequest(
+        "GET",
+        "/api/data/export",
+        new Request("http://localhost:3000/api/data/export?categories=cafeOrders,payments", {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        }),
+      )
+    ).json()) as { counts: Record<string, number> };
+    expect(afterExport.counts.cafeOrders).toBe(beforeOrdersCount);
+    expect(afterExport.counts.payments).toBe(beforePaymentsCount);
+  });
+});
+
+
 

@@ -590,19 +590,19 @@ function createInitialStore(): MockStore {
         updatedAt: now,
       },
     ],
-    tables: Array.from({ length: 16 }, (_, i) => {
+    tables: Array.from({ length: 20 }, (_, i) => {
       const num = i + 1;
       return {
         id: num,
         label: `Table ${num}`,
         sortOrder: num,
         tableNumber: num,
-        capacity: 4,
+        capacity: num === 15 || num === 20 ? 6 : 4,
         reserved: false,
         posX: null as number | null,
         posY: null as number | null,
         rotation: 0,
-        tableType: num === 11 || num === 16 ? "rectangular" : "round",
+        tableType: num === 15 || num === 20 ? "rectangular" : "round",
         statusOverride: null as string | null,
         locked: false,
         reservation: null as any,
@@ -1616,6 +1616,17 @@ export async function handleMockApiRequest(
       });
     }
 
+    if (deltaMinutes < 0 && actor.role !== "management" && paidMinor > 0 && !body?.preview) {
+      return json(
+        {
+          error: "manager_authorization_required",
+          message:
+            "Manager authorization is required to reduce paid session duration. Submit an approval request.",
+        },
+        403,
+      );
+    }
+
     if (refundDueMinor > 0) {
       if (!body?.confirmRefund) {
         return json(
@@ -2576,7 +2587,7 @@ export async function handleMockApiRequest(
       ...t,
       rotation: Number(t.rotation ?? 0),
       tableType:
-        t.tableType || (t.tableNumber === 11 || t.tableNumber === 16 ? "rectangular" : "round"),
+        t.tableType || (t.tableNumber === 15 || t.tableNumber === 20 ? "rectangular" : "round"),
       statusOverride: t.statusOverride ?? null,
       locked: Boolean(t.locked ?? false),
       reservation: t.reservation ?? null,
@@ -3558,6 +3569,20 @@ export async function handleMockApiRequest(
     const body = await readJson(request);
     const order = store.orders.find((o) => o.id === params!.id);
     if (!order) return json({ error: "order_not_found" }, 404);
+    if (
+      body.status === "cancelled" &&
+      actor.role !== "management" &&
+      (String(order.status) !== "open" || Number(order.paidMinor || 0) > 0)
+    ) {
+      return json(
+        {
+          error: "manager_approval_required",
+          message:
+            "Manager authorization is required to cancel a committed or paid order. Submit an approval request.",
+        },
+        403,
+      );
+    }
     if (body.status === "cancelled" && Number(order.paidMinor || 0) > 0) {
       return json(
         {
@@ -4744,6 +4769,256 @@ export async function handleMockApiRequest(
       netSales: [{ currency: store.pricing.currency, totalMinor: netTotal }],
       profit: { available: false, reason: "In-memory preview mode." },
       insights: buildBusinessInsights(paymentRows, { lowStock, outOfStock }),
+    });
+  }
+
+  // =========================================================================
+  // MANAGER APPROVAL REQUESTS & IMMUTABLE AUDIT TRAIL
+  // =========================================================================
+  const approvalList = ((store as any).approvals ||= []) as Array<any>;
+  if (method === "GET" && path === "/api/approvals") {
+    const actor = requireActor(request, store);
+    if (actor instanceof Response) return actor;
+    const url = new URL(request.url);
+    const statusFilter = url.searchParams.get("status");
+    let items =
+      actor.role === "management"
+        ? [...approvalList]
+        : approvalList.filter((a) => a.requestedBy === actor.id);
+    if (statusFilter && ["pending", "approved", "rejected"].includes(statusFilter)) {
+      items = items.filter((a) => a.status === statusFilter);
+    }
+    items.sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt)));
+    return json({
+      approvals: items,
+      pendingCount: items.filter((a) => a.status === "pending").length,
+    });
+  }
+
+  if (method === "POST" && path === "/api/approvals") {
+    const actor = requireActor(request, store);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    const validActions = [
+      "kids_refund",
+      "kids_time_reduction",
+      "kids_cancel",
+      "cafe_refund",
+      "cafe_cancel",
+    ];
+    if (
+      !validActions.includes(body?.actionType) ||
+      !["kids_ticket", "cafe_order"].includes(body?.entityType) ||
+      !body?.entityId ||
+      String(body?.reason || "").trim().length < 3
+    ) {
+      return json(
+        {
+          error: "invalid_approval_request",
+          message: "Provide a valid action type, target reference, and reason.",
+        },
+        400,
+      );
+    }
+    if (actor.role === "cafe_cashier" && body.entityType === "kids_ticket") {
+      return json({ error: "forbidden_domain" }, 403);
+    }
+    if (actor.role === "kids_cashier" && body.entityType === "cafe_order") {
+      return json({ error: "forbidden_domain" }, 403);
+    }
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: randomUUID(),
+      actionType: body.actionType,
+      entityType: body.entityType,
+      entityId: String(body.entityId),
+      referenceLabel: body.referenceLabel ? String(body.referenceLabel) : null,
+      originalAmountMinor: Math.max(0, Math.round(Number(body.originalAmountMinor || 0))),
+      adjustedAmountMinor: Math.max(0, Math.round(Number(body.adjustedAmountMinor || 0))),
+      deltaMinutes: body.deltaMinutes != null ? Number(body.deltaMinutes) : null,
+      reason: String(body.reason).trim().slice(0, 500),
+      status: "pending",
+      requestedBy: actor.id,
+      requestedByName: actor.display_name || actor.username,
+      requestedAt: nowIso,
+      decidedBy: null,
+      decidedByName: null,
+      decidedAt: null,
+      decisionNote: null,
+    };
+    approvalList.unshift(record);
+    store.audit.unshift({
+      id: randomUUID(),
+      actorId: actor.id,
+      actorName: actor.display_name || actor.username,
+      entityType: "approval_request",
+      entityId: record.id,
+      action: "requested",
+      details: {
+        actionType: record.actionType,
+        targetId: record.entityId,
+        originalAmountMinor: record.originalAmountMinor,
+        adjustedAmountMinor: record.adjustedAmountMinor,
+        reason: record.reason,
+      },
+      createdAt: nowIso,
+    });
+    return json({ approval: record }, 201);
+  }
+
+  params = matchPath("/api/approvals/:id/decision", path);
+  if (method === "POST" && params) {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    if (!["approved", "rejected"].includes(body?.decision)) {
+      return json({ error: "invalid_decision" }, 400);
+    }
+    const record = approvalList.find((a) => a.id === params!.id);
+    if (!record) return json({ error: "approval_not_found" }, 404);
+    if (record.status !== "pending") {
+      return json({ error: "approval_already_decided" }, 409);
+    }
+    if (record.requestedBy === actor.id) {
+      return json(
+        {
+          error: "self_approval_forbidden",
+          message: "You cannot approve or reject your own request.",
+        },
+        403,
+      );
+    }
+    const nowIso = new Date().toISOString();
+    record.status = body.decision;
+    record.decidedBy = actor.id;
+    record.decidedByName = actor.display_name || actor.username;
+    record.decidedAt = nowIso;
+    record.decisionNote = body.note ? String(body.note).trim().slice(0, 500) : null;
+    store.audit.unshift({
+      id: randomUUID(),
+      actorId: actor.id,
+      actorName: actor.display_name || actor.username,
+      entityType: "approval_request",
+      entityId: record.id,
+      action: body.decision,
+      details: {
+        requestedBy: record.requestedBy,
+        approvingManager: actor.id,
+        actionType: record.actionType,
+        targetId: record.entityId,
+        originalAmountMinor: record.originalAmountMinor,
+        adjustedAmountMinor: record.adjustedAmountMinor,
+        reason: record.reason,
+        decisionNote: record.decisionNote,
+      },
+      createdAt: nowIso,
+    });
+    return json({ approval: record });
+  }
+
+  // =========================================================================
+  // DATA MANAGEMENT & EXPORT (SECRET-STRIPPED) + CONTROLLED PERIOD RESET
+  // =========================================================================
+  if (method === "GET" && path === "/api/data/export") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const url = new URL(request.url);
+    const reqCats = (url.searchParams.get("categories") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const safeStrip = (val: unknown): unknown => {
+      if (Array.isArray(val)) return val.map(safeStrip);
+      if (val && typeof val === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (/(password|passcode|hash|secret|token|apikey|api_key|private_key)/i.test(k)) continue;
+          out[k] = safeStrip(v);
+        }
+        return out;
+      }
+      return val;
+    };
+    const pool: Record<string, unknown[]> = {
+      customers: store.customers,
+      kidsTickets: store.tickets,
+      cafeOrders: store.orders,
+      payments: store.payments,
+      shifts: store.shifts,
+      menuItems: store.menuItems,
+      inventory: store.inventory,
+      pricing: [store.pricing],
+      audit: store.audit,
+      approvals: approvalList,
+    };
+    const cats = reqCats.length ? reqCats.filter((c) => c in pool) : Object.keys(pool);
+    const data: Record<string, unknown[]> = {};
+    for (const c of cats) data[c] = safeStrip(pool[c] || []) as unknown[];
+    store.audit.unshift({
+      id: randomUUID(),
+      actorId: actor.id,
+      actorName: actor.display_name || actor.username,
+      entityType: "data_export",
+      entityId: randomUUID(),
+      action: "exported",
+      details: { categories: cats },
+      createdAt: new Date().toISOString(),
+    });
+    return json({
+      exportedAt: new Date().toISOString(),
+      exportedBy: actor.display_name || actor.username,
+      categories: cats,
+      counts: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length])),
+      data,
+    });
+  }
+
+  if (method === "POST" && path === "/api/data/reset") {
+    const actor = requireActor(request, store, ["management"]);
+    if (actor instanceof Response) return actor;
+    const body = await readJson(request);
+    if (
+      !body?.acknowledged ||
+      body?.confirmPhrase !== "RESET" ||
+      !["reporting_period", "operational_counters", "archive_snapshot"].includes(body?.mode)
+    ) {
+      return json(
+        {
+          error: "confirmation_required",
+          message: "Type RESET and acknowledge the warning to continue.",
+        },
+        400,
+      );
+    }
+    const nowIso = new Date().toISOString();
+    const refId = randomUUID();
+    const summary = {
+      id: refId,
+      mode: body.mode,
+      periodLabel: body.periodLabel || nowIso.slice(0, 10),
+      executedBy: actor.display_name || actor.username,
+      executedAt: nowIso,
+      historicalFinancialRecordsPreserved: true,
+      note: body.note || null,
+    };
+    store.audit.unshift({
+      id: randomUUID(),
+      actorId: actor.id,
+      actorName: actor.display_name || actor.username,
+      entityType: "system_reset",
+      entityId: refId,
+      action: body.mode,
+      details: {
+        ...summary,
+        preserved: ["orders", "payments", "tickets", "audit", "shifts"],
+      },
+      createdAt: nowIso,
+    });
+    return json({
+      ok: true,
+      reset: summary,
+      message:
+        "Operational period recorded safely. All historical invoices, payments, tickets, and audit records remain intact.",
     });
   }
 

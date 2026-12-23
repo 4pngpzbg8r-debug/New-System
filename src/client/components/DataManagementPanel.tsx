@@ -1,0 +1,321 @@
+import { useState } from "react";
+import { Archive, DatabaseBackup, Download, FileSpreadsheet, RotateCcw, ShieldCheck } from "lucide-react";
+import { api } from "../api.js";
+import { Alert, Button, Card, Field, Input, SectionTitle, Select } from "../components.js";
+import type { Language } from "../i18n.js";
+
+const CATEGORIES = [
+  { key: "customers", ar: "العملاء والأطفال", en: "Customers & Children" },
+  { key: "kidsTickets", ar: "تذاكر وجلسات الكيدز إيريا", en: "Kids Area Tickets & Sessions" },
+  { key: "cafeOrders", ar: "طلبات وفواتير الكافيه", en: "Café Orders & Invoices" },
+  { key: "payments", ar: "المدفوعات والاستردادات", en: "Payments & Refunds" },
+  { key: "shifts", ar: "الورديات", en: "Shifts" },
+  { key: "menuItems", ar: "أصناف المنيو", en: "Menu Items" },
+  { key: "inventory", ar: "المخزون", en: "Inventory" },
+  { key: "pricing", ar: "التسعير والعروض", en: "Pricing & Promotions" },
+  { key: "approvals", ar: "طلبات موافقات الإدارة", en: "Approval Requests" },
+  { key: "audit", ar: "سجل التدقيق", en: "Audit Log" },
+];
+
+function downloadBlob(content: string, filename: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function toCsv(rows: Record<string, unknown>[]): string {
+  if (!rows.length) return "";
+  const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+  const esc = (v: unknown) => {
+    const s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  return [headers.join(","), ...rows.map((r) => headers.map((h) => esc(r[h])).join(","))].join("\n");
+}
+
+export function DataManagementPanel({
+  lang,
+  notify,
+}: {
+  lang: Language;
+  notify: (message: string, kind?: "success" | "error" | "info") => void;
+}) {
+  const isAr = lang === "ar";
+  const [selected, setSelected] = useState<string[]>(CATEGORIES.map((c) => c.key));
+  const [busy, setBusy] = useState(false);
+
+  // Controlled Reset state
+  const [resetMode, setResetMode] = useState<
+    "reporting_period" | "operational_counters" | "archive_snapshot"
+  >("reporting_period");
+  const [periodLabel, setPeriodLabel] = useState(() => new Date().toISOString().slice(0, 7));
+  const [resetNote, setResetNote] = useState("");
+  const [confirmPhrase, setConfirmPhrase] = useState("");
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const toggleCat = (key: string) => {
+    setSelected((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const runExport = async (format: "json" | "csv" | "xlsx") => {
+    if (!selected.length) {
+      notify(isAr ? "اختر فئة بيانات واحدة على الأقل." : "Select at least one data category.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{
+        exportedAt: string;
+        exportedBy: string;
+        data: Record<string, Record<string, unknown>[]>;
+      }>(`/api/public/data/export?categories=${encodeURIComponent(selected.join(","))}`);
+      const stamp = new Date().toISOString().slice(0, 10);
+
+      if (format === "json") {
+        downloadBlob(
+          JSON.stringify(res, null, 2),
+          `playpause-backup-${stamp}.json`,
+          "application/json",
+        );
+      } else if (format === "csv") {
+        const combined: string[] = [];
+        for (const [cat, list] of Object.entries(res.data || {})) {
+          if (!Array.isArray(list) || !list.length) continue;
+          combined.push(`# ${cat}`);
+          combined.push(toCsv(list));
+          combined.push("");
+        }
+        downloadBlob(
+          combined.join("\n") || "No data rows in selected categories",
+          `playpause-export-${stamp}.csv`,
+          "text/csv;charset=utf-8",
+        );
+      } else {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.utils.book_new();
+        for (const [cat, list] of Object.entries(res.data || {})) {
+          const safeRows = (Array.isArray(list) ? list : []).map((r) => {
+            const flat: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(r || {})) {
+              flat[k] = v && typeof v === "object" ? JSON.stringify(v) : v;
+            }
+            return flat;
+          });
+          const ws = XLSX.utils.json_to_sheet(safeRows.length ? safeRows : [{ empty: true }]);
+          XLSX.utils.book_append_sheet(wb, ws, cat.slice(0, 31));
+        }
+        XLSX.writeFile(wb, `playpause-export-${stamp}.xlsx`);
+      }
+
+      notify(
+        isAr
+          ? "تم تصدير البيانات بأمان بدون تضمين كلمات المرور أو المفاتيح السرية."
+          : "Export completed securely with all secrets excluded.",
+        "success",
+      );
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : "Export failed", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runControlledReset = async () => {
+    if (!acknowledged || confirmPhrase.trim() !== "RESET") {
+      notify(
+        isAr
+          ? "اكتب RESET وقم بتأكيد التحذير أولاً."
+          : "Type RESET and acknowledge the safeguard first.",
+        "error",
+      );
+      return;
+    }
+    setResetBusy(true);
+    try {
+      // Automatically download a safety backup snapshot before initializing the new period
+      await runExport("json");
+      await api("/api/public/data/reset", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: resetMode,
+          periodLabel: periodLabel.trim() || undefined,
+          note: resetNote.trim() || undefined,
+          confirmPhrase: confirmPhrase.trim(),
+          acknowledged: true,
+        }),
+      });
+      setConfirmPhrase("");
+      setAcknowledged(false);
+      setResetNote("");
+      notify(
+        isAr
+          ? "تم تسجيل الفترة التشغيلية الجديدة مع الاحتفاظ الكامل بكافة السجلات المالية والتاريخية."
+          : "New operational period recorded. All historical financial records remain intact.",
+        "success",
+      );
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : "Reset failed", "error");
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  return (
+    <div className="stack" style={{ gap: 16 }}>
+      <Card className="stack">
+        <SectionTitle>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <DatabaseBackup size={18} />
+            {isAr ? "إدارة البيانات والتصدير" : "Data Management & Export"}
+          </span>
+        </SectionTitle>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          {isAr
+            ? "تصدير شامل بصيغ Excel و CSV و JSON مع استبعاد كامل لكلمات المرور والمفاتيح السرية."
+            : "Export operational and financial data to Excel, CSV, or JSON with secrets automatically stripped."}
+        </p>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(195px, 1fr))",
+            gap: 8,
+          }}
+        >
+          {CATEGORIES.map((cat) => (
+            <label
+              key={cat.key}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "8px 10px",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+                cursor: "pointer",
+                fontSize: 13,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={selected.includes(cat.key)}
+                onChange={() => toggleCat(cat.key)}
+              />
+              <span>{isAr ? cat.ar : cat.en}</span>
+            </label>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Button kind="primary" disabled={busy} onClick={() => void runExport("xlsx")}>
+            <FileSpreadsheet size={15} /> {isAr ? "تصدير Excel (.xlsx)" : "Export Excel (.xlsx)"}
+          </Button>
+          <Button kind="secondary" disabled={busy} onClick={() => void runExport("csv")}>
+            <Download size={15} /> {isAr ? "تصدير CSV" : "Export CSV"}
+          </Button>
+          <Button kind="secondary" disabled={busy} onClick={() => void runExport("json")}>
+            <Archive size={15} /> {isAr ? "نسخة احتياطية JSON" : "JSON Backup"}
+          </Button>
+        </div>
+      </Card>
+
+      <Card className="stack">
+        <SectionTitle>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <RotateCcw size={18} />
+            {isAr
+              ? "تهيئة فترة تشغيلية جديدة / إعادة ضبط محكومة"
+              : "Controlled System Reset & Period Initialization"}
+          </span>
+        </SectionTitle>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          {isAr
+            ? "عملية آمنة ومحميّة: لا يتم حذف أي فواتير مكتملة أو مدفوعات أو تذاكر أو سجلات تدقيق."
+            : "Safe operation: completed invoices, payments, refunds, tickets, and audit logs are never deleted."}
+        </p>
+        <Alert kind="info">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <ShieldCheck size={15} />
+            {isAr
+              ? "قبل تنفيذ التهيئة، يتم تنزيل نسخة احتياطية JSON تلقائياً وتوثيق العملية في سجل التدقيق الدائم."
+              : "A JSON backup is automatically downloaded and the action is permanently recorded in the audit log."}
+          </span>
+        </Alert>
+        <div className="form-grid">
+          <Field label={isAr ? "نوع العملية" : "Operation Mode"}>
+            <Select
+              value={resetMode}
+              onChange={(e) =>
+                setResetMode(
+                  e.target.value as
+                    | "reporting_period"
+                    | "operational_counters"
+                    | "archive_snapshot",
+                )
+              }
+            >
+              <option value="reporting_period">
+                {isAr ? "بدء فترة تقارير جديدة" : "Start New Reporting Period"}
+              </option>
+              <option value="operational_counters">
+                {isAr ? "تصفير عدادات تشغيلية محددة" : "Reset Operational Counters"}
+              </option>
+              <option value="archive_snapshot">
+                {isAr ? "أرشفة البيانات الحالية" : "Archive Current Period Snapshot"}
+              </option>
+            </Select>
+          </Field>
+          <Field label={isAr ? "اسم / تاريخ الفترة" : "Period Label"}>
+            <Input
+              value={periodLabel}
+              onChange={(e) => setPeriodLabel(e.target.value)}
+              placeholder="2026-12"
+            />
+          </Field>
+          <Field label={isAr ? "ملاحظة (اختياري)" : "Note (optional)"}>
+            <Input
+              value={resetNote}
+              onChange={(e) => setResetNote(e.target.value)}
+              placeholder={isAr ? "سبب التهيئة..." : "Reason for initialization..."}
+            />
+          </Field>
+          <Field label={isAr ? "اكتب RESET للتأكيد" : "Type RESET to confirm"}>
+            <Input
+              value={confirmPhrase}
+              onChange={(e) => setConfirmPhrase(e.target.value)}
+              placeholder="RESET"
+              dir="ltr"
+            />
+          </Field>
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => setAcknowledged(e.target.checked)}
+          />
+          <span>
+            {isAr
+              ? "أقر بأنني راجعت نطاق العملية وأؤكد أن السجلات المالية التاريخية ستظل محفوظة."
+              : "I understand this records a new period and preserves all historical financial records."}
+          </span>
+        </label>
+        <div>
+          <Button
+            kind="danger"
+            disabled={resetBusy || !acknowledged || confirmPhrase.trim() !== "RESET"}
+            onClick={() => void runControlledReset()}
+          >
+            <RotateCcw size={15} />{" "}
+            {isAr ? "إنشاء نسخة احتياطية وتنفيذ التهيئة" : "Backup & Execute Period Initialization"}
+          </Button>
+        </div>
+      </Card>
+    </div>
+  );
+}

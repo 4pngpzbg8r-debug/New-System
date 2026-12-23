@@ -17,12 +17,40 @@ export type Promotion = {
   members: "any" | "members" | "non_members";
   stacking: "exclusive" | "stack";
 };
+export type CustomPackage = {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  priceMinor: number;
+  includedChildren: number;
+  includedMinutes: number;
+  extraHourMinor: number;
+  extraHalfHourMinor: number;
+  weekdays: number[];
+  startDate?: string;
+  endDate?: string;
+};
+export type FreeTimePromotion = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  requiredPaidMinutes: number;
+  freeMinutes: number;
+  restOfDayClosingTime?: string;
+  weekdays: number[];
+  startDate?: string;
+  endDate?: string;
+};
 export type PricingConfig = {
   currency: string;
   timezone: string;
   intervalMinutes: number;
   intervalRates: IntervalRate[];
   promotions: Promotion[];
+  customPackages?: CustomPackage[];
+  freeTimePromotions?: FreeTimePromotion[];
   membershipEnabled: boolean;
   membershipDiscountPercent: number;
   version: number;

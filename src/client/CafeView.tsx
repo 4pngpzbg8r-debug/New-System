@@ -1983,7 +1983,7 @@ export function CafeView(props: CafeViewProps) {
       setDraftPositions({});
       setEditLayoutMode(false);
       notify(
-        txt(lang, "Restored default 16-table layout.", "تمت استعادة التخطيط الافتراضي لـ 16 طاولة."),
+        txt(lang, "Restored default 20-table layout.", "تمت استعادة التخطيط الافتراضي لـ 20 طاولة."),
         "success",
       );
       await Promise.all([refresh(), load()]);

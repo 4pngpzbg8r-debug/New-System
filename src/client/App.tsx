@@ -1368,7 +1368,7 @@ export function App() {
             <div className="pp-intro-emblem-shell">
               <img
                 className="pp-intro-logo"
-                src={brandAssets.logoSymbol}
+                src={brandAssets.introLogoSymbol}
                 alt="PLAYPAUSE"
                 decoding="async"
                 fetchPriority="high"

@@ -11129,11 +11129,11 @@ html.dark .kids-overtime-row {
   animation: ppFadeIn 0.16s ease both;
 }
 .kids-ticket-modal {
-  width: min(860px, 100%);
-  max-height: min(92vh, 840px);
+  width: min(1080px, calc(100vw - 24px));
+  max-height: calc(100dvh - 20px);
   overflow-y: auto;
-  padding: clamp(16px, 2.2vw, 24px);
-  border-radius: 26px;
+  padding: clamp(12px, 1.4vw, 18px) clamp(14px, 1.8vw, 22px);
+  border-radius: 24px;
   background: var(--pp-card-grad, var(--surface));
   border: 1px solid color-mix(in srgb, var(--border) 75%, #ffffff);
   box-shadow:
@@ -11142,7 +11142,7 @@ html.dark .kids-overtime-row {
   color: var(--foreground);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   animation: ppScaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 html.dark .kids-ticket-modal {
@@ -11153,15 +11153,73 @@ html.dark .kids-ticket-modal {
 }
 .kids-modal-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 12px;
   align-items: start;
 }
 .kids-modal-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
+}
+@media (min-width: 960px) and (min-height: 700px) {
+  .kids-ticket-modal {
+    overflow: hidden;
+  }
+}
+/* Glossy 3D WhatsApp & Phone contact action buttons */
+.pp-contact-3d-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+  white-space: nowrap;
+}
+.pp-contact-3d-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+}
+.pp-contact-3d-btn:active {
+  transform: translateY(1px);
+}
+.pp-contact-3d-btn.is-whatsapp {
+  background: linear-gradient(180deg, #2ee66f 0%, #25d366 48%, #128c7e 100%);
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.35);
+  box-shadow:
+    0 5px 14px rgba(18, 140, 126, 0.38),
+    0 2px 0 #0e6f63,
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.pp-contact-3d-btn.is-phone {
+  background: linear-gradient(180deg, #4b8dff 0%, #2563eb 52%, #1d4ed8 100%);
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.32);
+  box-shadow:
+    0 5px 14px rgba(37, 99, 235, 0.35),
+    0 2px 0 #1e40af,
+    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.pp-contact-3d-icon {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.kids-contact-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 /* Prominent Additional Time & Additional Amount Due Callout Pair */
@@ -14357,36 +14415,68 @@ html.dark .pp-cafe-pos-root,
 }
 
 .pp-cafe-stage-bg-img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: fill;
   display: block;
   pointer-events: none;
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), filter 0.65s ease;
+}
+.pp-cafe-stage-bg-img.is-day-layer {
+  opacity: 1;
+  z-index: 1;
+}
+.pp-cafe-stage-bg-img.is-day-layer.is-hidden {
+  opacity: 0;
+}
+.pp-cafe-stage-bg-img.is-night-layer {
+  opacity: 0;
+  z-index: 2;
+}
+.pp-cafe-stage-bg-img.is-night-layer.is-visible {
+  opacity: 1;
+}
+.pp-cafe-night-lighting {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  background:
+    radial-gradient(ellipse 46% 32% at 50% 18%, rgba(255, 198, 120, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 22% 24% at 15% 24%, rgba(255, 186, 102, 0.12) 0%, transparent 70%),
+    radial-gradient(ellipse 28% 28% at 88% 36%, rgba(74, 144, 255, 0.14) 0%, transparent 72%),
+    linear-gradient(180deg, rgba(10, 14, 26, 0.22) 0%, rgba(10, 14, 26, 0.04) 40%, rgba(10, 14, 26, 0.18) 100%);
+  mix-blend-mode: screen;
+}
+.pp-cafe-night-lighting.is-visible {
+  opacity: 1;
 }
 
-/* Soft frosted masks concealing baked-in static mockup UI inside uploaded floor JPEGs */
+/* Soft frosted masks concealing baked-in static header/dock chrome & Table 2 pill in 20-table renders */
 .pp-cafe-stage-top-mask,
-.pp-cafe-stage-top-pills-mask,
-.pp-cafe-stage-left-mask,
-.pp-cafe-stage-right-mask,
 .pp-cafe-stage-bottom-mask,
 .pp-cafe-stage-selected-mask {
   position: absolute;
   pointer-events: none;
   z-index: 4;
+  transition: background 0.55s ease;
 }
 
 .pp-cafe-stage-top-mask {
   top: 0;
   left: 0;
   right: 0;
-  height: 10.2%;
+  height: 9.6%;
   backdrop-filter: blur(28px) saturate(1.06);
   background: linear-gradient(
     180deg,
-    rgba(245, 239, 230, 0.98) 0%,
-    rgba(245, 239, 230, 0.94) 76%,
-    rgba(245, 239, 230, 0) 100%
+    rgba(248, 244, 238, 0.99) 0%,
+    rgba(248, 244, 238, 0.95) 78%,
+    rgba(248, 244, 238, 0) 100%
   );
 }
 
@@ -14394,33 +14484,33 @@ html.dark .pp-cafe-pos-root,
   left: 0;
   right: 0;
   bottom: 0;
-  height: 11.4%;
+  height: 11.8%;
   backdrop-filter: blur(26px);
   background: linear-gradient(
     0deg,
-    rgba(237, 228, 214, 0.96) 0%,
-    rgba(237, 228, 214, 0.82) 72%,
-    rgba(237, 228, 214, 0) 100%
+    rgba(242, 234, 222, 0.96) 0%,
+    rgba(242, 234, 222, 0.84) 76%,
+    rgba(242, 234, 222, 0) 100%
   );
 }
 
 .pp-cafe-stage-selected-mask {
-  left: 25.6%;
-  top: 68.1%;
-  width: 6.2%;
-  height: 4.2%;
+  left: 33.8%;
+  top: 65.5%;
+  width: 6.4%;
+  height: 4.8%;
   transform: translate(-50%, -50%);
   border-radius: 999px;
   backdrop-filter: blur(20px);
-  background: rgba(168, 124, 78, 0.72);
+  background: rgba(176, 132, 86, 0.78);
 }
 
 html.dark .pp-cafe-stage-top-mask,
 .pp-cafe-pos-root.is-dark .pp-cafe-stage-top-mask {
   background: linear-gradient(
     180deg,
-    rgba(13, 18, 28, 0.98) 0%,
-    rgba(13, 18, 28, 0.94) 76%,
+    rgba(13, 18, 28, 0.99) 0%,
+    rgba(13, 18, 28, 0.95) 78%,
     rgba(13, 18, 28, 0) 100%
   );
 }
@@ -14430,14 +14520,14 @@ html.dark .pp-cafe-stage-bottom-mask,
   background: linear-gradient(
     0deg,
     rgba(13, 17, 25, 0.96) 0%,
-    rgba(13, 17, 25, 0.82) 72%,
+    rgba(13, 17, 25, 0.84) 76%,
     rgba(13, 17, 25, 0) 100%
   );
 }
 
 html.dark .pp-cafe-stage-selected-mask,
 .pp-cafe-pos-root.is-dark .pp-cafe-stage-selected-mask {
-  background: rgba(98, 68, 42, 0.72);
+  background: rgba(98, 68, 42, 0.78);
 }
 
 .pp-cafe-stage-vignette {

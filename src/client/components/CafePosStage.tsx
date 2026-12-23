@@ -3,13 +3,12 @@ import { Clock, Lock, Users } from "lucide-react";
 import type { CafeTable } from "./cafeFloorGeometry.js";
 
 /**
- * Exact 16-table coordinates calibrated onto the uploaded Light & Dark 4K Café visual references
- * (IMG_0553_fd7ae03e.webp / IMG_0554_d014e271.webp, 2048x1157, ~16:9):
- * - Front row (left -> right): 1 (far-left square), 2 (square), 3 (square), 4 (square), 5 (round)
- * - Middle row (right -> left): 6 (round), 7 (square), 8 (square), 9 (square)
- * - Left feature table: 10 (rectangular large 4-chair)
- * - Back row (left -> right): 11 (square), 12 (square), 13 (square), 14 (round)
- * - Right feature tables: 15 (upper rectangular large 4-chair), 16 (lower square 4-chair)
+ * Exact 20-table coordinates calibrated onto the official Light & Dark 3D Café references
+ * (cafe-pos-20-light.webp / cafe-pos-20-dark.webp, 2048x1152, 16:9):
+ * - Back row (left -> right):   16, 17, 18, 19 (round), 20 (rectangular sofa table)
+ * - Second row (left -> right): 11, 12, 13, 14 (round), 15 (rectangular sofa table)
+ * - Third row (left -> right):   6,  7,  8,  9, 10 (round)
+ * - Front row (left -> right):   1,  2,  3,  4,  5 (round)
  */
 export interface CafeSceneSlot {
   slot: number;
@@ -20,44 +19,50 @@ export interface CafeSceneSlot {
   heightPct: number;
 }
 
-export const CAFE_POS_SCENE_LIGHT = "/assets/aistudio/IMG_0553_fd7ae03e.webp";
+export const CAFE_POS_SCENE_LIGHT = "/assets/aistudio/cafe-pos-20-light.webp";
 
-export const CAFE_POS_SCENE_DARK = "/assets/aistudio/IMG_0554_d014e271.webp";
+export const CAFE_POS_SCENE_DARK = "/assets/aistudio/cafe-pos-20-dark.webp";
 
 export const CAFE_POS_SCENE_IMAGE = CAFE_POS_SCENE_LIGHT;
 
-export const CAFE_SCENE_16_SLOTS: readonly CafeSceneSlot[] = [
-  // Front row (left -> right): 1, 2, 3, 4 (square), 5 (round)
-  { slot: 1, x: 9.3, y: 65.7, kind: "native-square", widthPct: 8.6, heightPct: 12.2 },
-  { slot: 2, x: 25.6, y: 75.4, kind: "native-square", widthPct: 9.4, heightPct: 12.6 },
-  { slot: 3, x: 43.7, y: 75.5, kind: "native-square", widthPct: 9.4, heightPct: 12.6 },
-  { slot: 4, x: 60.7, y: 75.2, kind: "native-square", widthPct: 9.4, heightPct: 12.6 },
-  { slot: 5, x: 77.8, y: 76.1, kind: "native-round", widthPct: 9.0, heightPct: 12.4 },
-  // Middle row (right -> left): 6 (round), 7, 8, 9 (square)
-  { slot: 6, x: 75.4, y: 60.1, kind: "native-round", widthPct: 8.6, heightPct: 11.4 },
-  { slot: 7, x: 59.9, y: 59.0, kind: "native-square", widthPct: 8.8, heightPct: 11.6 },
-  { slot: 8, x: 43.4, y: 59.0, kind: "native-square", widthPct: 8.8, heightPct: 11.6 },
-  { slot: 9, x: 26.1, y: 59.5, kind: "native-square", widthPct: 8.8, heightPct: 11.6 },
-  // Left feature rectangular table: 10
-  { slot: 10, x: 14.9, y: 51.5, kind: "native-booth", widthPct: 9.2, heightPct: 12.4 },
-  // Back row (left -> right): 11, 12, 13 (square), 14 (round)
-  { slot: 11, x: 26.8, y: 44.0, kind: "native-square", widthPct: 8.2, heightPct: 10.6 },
-  { slot: 12, x: 43.8, y: 44.2, kind: "native-square", widthPct: 8.2, heightPct: 10.6 },
-  { slot: 13, x: 59.5, y: 44.4, kind: "native-square", widthPct: 8.2, heightPct: 10.6 },
-  { slot: 14, x: 72.2, y: 43.7, kind: "native-round", widthPct: 8.0, heightPct: 10.4 },
-  // Right feature tables: 15 (upper rectangular), 16 (lower square)
-  { slot: 15, x: 87.0, y: 50.7, kind: "native-booth", widthPct: 9.2, heightPct: 12.2 },
-  { slot: 16, x: 89.8, y: 65.7, kind: "native-square", widthPct: 8.6, heightPct: 12.0 },
+export const CAFE_SCENE_20_SLOTS: readonly CafeSceneSlot[] = [
+  // Front row (left -> right): 1, 2, 3, 4, 5 (round 4-chair)
+  { slot: 1, x: 13.0, y: 71.5, kind: "native-round", widthPct: 11.2, heightPct: 14.5 },
+  { slot: 2, x: 33.5, y: 71.9, kind: "native-round", widthPct: 11.4, heightPct: 14.8 },
+  { slot: 3, x: 53.7, y: 71.6, kind: "native-round", widthPct: 11.4, heightPct: 14.8 },
+  { slot: 4, x: 72.6, y: 71.6, kind: "native-round", widthPct: 11.4, heightPct: 14.8 },
+  { slot: 5, x: 91.7, y: 71.5, kind: "native-round", widthPct: 11.2, heightPct: 14.5 },
+  // Third row (left -> right): 6, 7, 8, 9, 10 (round 4-chair)
+  { slot: 6, x: 14.7, y: 56.7, kind: "native-round", widthPct: 10.6, heightPct: 13.0 },
+  { slot: 7, x: 34.5, y: 56.9, kind: "native-round", widthPct: 10.8, heightPct: 13.0 },
+  { slot: 8, x: 53.3, y: 56.6, kind: "native-round", widthPct: 10.8, heightPct: 13.0 },
+  { slot: 9, x: 71.3, y: 57.0, kind: "native-round", widthPct: 10.8, heightPct: 13.0 },
+  { slot: 10, x: 89.8, y: 56.6, kind: "native-round", widthPct: 10.6, heightPct: 13.0 },
+  // Second row (left -> right): 11, 12, 13, 14 (round), 15 (rectangular sofa table)
+  { slot: 11, x: 17.5, y: 44.0, kind: "native-round", widthPct: 9.6, heightPct: 11.6 },
+  { slot: 12, x: 35.6, y: 44.0, kind: "native-round", widthPct: 9.8, heightPct: 11.6 },
+  { slot: 13, x: 52.9, y: 44.0, kind: "native-round", widthPct: 9.8, heightPct: 11.6 },
+  { slot: 14, x: 69.8, y: 43.9, kind: "native-round", widthPct: 9.8, heightPct: 11.6 },
+  { slot: 15, x: 86.9, y: 43.6, kind: "native-booth", widthPct: 11.8, heightPct: 12.2 },
+  // Back row (left -> right): 16, 17, 18, 19 (round), 20 (rectangular sofa table)
+  { slot: 16, x: 20.4, y: 32.1, kind: "native-round", widthPct: 8.6, heightPct: 10.2 },
+  { slot: 17, x: 36.4, y: 32.6, kind: "native-round", widthPct: 8.8, heightPct: 10.2 },
+  { slot: 18, x: 51.9, y: 32.1, kind: "native-round", widthPct: 8.8, heightPct: 10.2 },
+  { slot: 19, x: 68.2, y: 32.1, kind: "native-round", widthPct: 8.8, heightPct: 10.2 },
+  { slot: 20, x: 82.8, y: 32.1, kind: "native-booth", widthPct: 10.8, heightPct: 10.8 },
 ];
+
+/** Backward-compatible alias pointing to the canonical 20-table layout. */
+export const CAFE_SCENE_16_SLOTS: readonly CafeSceneSlot[] = CAFE_SCENE_20_SLOTS;
 
 export function getCafeSceneSlot(tableNum?: number | string | null): CafeSceneSlot {
   const n = Number(String(tableNum ?? "").replace(/\D/g, ""));
   if (Number.isFinite(n) && n >= 1) {
-    const exact = CAFE_SCENE_16_SLOTS.find((s) => s.slot === n);
+    const exact = CAFE_SCENE_20_SLOTS.find((s) => s.slot === n);
     if (exact) return exact;
-    return CAFE_SCENE_16_SLOTS[(n - 1) % CAFE_SCENE_16_SLOTS.length]!;
+    return CAFE_SCENE_20_SLOTS[(n - 1) % CAFE_SCENE_20_SLOTS.length]!;
   }
-  return CAFE_SCENE_16_SLOTS[0]!;
+  return CAFE_SCENE_20_SLOTS[0]!;
 }
 
 /**
@@ -83,7 +88,10 @@ export type VisualTableState =
   | "occupied"
   | "in_progress"
   | "payment_pending"
+  | "partially_paid"
+  | "paid"
   | "reserved"
+  | "suspended"
   | "disabled";
 
 export const TABLE_VISUAL_STATE_META: Record<
@@ -106,10 +114,10 @@ export const TABLE_VISUAL_STATE_META: Record<
     en: "Available",
   },
   occupied: {
-    color: "#3b82f6",
-    glow: "0 0 0 2px rgba(59,130,246,0.92), 0 0 20px rgba(37,99,235,0.58)",
-    border: "rgba(96, 165, 250, 0.95)",
-    bg: "linear-gradient(180deg, rgba(37,99,235,0.95), rgba(29,78,216,0.97))",
+    color: "#ef4444",
+    glow: "0 0 0 2px rgba(239,68,68,0.92), 0 0 20px rgba(220,38,38,0.58)",
+    border: "rgba(248, 113, 113, 0.95)",
+    bg: "linear-gradient(180deg, rgba(220,38,38,0.95), rgba(185,28,28,0.97))",
     ar: "مشغولة",
     en: "Occupied",
   },
@@ -118,32 +126,56 @@ export const TABLE_VISUAL_STATE_META: Record<
     glow: "0 0 0 2px rgba(249,115,22,0.92), 0 0 20px rgba(234,88,12,0.55)",
     border: "rgba(251, 146, 60, 0.95)",
     bg: "linear-gradient(180deg, rgba(234,88,12,0.95), rgba(194,65,12,0.97))",
-    ar: "قيد التحضير",
-    en: "In Progress",
+    ar: "طلب قيد التحضير",
+    en: "Order in Progress",
   },
   payment_pending: {
-    color: "#eab308",
-    glow: "0 0 0 2px rgba(234,179,8,0.95), 0 0 20px rgba(202,138,4,0.58)",
-    border: "rgba(250, 204, 21, 0.95)",
-    bg: "linear-gradient(180deg, rgba(217,119,6,0.96), rgba(161,98,7,0.98))",
-    ar: "بانتظار الدفع",
-    en: "Payment Pending",
+    color: "#f97316",
+    glow: "0 0 0 2px rgba(249,115,22,0.95), 0 0 20px rgba(234,88,12,0.58)",
+    border: "rgba(251, 146, 60, 0.95)",
+    bg: "linear-gradient(180deg, rgba(234,88,12,0.96), rgba(194,65,12,0.98))",
+    ar: "فاتورة غير مدفوعة",
+    en: "Unpaid Invoice",
   },
-  reserved: {
+  partially_paid: {
     color: "#a855f7",
     glow: "0 0 0 2px rgba(168,85,247,0.92), 0 0 20px rgba(147,51,234,0.55)",
     border: "rgba(192, 132, 252, 0.95)",
     bg: "linear-gradient(180deg, rgba(147,51,234,0.95), rgba(107,33,168,0.97))",
+    ar: "مدفوعة جزئياً",
+    en: "Partially Paid",
+  },
+  paid: {
+    color: "#22c55e",
+    glow: "0 0 0 2px rgba(34,197,94,0.88), 0 0 18px rgba(16,185,129,0.5)",
+    border: "rgba(74, 222, 128, 0.95)",
+    bg: "linear-gradient(180deg, rgba(16,185,129,0.95), rgba(5,150,105,0.97))",
+    ar: "مدفوعة بالكامل",
+    en: "Fully Paid",
+  },
+  reserved: {
+    color: "#3b82f6",
+    glow: "0 0 0 2px rgba(59,130,246,0.92), 0 0 20px rgba(37,99,235,0.55)",
+    border: "rgba(96, 165, 250, 0.95)",
+    bg: "linear-gradient(180deg, rgba(37,99,235,0.95), rgba(29,78,216,0.97))",
     ar: "محجوزة",
     en: "Reserved",
+  },
+  suspended: {
+    color: "#64748b",
+    glow: "0 0 0 2px rgba(100,116,139,0.82), 0 0 14px rgba(71,85,105,0.45)",
+    border: "rgba(148, 163, 184, 0.9)",
+    bg: "linear-gradient(180deg, rgba(71,85,105,0.94), rgba(51,65,85,0.96))",
+    ar: "موقوفة مؤقتاً",
+    en: "Held / Suspended",
   },
   disabled: {
     color: "#64748b",
     glow: "0 0 0 2px rgba(100,116,139,0.75)",
     border: "rgba(148, 163, 184, 0.8)",
     bg: "linear-gradient(180deg, rgba(71,85,105,0.92), rgba(30,41,59,0.95))",
-    ar: "معطلة",
-    en: "Disabled",
+    ar: "غير متاحة",
+    en: "Inactive",
   },
 };
 
@@ -152,11 +184,22 @@ export function resolveVisualTableState(table: CafeTable): VisualTableState {
     return "disabled";
   }
   if (table.status === "cleaning" || table.statusOverride === "cleaning") {
-    return "disabled";
+    return "suspended";
   }
   if (table.orderId || table.order) {
     const orderStatus = String(table.orderStatus || table.order?.status || "").toLowerCase();
+    const totalMinor = Number(table.orderTotalMinor ?? table.order?.totalMinor ?? 0);
     const dueMinor = Number(table.orderDueMinor ?? table.order?.dueMinor ?? 0);
+    const paidMinor = Math.max(0, totalMinor - dueMinor);
+    if (orderStatus === "suspended" || orderStatus === "held") {
+      return "suspended";
+    }
+    if (orderStatus === "paid" || (totalMinor > 0 && dueMinor === 0 && paidMinor > 0)) {
+      return "paid";
+    }
+    if (paidMinor > 0 && dueMinor > 0) {
+      return "partially_paid";
+    }
     if (orderStatus === "served" || table.status === "unpaid") {
       return dueMinor > 0 ? "payment_pending" : "occupied";
     }
@@ -234,13 +277,17 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
 
   const placedTables = useMemo(() => {
     const sorted = [...tables].sort(
-      (a, b) => Number(a.backendId ?? a.id) - Number(b.backendId ?? b.id),
+      (a, b) =>
+        Number(a.tableNumber ?? a.backendId ?? a.id) -
+        Number(b.tableNumber ?? b.backendId ?? b.id),
     );
     return sorted.map((table, index) => {
-      const slot = CAFE_SCENE_16_SLOTS[index % CAFE_SCENE_16_SLOTS.length]!;
-      const isExtra = index >= CAFE_SCENE_16_SLOTS.length;
-      const defaultX = isExtra ? 20 + ((index - 16) % 4) * 12 : slot.x;
-      const defaultY = isExtra ? 46 + Math.floor((index - 16) / 4) * 12 : slot.y;
+      const num = Number(table.tableNumber ?? table.backendId ?? index + 1);
+      const exactSlot = CAFE_SCENE_20_SLOTS.find((s) => s.slot === num);
+      const slot = exactSlot || CAFE_SCENE_20_SLOTS[index % CAFE_SCENE_20_SLOTS.length]!;
+      const isExtra = !exactSlot && index >= CAFE_SCENE_20_SLOTS.length;
+      const defaultX = isExtra ? 18 + ((index - 20) % 5) * 14 : slot.x;
+      const defaultY = isExtra ? 40 + Math.floor((index - 20) / 5) * 13 : slot.y;
       const hasCustomPos =
         table.backendId !== undefined && customPositionedIds?.has(table.backendId);
       const baseX = hasCustomPos && Number.isFinite(table.xPercent) ? table.xPercent : defaultX;
@@ -289,8 +336,8 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
     d.moved = true;
     const rect = stageRef.current.getBoundingClientRect();
-    const nx = Math.max(4, Math.min(96, d.origX + (dx / rect.width) * 100));
-    const ny = Math.max(26, Math.min(84, d.origY + (dy / rect.height) * 100));
+    const nx = Math.max(5, Math.min(95, d.origX + (dx / rect.width) * 100));
+    const ny = Math.max(24, Math.min(84, d.origY + (dy / rect.height) * 100));
     d.lastX = nx;
     d.lastY = ny;
     setDragging({ id: table.id, x: nx, y: ny });
@@ -322,7 +369,6 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
     }
   };
 
-  const activeSceneImage = dark ? CAFE_POS_SCENE_DARK : CAFE_POS_SCENE_LIGHT;
   const table2Selected =
     selectedKey === "2" ||
     placedTables.some(
@@ -333,7 +379,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
     );
 
   return (
-    <div className="pp-cafe-stage-viewport">
+    <div className={`pp-cafe-stage-viewport${dark ? " is-night" : " is-day"}`}>
       <div
         className="pp-cafe-stage-frame"
         ref={stageRef}
@@ -347,14 +393,23 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
           }
         }}
       >
+        {/* Dual-layer cross-fading realistic Daytime & Nighttime lighting environments */}
         <img
-          src={activeSceneImage}
-          alt={isAr ? "مخطط مقهى PLAYPAUSE ثلاثي الأبعاد" : "PLAYPAUSE 3D Café Floor Plan"}
-          className="pp-cafe-stage-bg-img"
+          src={CAFE_POS_SCENE_LIGHT}
+          alt={isAr ? "مخطط مقهى PLAYPAUSE النهاري ثلاثي الأبعاد" : "PLAYPAUSE 3D Café Daytime Floor Plan"}
+          className={`pp-cafe-stage-bg-img is-day-layer${dark ? " is-hidden" : ""}`}
           draggable={false}
         />
+        <img
+          src={CAFE_POS_SCENE_DARK}
+          alt={isAr ? "مخطط مقهى PLAYPAUSE الليلي ثلاثي الأبعاد" : "PLAYPAUSE 3D Café Nighttime Floor Plan"}
+          className={`pp-cafe-stage-bg-img is-night-layer${dark ? " is-visible" : ""}`}
+          draggable={false}
+        />
+        {/* Warm indoor lamp ambient glow active during Nighttime */}
+        <div className={`pp-cafe-night-lighting${dark ? " is-visible" : ""}`} aria-hidden="true" />
 
-        {/* Masks concealing baked-in header/dock chrome and Table 2's static selection pill in IMG_0553/IMG_0554 */}
+        {/* Subtle chrome masks concealing baked-in header/dock chrome and Table 2 static selection pill */}
         <div className="pp-cafe-stage-top-mask" aria-hidden="true" />
         <div className="pp-cafe-stage-bottom-mask" aria-hidden="true" />
         {!table2Selected && <div className="pp-cafe-stage-selected-mask" aria-hidden="true" />}
@@ -362,11 +417,11 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
         {/* Subtle theme-aware vignette for clean glass contrast */}
         <div className="pp-cafe-stage-vignette" aria-hidden="true" />
 
-        {/* Interactive 16-Table Overlays */}
+        {/* Interactive 20-Table Overlays */}
         <div
           className="pp-cafe-stage-tables"
           role="group"
-          aria-label={isAr ? "طاولات المقهى" : "Café tables"}
+          aria-label={isAr ? "طاولات المقهى (20 طاولة)" : "Café tables (20 tables)"}
         >
           {placedTables.map(({ table, slot, isExtra, x, y }) => {
             const visualState = resolveVisualTableState(table);
@@ -380,8 +435,9 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
             const totalMinor = Number(table.orderTotalMinor ?? table.order?.totalMinor ?? 0);
             const itemCount = Number(table.itemCount ?? 0);
             const elapsed = formatShortElapsed(table.orderCreatedAt, isAr);
-            const isRound = slot.kind === "native-round" && !isExtra;
-            const isBooth = slot.kind === "native-booth" && !isExtra;
+            const isBooth =
+              !isExtra && (slot.kind === "native-booth" || table.type === "rectangular");
+            const isRound = !isBooth && !isExtra;
             const isSynth = slot.kind === "synth-square" || isExtra;
             const tableRotation = Number(table.rotation ?? 0);
             const displayNum = String(table.tableNumber ?? table.label).replace(
@@ -393,7 +449,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
               <button
                 key={table.id}
                 type="button"
-                data-shape={isRound ? "round" : isBooth ? "rectangle" : "square"}
+                data-shape={isBooth ? "rectangle" : isRound ? "round" : "square"}
                 data-table-number={displayNum}
                 className={[
                   "pp-scene-table-btn",
@@ -439,7 +495,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
                 }
                 aria-pressed={isSelected}
               >
-                {/* Matching architectural 3D wood table + blue/grey chairs for added 4-chair tables */}
+                {/* Matching architectural 3D wood table + blue/grey chairs for extra user-added tables */}
                 {isSynth && (
                   <span className="pp-synth-table-group" aria-hidden="true">
                     <span className="pp-synth-chair pp-synth-chair-tl" />
@@ -452,7 +508,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
                   </span>
                 )}
 
-                {/* Subtle status / selected blue glowing halo around tabletop */}
+                {/* Status / Selected illuminated blue glowing ring around base */}
                 <span className="pp-scene-table-halo" aria-hidden="true" />
 
                 {/* Selected pill label matching reference ("محددة") */}
@@ -462,7 +518,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
                   </span>
                 )}
 
-                {/* Clean sculpted soft-clay table number badge + live status dot */}
+                {/* Clean sculpted dark-clay table number badge + live status dot */}
                 <span className="pp-scene-table-badge">
                   <span className="pp-scene-table-num pp-tabular">{displayNum}</span>
                   <i
@@ -483,7 +539,7 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
                 {/* Rich Hover Tooltip */}
                 {isHovered && !isDragging && (
                   <span
-                    className={`pp-scene-table-tooltip${y < 46 ? " is-below" : ""}`}
+                    className={`pp-scene-table-tooltip${y < 42 ? " is-below" : ""}`}
                     dir={isAr ? "rtl" : "ltr"}
                     aria-hidden="true"
                   >
@@ -531,10 +587,10 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
             [
               "available",
               "occupied",
-              "in_progress",
               "payment_pending",
               "reserved",
-              "disabled",
+              "partially_paid",
+              "suspended",
             ] as VisualTableState[]
           ).map((key) => (
             <span key={key} className="pp-scene-legend-item">

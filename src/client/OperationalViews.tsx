@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
+import { ApprovalsPanel } from "./components/ApprovalsPanel.js";
+import { DataManagementPanel } from "./components/DataManagementPanel.js";
 import {
   Alert,
   Badge,
@@ -2184,6 +2186,13 @@ export function SettingsView({
         refresh={refresh}
         notify={notify}
       />
+      <ApprovalsPanel
+        lang={lang}
+        isManager={user.role === "management"}
+        currency={data.bootstrap?.pricing?.currency || "EGP"}
+        notify={notify}
+      />
+      {user.role === "management" && <DataManagementPanel lang={lang} notify={notify} />}
     </div>
   );
 }

@@ -52,6 +52,46 @@ const configBody = z
       )
       .max(500),
     promotions: z.array(promotion).max(100),
+    customPackages: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(64),
+            name: z.string().trim().min(1).max(120),
+            description: z.string().trim().max(500).optional(),
+            enabled: z.boolean(),
+            priceMinor: z.number().int().min(0),
+            includedChildren: z.number().int().min(1).max(20),
+            includedMinutes: z.number().int().min(1).max(1440),
+            extraHourMinor: z.number().int().min(0),
+            extraHalfHourMinor: z.number().int().min(0),
+            weekdays: z.array(weekday).max(7),
+            startDate: z.string().optional(),
+            endDate: z.string().optional(),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
+    freeTimePromotions: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(64),
+            name: z.string().trim().min(1).max(120),
+            enabled: z.boolean(),
+            priority: z.number().int().min(0).max(10000),
+            requiredPaidMinutes: z.number().int().min(1).max(1440),
+            freeMinutes: z.number().int().min(0).max(1440),
+            restOfDayClosingTime: z.string().optional(),
+            weekdays: z.array(weekday).max(7),
+            startDate: z.string().optional(),
+            endDate: z.string().optional(),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
     membershipEnabled: z.boolean(),
     membershipDiscountPercent: z.number().min(0).max(100),
     siblingDiscountPercent: z.number().min(0).max(100).optional(),

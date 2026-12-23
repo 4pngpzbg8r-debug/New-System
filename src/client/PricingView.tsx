@@ -15,6 +15,7 @@ import {
   Textarea,
 } from "./components.js";
 import type { ViewProps } from "./types.js";
+import { KidsPackagesPromosCard } from "./components/KidsPackagesPromosCard.js";
 
 type RateField = { interval: number; price: string; enabled: boolean };
 type Promotion = {
@@ -113,6 +114,8 @@ export function PricingView({ data, lang, text, refresh, notify }: ViewProps) {
       intervalMinutes: Number(config.intervalMinutes),
       intervalRates,
       promotions: config.promotions,
+      customPackages: config.customPackages || [],
+      freeTimePromotions: config.freeTimePromotions || [],
       membershipEnabled: config.membershipEnabled,
       membershipDiscountPercent: Number(config.membershipDiscountPercent),
       siblingDiscountPercent: Number(config.siblingDiscountPercent ?? 10),
@@ -814,6 +817,17 @@ export function PricingView({ data, lang, text, refresh, notify }: ViewProps) {
           </Card>
         </div>
       </form>
+      {config && (
+        <KidsPackagesPromosCard
+          lang={lang}
+          currency={config.currency}
+          customPackages={config.customPackages || []}
+          freeTimePromotions={config.freeTimePromotions || []}
+          onChangePackages={(next) => update({ customPackages: next })}
+          onChangeFreeTimePromos={(next) => update({ freeTimePromotions: next })}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }
