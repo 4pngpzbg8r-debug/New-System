@@ -37,14 +37,19 @@ export function createOpaqueKeyFetch(supabaseKey: string): typeof fetch {
         headers.delete("Authorization");
       }
       headers.set("apikey", supabaseKey);
-      return { ...init, headers };
+      const signal =
+        init?.signal ??
+        (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(25_000)
+          : undefined);
+      return { ...init, headers, ...(signal ? { signal } : {}) };
     };
 
     const method = (
       init?.method ||
       (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")
     ).toUpperCase();
-    const retryDelays = [250, 650];
+    const retryDelays = [250, 650, 1400];
 
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       const reqInput =
@@ -88,12 +93,19 @@ export function createOpaqueKeyFetch(supabaseKey: string): typeof fetch {
           (error as { cause?: { code?: string }; code?: string } | null)?.cause?.code ??
           (error as { code?: string } | null)?.code;
         const isPreConnectDns = errCode === "ENOTFOUND" || errCode === "EAI_AGAIN";
+        const isTransientSocket =
+          errCode === "ECONNRESET" ||
+          errCode === "ETIMEDOUT" ||
+          errCode === "EPIPE" ||
+          errCode === "UND_ERR_SOCKET";
         if (
-          (method === "GET" || method === "HEAD" || isPreConnectDns) &&
-          attempt < retryDelays.length
+          ((method === "GET" || method === "HEAD") && (isTransientSocket || isPreConnectDns)) ||
+          isPreConnectDns
         ) {
-          await sleep(retryDelays[attempt]!);
-          continue;
+          if (attempt < retryDelays.length) {
+            await sleep(retryDelays[attempt]!);
+            continue;
+          }
         }
         throw error;
       }

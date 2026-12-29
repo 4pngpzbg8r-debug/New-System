@@ -1098,8 +1098,74 @@ async function dailyReport(request: Request): Promise<Response> {
   });
 }
 
+async function syncVersion(request: Request): Promise<Response> {
+  const actor = await requireUser(request);
+  const role = actor.role as Role;
+  const isMgmt = role === "management";
+  const isCafe = isMgmt || role === "cafe_cashier";
+  const isKids = isMgmt || role === "kids_cashier";
+
+  const [snap] = await rows<{
+    event_ts: string | null;
+    event_id: string | null;
+    pricing_ver: number | null;
+    charges_ver: number | null;
+    msg_ts: string | null;
+    approval_ts: string | null;
+    table_ver_sum: number | null;
+    layout_ver: number | null;
+    shift_ts: string | null;
+    kids_ver: string | null;
+    cafe_ver: string | null;
+  }>(
+    `SELECT
+      (SELECT created_at::text FROM public.event_log ORDER BY created_at DESC LIMIT 1) AS event_ts,
+      (SELECT id::text FROM public.event_log ORDER BY created_at DESC LIMIT 1) AS event_id,
+      (SELECT version FROM public.pricing_config WHERE id = 1) AS pricing_ver,
+      (SELECT cafe_charges_version FROM public.pricing_config WHERE id = 1) AS charges_ver,
+      (SELECT MAX(created_at)::text FROM public.team_messages
+        WHERE sender_id = ?
+           OR recipient_id = ?
+           OR (recipient_id IS NULL AND (channel = 'team' OR channel = ? OR ?))) AS msg_ts,
+      (SELECT MAX(COALESCE(decided_at, requested_at))::text FROM public.pp_approval_requests
+        WHERE ? OR requested_by = ?) AS approval_ts,
+      ${isCafe ? "(SELECT COALESCE(SUM(version), 0)::bigint FROM public.cafe_tables)" : "0"} AS table_ver_sum,
+      ${isCafe ? "(SELECT layout_version FROM public.cafe_floor_layout_meta WHERE id = 1)" : "0"} AS layout_ver,
+      (SELECT MAX(COALESCE(closed_at, opened_at))::text FROM public.shifts
+        ${isMgmt ? "" : "WHERE area = ?"}) AS shift_ts,
+      ${isKids ? "(SELECT COALESCE(COUNT(*),0)::text || ':' || COALESCE(MAX(updated_at)::text,'') FROM public.kids_tickets)" : "'0'"} AS kids_ver,
+      ${isCafe ? "(SELECT COALESCE(COUNT(*),0)::text || ':' || COALESCE(SUM(version),0)::text FROM public.cafe_orders)" : "'0'"} AS cafe_ver`,
+    isMgmt
+      ? [actor.id, actor.id, "kids", true, true, actor.id]
+      : [actor.id, actor.id, role === "kids_cashier" ? "kids" : "cafe", false, false, actor.id, role === "kids_cashier" ? "kids" : "cafe"],
+  );
+
+  const cursor = [
+    snap?.event_ts ?? "",
+    snap?.event_id ?? "",
+    snap?.pricing_ver ?? 0,
+    snap?.charges_ver ?? 0,
+    snap?.msg_ts ?? "",
+    snap?.approval_ts ?? "",
+    snap?.table_ver_sum ?? 0,
+    snap?.layout_ver ?? 0,
+    snap?.shift_ts ?? "",
+    snap?.kids_ver ?? "0",
+    snap?.cafe_ver ?? "0",
+  ].join("|");
+
+  return json({
+    cursor,
+    serverTime: new Date().toISOString(),
+    layoutVersion: Number(snap?.layout_ver ?? 1),
+    pricingVersion: Number(snap?.pricing_ver ?? 1),
+    chargesVersion: Number(snap?.charges_ver ?? 1),
+  });
+}
+
 export const routes: ApiRoute[] = [
   { method: "GET", pattern: "/api/bootstrap", handler: ({ request }) => bootstrap(request) },
+  { method: "GET", pattern: "/api/sync/version", handler: ({ request }) => syncVersion(request) },
   { method: "GET", pattern: "/api/audit", handler: ({ request }) => audit(request) },
   { method: "GET", pattern: "/api/reports/daily", handler: ({ request }) => dailyReport(request) },
 ];

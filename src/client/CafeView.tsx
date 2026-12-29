@@ -96,6 +96,8 @@ import {
   type ReceiptPaper,
 } from "./receiptTemplates.js";
 
+import { enqueueSafeOperation, isOfflineTransportError } from "./offlineQueue.js";
+
 const ACTIVE_STATES = ["open", "sent", "preparing", "ready", "served"];
 const PAYMENT_METHODS = ["cash", "instapay", "card", "other"] as const;
 const RESERVED_STORAGE_KEY = "PLAYPAUSE_CAFE_RESERVED_TABLES";
@@ -327,7 +329,7 @@ export function CafeView(props: CafeViewProps) {
   const [savingCustomTable, setSavingCustomTable] = useState(false);
 
   const [reservedTableIds, setReservedTableIds] = useState<number[]>([]);
-  const [reservedLoaded, setReservedLoaded] = useState(false);
+  const layoutAutoSaveTimerRef = useRef<number | null>(null);
 
   // Live header clock (updates every 15s)
   const [nowClock, setNowClock] = useState<Date>(() => new Date());
@@ -359,6 +361,8 @@ export function CafeView(props: CafeViewProps) {
     locked: false,
     version: 1,
   });
+  const layoutMetaRef = useRef(layoutMeta);
+  layoutMetaRef.current = layoutMeta;
   const [draftPositions, setDraftPositions] = useState<LayoutDraftMap>({});
   const [layoutBusy, setLayoutBusy] = useState(false);
 
@@ -442,30 +446,22 @@ export function CafeView(props: CafeViewProps) {
     [chargeConfigState],
   );
 
-  // Sync reservations safely inside effect
+  // Purge legacy local-only reservation cache; server `cafe_tables.reserved` is the sole source of truth across devices.
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(RESERVED_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setReservedTableIds(parsed.filter((n): n is number => Number.isSafeInteger(n)));
-        }
-      }
+      window.localStorage.removeItem(RESERVED_STORAGE_KEY);
     } catch {
       /* storage unavailable */
     }
-    setReservedLoaded(true);
   }, []);
 
   useEffect(() => {
-    if (!reservedLoaded) return;
-    try {
-      window.localStorage.setItem(RESERVED_STORAGE_KEY, JSON.stringify(reservedTableIds));
-    } catch {
-      /* storage unavailable */
-    }
-  }, [reservedLoaded, reservedTableIds]);
+    setReservedTableIds(
+      tables
+        .filter((t) => Boolean(t.reserved || t.statusOverride === "reserved"))
+        .map((t) => Number(t.id)),
+    );
+  }, [tables]);
 
   const reservedSet = useMemo(() => new Set(reservedTableIds), [reservedTableIds]);
 
@@ -1837,22 +1833,92 @@ export function CafeView(props: CafeViewProps) {
     ],
   );
 
+  const autoSaveLayoutDraft = useCallback(
+    async (nextDraft: LayoutDraftMap) => {
+      const currentMeta = layoutMetaRef.current;
+      if (!canEditTables || currentMeta.locked) return;
+      const positions = Object.entries(nextDraft).map(([idStr, coords]) => ({
+        id: Number(idStr),
+        posX: coords.posX,
+        posY: coords.posY,
+        rotation: coords.rotation,
+        tableType: coords.type,
+        locked: coords.locked,
+      }));
+      if (!positions.length) return;
+      try {
+        const res = await api<{ layoutMeta?: { locked?: boolean; version?: number } }>(
+          "/api/public/cafe/tables/layout",
+          {
+            method: "POST",
+            headers: { "Idempotency-Key": idempotencyKey() },
+            body: JSON.stringify({
+              action: "save",
+              positions,
+              expectedLayoutVersion: currentMeta.version,
+            }),
+          },
+        );
+        if (res?.layoutMeta) {
+          const nextMeta = {
+            locked: Boolean(res.layoutMeta.locked),
+            version: Number(res.layoutMeta.version || currentMeta.version + 1),
+          };
+          layoutMetaRef.current = nextMeta;
+          setLayoutMeta(nextMeta);
+        }
+      } catch (error) {
+        if (isOfflineTransportError(error)) {
+          enqueueSafeOperation({
+            kind: "cafe_tables",
+            endpoint: "/api/public/cafe/tables/layout",
+            method: "POST",
+            body: { action: "save", positions },
+            label: "Auto-save café table layout",
+          });
+        } else {
+          // Reload latest server layout on version conflicts
+          void load();
+        }
+      }
+    },
+    [canEditTables, load],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (layoutAutoSaveTimerRef.current !== null) {
+        window.clearTimeout(layoutAutoSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleMoveTablePosition = useCallback(
     (table: CafeTable, xPct: number, yPct: number) => {
       if (table.backendId === undefined) return;
       const tid = table.backendId;
-      setDraftPositions((prev) => ({
-        ...prev,
-        [tid]: {
-          posX: xPct,
-          posY: yPct,
-          rotation: prev[tid]?.rotation ?? table.rotation ?? 0,
-          type: prev[tid]?.type ?? table.type,
-          locked: Boolean(prev[tid]?.locked ?? table.locked),
-        },
-      }));
+      setDraftPositions((prev) => {
+        const nextDraft: LayoutDraftMap = {
+          ...prev,
+          [tid]: {
+            posX: xPct,
+            posY: yPct,
+            rotation: prev[tid]?.rotation ?? table.rotation ?? 0,
+            type: prev[tid]?.type ?? table.type,
+            locked: Boolean(prev[tid]?.locked ?? table.locked),
+          },
+        };
+        if (layoutAutoSaveTimerRef.current !== null) {
+          window.clearTimeout(layoutAutoSaveTimerRef.current);
+        }
+        layoutAutoSaveTimerRef.current = window.setTimeout(() => {
+          layoutAutoSaveTimerRef.current = null;
+          void autoSaveLayoutDraft(nextDraft);
+        }, 1200);
+        return nextDraft;
+      });
     },
-    [],
+    [autoSaveLayoutDraft],
   );
 
   const handleToggleLayoutLock = async (nextLocked: boolean) => {
@@ -1919,8 +1985,13 @@ export function CafeView(props: CafeViewProps) {
 
   const saveTableLayout = async () => {
     if (!canEditTables) return;
+    if (layoutAutoSaveTimerRef.current !== null) {
+      window.clearTimeout(layoutAutoSaveTimerRef.current);
+      layoutAutoSaveTimerRef.current = null;
+    }
     setLayoutBusy(true);
     try {
+      const currentMeta = layoutMetaRef.current;
       const positions = Object.entries(draftPositions).map(([idStr, coords]) => ({
         id: Number(idStr),
         posX: coords.posX,
@@ -1937,15 +2008,17 @@ export function CafeView(props: CafeViewProps) {
           body: JSON.stringify({
             action: "save",
             positions,
-            expectedLayoutVersion: layoutMeta.version,
+            expectedLayoutVersion: currentMeta.version,
           }),
         },
       );
       if (res?.layoutMeta) {
-        setLayoutMeta({
+        const nextMeta = {
           locked: Boolean(res.layoutMeta.locked),
-          version: Number(res.layoutMeta.version || layoutMeta.version + 1),
-        });
+          version: Number(res.layoutMeta.version || currentMeta.version + 1),
+        };
+        layoutMetaRef.current = nextMeta;
+        setLayoutMeta(nextMeta);
       }
       notify(txt(lang, "Table layout saved.", "تم حفظ تخطيط الطاولات."), "success");
       setEditLayoutMode(false);
@@ -1964,6 +2037,10 @@ export function CafeView(props: CafeViewProps) {
 
   const resetTableLayout = async () => {
     if (!canEditTables) return;
+    if (layoutAutoSaveTimerRef.current !== null) {
+      window.clearTimeout(layoutAutoSaveTimerRef.current);
+      layoutAutoSaveTimerRef.current = null;
+    }
     setLayoutBusy(true);
     try {
       const res = await api<{ layoutMeta?: { locked?: boolean; version?: number } }>(
@@ -2091,6 +2168,28 @@ export function CafeView(props: CafeViewProps) {
       );
       await load();
     } catch (error) {
+      if (isOfflineTransportError(error)) {
+        enqueueSafeOperation({
+          kind: "cafe_table_status",
+          endpoint: `/api/public/cafe/tables/${tid}/status`,
+          method: "PATCH",
+          body: {
+            statusOverride: nextStatus === "available" ? null : nextStatus,
+            reserved: nextStatus === "reserved",
+            reservation: nextStatus === "reserved" ? reservation || null : null,
+          },
+          label: `Table ${table.label} status (${nextStatus})`,
+        });
+        notify(
+          txt(
+            lang,
+            `Table ${table.label} saved locally and will sync automatically.`,
+            `تم حفظ حالة الطاولة ${table.label} وستتم مزامنتها تلقائياً عند عودة الاتصال.`,
+          ),
+          "warning",
+        );
+        return;
+      }
       const err = error as ApiErrorLike;
       notify(
         err?.message || txt(lang, "Could not update table status.", "تعذر تحديث حالة الطاولة."),
@@ -2449,13 +2548,18 @@ export function CafeView(props: CafeViewProps) {
             <small className="pp-tabular">{formattedDate}</small>
           </div>
 
-          <div
+          <button
+            type="button"
             className={`pp-cafe-conn-pill ${networkTone}`}
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              void Promise.all([refresh(), load()]);
+            }}
             title={
               network === "online"
-                ? txt(lang, "Connected to server", "متصل بالخادم")
+                ? txt(lang, "Connected to server — click to sync", "متصل بالخادم — انقر للمزامنة")
                 : network === "offline"
-                  ? txt(lang, "Offline — check internet", "غير متصل بالإنترنت")
+                  ? txt(lang, "Offline — click to retry", "غير متصل — انقر لإعادة المحاولة")
                   : txt(lang, "Connecting to server...", "جاري الاتصال بالخادم...")
             }
           >
@@ -2473,7 +2577,7 @@ export function CafeView(props: CafeViewProps) {
                     ? "اتصال…"
                     : "Sync…"}
             </span>
-          </div>
+          </button>
 
           <div className="pp-header-quick-icons" dir="ltr">
             <button

@@ -50,7 +50,12 @@ import {
 } from "./authBridge.js";
 import { api, formatMoney, idempotencyKey } from "./api.js";
 import { brandAssets, shortcutAssets } from "./assets.js";
-import { flushOfflineQueue, readOfflineQueue } from "./offlineQueue.js";
+import {
+  flushOfflineQueue,
+  readOfflineQueue,
+  subscribeOfflineQueue,
+  subscribeSyncSignals,
+} from "./offlineQueue.js";
 import { t as translate, type Language } from "./i18n.js";
 import { canAccessPage, hasAnyPermission, hasPermission } from "../shared/permissions.js";
 import type {
@@ -235,6 +240,7 @@ export function App() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [network, setNetwork] = useState<NetworkState>("connecting");
   const [lastSynced, setLastSynced] = useState<number | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [, setClock] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setClock((x) => x + 1), 15_000);
@@ -258,6 +264,10 @@ export function App() {
   const realtimeConnectedRef = useRef(false);
   const reloadTimer = useRef<number | null>(null);
   const reconnectTimer = useRef<number | null>(null);
+  const refreshInFlightRef = useRef<Promise<{ complete: boolean; failed: Array<keyof AppData> }> | null>(null);
+  const refreshPendingRef = useRef(false);
+  const lastSyncCursorRef = useRef<string | null>(null);
+  const forceReconnectRef = useRef<(() => void) | null>(null);
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
 
@@ -356,100 +366,128 @@ export function App() {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<{ complete: boolean; failed: Array<keyof AppData> }> => {
     if (!me) return { complete: true, failed: [] as Array<keyof AppData> };
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setNetwork("offline");
       return { complete: false, failed: ["bootstrap"] as Array<keyof AppData> };
     }
-    const jobs: Array<[keyof AppData, string]> = [
-      ["bootstrap", "/api/public/bootstrap"],
-      ["messages", "/api/public/messages"],
-    ];
-    if (hasAnyPermission(me, ["view_kids", "issue_kids_tickets", "extend_kids_sessions"])) {
-      jobs.push(
-        ["tickets", "/api/public/kids/tickets?status=all"],
-        ["memberships", "/api/public/memberships"],
-        ["customers", "/api/public/customers"],
-      );
-    }
-    if (
-      hasAnyPermission(me, [
-        "view_cafe",
-        "operate_cafe_pos",
-        "view_cafe_invoices",
-        "manage_cafe_tables",
-      ])
-    ) {
-      jobs.push(
-        [
-          "menu",
-          `/api/public/menu${hasAnyPermission(me, ["manage_prices", "manage_offers"]) ? "?includeInactive=true" : ""}`,
-        ],
-        ["orders", "/api/public/cafe/orders"],
-        ["tables", "/api/public/cafe/tables"],
-      );
-    }
-    if (hasPermission(me, "view_shift_reports")) {
-      jobs.push(["shifts", "/api/public/shifts"]);
-    }
-    if (hasAnyPermission(me, ["view_inventory", "manage_inventory"])) {
-      jobs.push(
-        ["inventory", "/api/public/inventory"],
-        ["wasteReport", "/api/public/inventory/waste-report?days=7"],
-      );
-    }
-    if (hasAnyPermission(me, ["view_employees", "manage_employees"])) {
-      jobs.push(["users", "/api/public/team/users"]);
-    }
-    if (hasPermission(me, "view_financial_reports")) {
-      jobs.push(["report", "/api/public/reports/daily"]);
-    }
-    if (hasAnyPermission(me, ["manage_prices", "manage_offers"])) {
-      jobs.push(["imports", "/api/public/menu/imports"]);
-    }
-    if (hasAnyPermission(me, ["view_employees", "view_financial_reports"])) {
-      jobs.push(["audit", "/api/public/audit?limit=100"]);
+    if (refreshInFlightRef.current) {
+      refreshPendingRef.current = true;
+      return refreshInFlightRef.current;
     }
 
-    const results = await Promise.allSettled(jobs.map(([, path]) => api<any>(path)));
-    const failed = results.flatMap((result, index) =>
-      result.status === "rejected" ? [jobs[index]![0]] : [],
-    );
-    const next: Partial<AppData> = {};
-    results.forEach((result, index) => {
-      if (result.status !== "fulfilled") return;
-      const key = jobs[index]![0];
-      const value = result.value;
-      if (key === "bootstrap") next.bootstrap = value;
-      else if (key === "tickets") next.tickets = value.tickets || [];
-      else if (key === "menu") next.menu = value;
-      else if (key === "orders") next.orders = value.orders || [];
-      else if (key === "tables") next.tables = value.tables || [];
-      else if (key === "memberships") next.memberships = value;
-      else if (key === "customers") next.customers = value.customers || [];
-      else if (key === "shifts") next.shifts = value.shifts || [];
-      else if (key === "inventory") next.inventory = value.items || [];
-      else if (key === "wasteReport") next.wasteReport = value;
-      else if (key === "users") next.users = value.users || [];
-      else if (key === "invites") next.invites = value.invites || [];
-      else if (key === "report") next.report = value;
-      else if (key === "imports") next.imports = value.imports || [];
-      else if (key === "audit") next.audit = value.entries || [];
-      else if (key === "messages") next.messages = value.messages || [];
+    const executeRefresh = async (): Promise<{ complete: boolean; failed: Array<keyof AppData> }> => {
+      const jobs: Array<[keyof AppData, string]> = [
+        ["bootstrap", "/api/public/bootstrap"],
+        ["messages", "/api/public/messages"],
+      ];
+      if (hasAnyPermission(me, ["view_kids", "issue_kids_tickets", "extend_kids_sessions"])) {
+        jobs.push(
+          ["tickets", "/api/public/kids/tickets?status=all"],
+          ["memberships", "/api/public/memberships"],
+          ["customers", "/api/public/customers"],
+        );
+      }
+      if (
+        hasAnyPermission(me, [
+          "view_cafe",
+          "operate_cafe_pos",
+          "view_cafe_invoices",
+          "manage_cafe_tables",
+        ])
+      ) {
+        jobs.push(
+          [
+            "menu",
+            `/api/public/menu${hasAnyPermission(me, ["manage_prices", "manage_offers"]) ? "?includeInactive=true" : ""}`,
+          ],
+          ["orders", "/api/public/cafe/orders"],
+          ["tables", "/api/public/cafe/tables"],
+        );
+      }
+      if (hasPermission(me, "view_shift_reports")) {
+        jobs.push(["shifts", "/api/public/shifts"]);
+      }
+      if (hasAnyPermission(me, ["view_inventory", "manage_inventory"])) {
+        jobs.push(
+          ["inventory", "/api/public/inventory"],
+          ["wasteReport", "/api/public/inventory/waste-report?days=7"],
+        );
+      }
+      if (hasAnyPermission(me, ["view_employees", "manage_employees"])) {
+        jobs.push(["users", "/api/public/team/users"]);
+      }
+      if (hasPermission(me, "view_financial_reports")) {
+        jobs.push(["report", "/api/public/reports/daily"]);
+      }
+      if (hasAnyPermission(me, ["manage_prices", "manage_offers"])) {
+        jobs.push(["imports", "/api/public/menu/imports"]);
+      }
+      if (hasAnyPermission(me, ["view_employees", "view_financial_reports"])) {
+        jobs.push(["audit", "/api/public/audit?limit=100"]);
+      }
+
+      const results = await Promise.allSettled(jobs.map(([, path]) => api<any>(path)));
+      const failed = results.flatMap((result, index) =>
+        result.status === "rejected" ? [jobs[index]![0]] : [],
+      );
+      const next: Partial<AppData> = {};
+      results.forEach((result, index) => {
+        if (result.status !== "fulfilled") return;
+        const key = jobs[index]![0];
+        const value = result.value;
+        if (key === "bootstrap") next.bootstrap = value;
+        else if (key === "tickets") next.tickets = value.tickets || [];
+        else if (key === "menu") next.menu = value;
+        else if (key === "orders") next.orders = value.orders || [];
+        else if (key === "tables") next.tables = value.tables || [];
+        else if (key === "memberships") next.memberships = value;
+        else if (key === "customers") next.customers = value.customers || [];
+        else if (key === "shifts") next.shifts = value.shifts || [];
+        else if (key === "inventory") next.inventory = value.items || [];
+        else if (key === "wasteReport") next.wasteReport = value;
+        else if (key === "users") next.users = value.users || [];
+        else if (key === "invites") next.invites = value.invites || [];
+        else if (key === "report") next.report = value;
+        else if (key === "imports") next.imports = value.imports || [];
+        else if (key === "audit") next.audit = value.entries || [];
+        else if (key === "messages") next.messages = value.messages || [];
+      });
+      setData((previous) => ({ ...previous, ...next }));
+      const bootstrapSucceeded = !failed.includes("bootstrap");
+      const anySucceeded = results.some((x) => x.status === "fulfilled");
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setNetwork("offline");
+      } else if (bootstrapSucceeded && anySucceeded) {
+        setNetwork("online");
+      } else if (!anySucceeded) {
+        setNetwork("error");
+      }
+      if (anySucceeded) setLastSynced(Date.now());
+      return { complete: failed.length === 0, failed };
+    };
+
+    const promise = (async () => {
+      let lastResult = await executeRefresh();
+      // If another event arrived while this fetch was running, perform one trailing catch-up fetch.
+      let loops = 0;
+      while (refreshPendingRef.current && loops < 2) {
+        refreshPendingRef.current = false;
+        loops += 1;
+        lastResult = await executeRefresh();
+      }
+      return lastResult;
+    })().finally(() => {
+      refreshInFlightRef.current = null;
+      if (refreshPendingRef.current) {
+        refreshPendingRef.current = false;
+        window.setTimeout(() => void refresh(), 80);
+      }
     });
-    setData((previous) => ({ ...previous, ...next }));
-    const bootstrapSucceeded = !failed.includes("bootstrap");
-    const anySucceeded = results.some((x) => x.status === "fulfilled");
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setNetwork("offline");
-    } else if (bootstrapSucceeded && anySucceeded) {
-      setNetwork("online");
-    } else {
-      setNetwork("error");
-    }
-    if (anySucceeded) setLastSynced(Date.now());
-    return { complete: failed.length === 0, failed };
+
+    refreshInFlightRef.current = promise;
+    return promise;
   }, [me]);
 
   // Hydrate browser-only preferences after mount so initial client render matches SSR HTML
@@ -513,9 +551,20 @@ export function App() {
   }, [loadIdentity]);
 
   useEffect(() => {
-    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_IN" || event === "USER_UPDATED") void loadIdentity();
-      else if (event === "SIGNED_OUT") {
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "TOKEN_REFRESHED") {
+        // Keep the live Realtime WebSocket authenticated with the refreshed JWT so sync never stalls.
+        const jwt = session?.access_token;
+        if (jwt && typeof (supabase as any).realtime?.setAuth === "function") {
+          void Promise.resolve((supabase as any).realtime.setAuth(jwt)).catch(() => {});
+        }
+        if (!realtimeConnectedRef.current) {
+          forceReconnectRef.current?.();
+        }
+      } else if (event === "SIGNED_IN" || event === "USER_UPDATED") {
+        void loadIdentity();
+      } else if (event === "SIGNED_OUT") {
+        lastSyncCursorRef.current = null;
         setMe(null);
         setData(emptyData);
         setOnlineStaff([]);
@@ -525,11 +574,15 @@ export function App() {
     return () => authSub.subscription.unsubscribe();
   }, [loadIdentity]);
 
-  // Online/offline detection & automatic replay of safe non-financial queue
+  // Track queued offline operations reactively and auto-flush whenever online
+  useEffect(() => subscribeOfflineQueue(setPendingSyncCount), []);
+
+  // Online/offline detection, cross-tab sync, & continuous auto-replay of safe queued writes
   useEffect(() => {
     if (typeof window === "undefined") return;
     const syncQueue = async () => {
       if (!me) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
       if (readOfflineQueue().length > 0) {
         const res = await flushOfflineQueue();
         if (res.flushed > 0) {
@@ -545,18 +598,41 @@ export function App() {
     };
     const handleOnline = () => {
       setNetwork("connecting");
-      void syncQueue().then(() => refresh());
+      void syncQueue().then(() => {
+        void refresh();
+        forceReconnectRef.current?.();
+      });
     };
     const handleOffline = () => {
       setNetwork("offline");
       notify(text("offline"), "warning");
     };
+    const handlePageShow = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine && me) {
+        void syncQueue();
+        void refresh();
+        if (!realtimeConnectedRef.current) forceReconnectRef.current?.();
+      }
+    };
+    const unsubscribeTabs = subscribeSyncSignals(() => {
+      if (!me) return;
+      void refresh();
+    });
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener("pageshow", handlePageShow);
     if (navigator.onLine && auth === "ready" && me) void syncQueue();
+    const retryTimer = window.setInterval(() => {
+      if (auth === "ready" && me && navigator.onLine && readOfflineQueue().length > 0) {
+        void syncQueue();
+      }
+    }, 8_000);
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("pageshow", handlePageShow);
+      window.clearInterval(retryTimer);
+      unsubscribeTabs();
     };
   }, [auth, me, lang, notify, refresh, text]);
 
@@ -781,6 +857,26 @@ export function App() {
             )
             .on(
               "postgres_changes",
+              { event: "*", schema: "public", table: "cafe_floor_layout_meta" },
+              (p: any) => handleBusinessEvent("layout", p),
+            )
+            .on(
+              "postgres_changes",
+              { event: "*", schema: "public", table: "inventory_recipe_lines" },
+              (p: any) => handleBusinessEvent("recipe", p),
+            )
+            .on(
+              "postgres_changes",
+              { event: "*", schema: "public", table: "pp_approval_requests" },
+              (p: any) => handleBusinessEvent("approval", p),
+            )
+            .on(
+              "postgres_changes",
+              { event: "*", schema: "public", table: "pp_kitchen_print_events" },
+              (p: any) => handleBusinessEvent("kitchen", p),
+            )
+            .on(
+              "postgres_changes",
               { event: "*", schema: "public", table: "app_users" },
               (p: any) => handleBusinessEvent("team", p),
             )
@@ -792,6 +888,8 @@ export function App() {
                 setNetwork(
                   typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online",
                 );
+                // Catch up on any mutations committed during a disconnect/reconnect gap.
+                void latestRef.current.refresh();
               } else if (
                 status === "CHANNEL_ERROR" ||
                 status === "TIMED_OUT" ||
@@ -801,16 +899,17 @@ export function App() {
                 if (typeof navigator !== "undefined" && !navigator.onLine) {
                   setNetwork("offline");
                 } else {
-                  // Fall back smoothly to continuous HTTP sync rather than showing a false server error.
+                  // Fall back smoothly to continuous HTTP cursor sync rather than showing a false server error.
                   void latestRef.current.refresh();
                 }
                 if (reconnectTimer.current === null && !disposed) {
-                  const delay = Math.min(30_000, 2000 * Math.pow(2, attempt));
+                  const base = Math.min(20_000, 1500 * Math.pow(2, attempt));
+                  const jitter = Math.floor(Math.random() * 600);
                   attempt = Math.min(attempt + 1, 4);
                   reconnectTimer.current = window.setTimeout(() => {
                     reconnectTimer.current = null;
                     scheduleConnect();
-                  }, delay);
+                  }, base + jitter);
                 }
               }
             });
@@ -869,12 +968,58 @@ export function App() {
         });
     }
 
+    forceReconnectRef.current = () => {
+      if (disposed) return;
+      attempt = 0;
+      if (reconnectTimer.current !== null) {
+        window.clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      scheduleConnect();
+    };
+
     scheduleConnect();
+
+    let cursorBusy = false;
+    const checkSyncVersion = async (forceRefreshOnChange = true) => {
+      if (disposed || cursorBusy) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setNetwork("offline");
+        return;
+      }
+      cursorBusy = true;
+      try {
+        const res = await api<{ cursor?: string }>("/api/public/sync/version");
+        if (disposed) return;
+        const nextCursor = typeof res?.cursor === "string" ? res.cursor : "";
+        setNetwork("online");
+        if (!nextCursor) return;
+        if (lastSyncCursorRef.current === null) {
+          lastSyncCursorRef.current = nextCursor;
+          return;
+        }
+        if (nextCursor !== lastSyncCursorRef.current) {
+          lastSyncCursorRef.current = nextCursor;
+          if (forceRefreshOnChange) void latestRef.current.refresh();
+        }
+      } catch {
+        if (disposed) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          setNetwork("offline");
+        } else if (!realtimeConnectedRef.current) {
+          // Probe once more via full refresh only if WS is also down.
+          void latestRef.current.refresh();
+        }
+      } finally {
+        cursorBusy = false;
+      }
+    };
 
     const handleVisibilityOrFocus = () => {
       if (disposed || document.hidden) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       void latestRef.current.refresh();
+      void checkSyncVersion(false);
       if (
         !isStandaloneSession() &&
         !realtimeConnectedRef.current &&
@@ -887,23 +1032,30 @@ export function App() {
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     window.addEventListener("focus", handleVisibilityOrFocus);
 
-    // Continuous visibility-aware server sync (10s in standalone/WS-fallback mode, 45s heartbeat when WS is live)
+    // Continuous lightweight version-cursor check (every 4s when WS is offline/standalone, every 16s when WS is live)
     let tickCount = 0;
     const syncHeartbeat = window.setInterval(() => {
-      if (disposed || document.hidden) return;
+      if (disposed) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         setNetwork("offline");
         return;
       }
       tickCount += 1;
-      const shouldSync = !realtimeConnectedRef.current || tickCount % 4 === 0;
-      if (shouldSync) {
-        void latestRef.current.refresh();
+      // Keep polling gently even if backgrounded (every 20s) so tablets/second monitors stay warm.
+      if (document.hidden) {
+        if (tickCount % 5 === 0) void checkSyncVersion(true);
+        return;
       }
-    }, 10_000);
+      const shouldCheck = !realtimeConnectedRef.current || tickCount % 4 === 0;
+      if (shouldCheck) void checkSyncVersion(true);
+    }, 4_000);
+
+    // Prime initial cursor cleanly.
+    void checkSyncVersion(false);
 
     return () => {
       disposed = true;
+      forceReconnectRef.current = null;
       realtimeConnectedRef.current = false;
       window.clearInterval(syncHeartbeat);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
@@ -1719,11 +1871,31 @@ export function App() {
                     </span>
                   </>
                 ) : null}
-                <span className={`topbar-status-net ${networkKind}`}>
+                <button
+                  type="button"
+                  className={`topbar-status-net ${networkKind}`}
+                  onClick={() => {
+                    setNetwork("connecting");
+                    void flushOfflineQueue().finally(() => {
+                      void refresh();
+                      forceReconnectRef.current?.();
+                    });
+                  }}
+                  title={
+                    lang === "ar"
+                      ? "انقر لإعادة الاتصال والمزامنة الفورية"
+                      : "Click to reconnect and sync now"
+                  }
+                >
                   <span className={`sync-dot sync-dot-${network}`} />
-                  <span>{text(statusText[network])}</span>
+                  <span>
+                    {text(statusText[network])}
+                    {pendingSyncCount > 0
+                      ? ` · ${pendingSyncCount} ${lang === "ar" ? "قيد الحفظ" : "queued"}`
+                      : ""}
+                  </span>
                   <span className="sync-time">({syncAgo})</span>
-                </span>
+                </button>
               </div>
 
               <div className="topbar-tools-group">

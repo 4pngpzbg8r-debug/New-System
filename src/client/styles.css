@@ -10968,6 +10968,14 @@ html.dark .pp-topbar {
   align-items: center;
   gap: 5px;
   font-weight: 750;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.topbar-status-cluster .topbar-status-net:hover {
+  opacity: 0.82;
 }
 .topbar-status-cluster .topbar-status-net.success {
   color: var(--success);
