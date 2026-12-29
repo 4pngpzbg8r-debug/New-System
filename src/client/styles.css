@@ -4029,6 +4029,242 @@ html.dark .floating-messenger-glass-btn {
 html.dark .floating-home-svg {
   filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 12px rgba(28, 146, 255, 0.32));
 }
+
+/* Official Dr.Solly Floating Dock Avatar & 6 Interaction States */
+.pp-drsolly-dock-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pp-drsolly-fab {
+  position: relative;
+  width: 64px;
+  height: 72px;
+  padding: 2px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease;
+}
+.pp-drsolly-fab:hover {
+  transform: translateY(-4px) scale(1.06);
+}
+.pp-drsolly-fab:active {
+  transform: translateY(-1px) scale(0.97);
+}
+.pp-drsolly-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 10px 18px rgba(15, 23, 42, 0.28)) drop-shadow(0 2px 5px rgba(28, 146, 255, 0.24));
+}
+html.dark .pp-drsolly-avatar-img {
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.82)) drop-shadow(0 0 14px rgba(28, 146, 255, 0.36));
+}
+.pp-drsolly-state-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.pp-drsolly-fab.is-listening .pp-drsolly-state-ring {
+  opacity: 1;
+  border: 2.5px solid #2563eb;
+  animation: pp-drsolly-pulse 1.3s ease-out infinite;
+}
+.pp-drsolly-fab.is-processing .pp-drsolly-state-ring {
+  opacity: 1;
+  border: 2.5px dashed #3b82f6;
+  animation: pp-drsolly-spin 2.2s linear infinite;
+}
+.pp-drsolly-fab.is-speaking .pp-drsolly-state-ring {
+  opacity: 1;
+  border: 2.5px solid #f97316;
+  animation: pp-drsolly-pulse 1s ease-out infinite;
+}
+.pp-drsolly-wave {
+  position: absolute;
+  bottom: -2px;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+}
+.pp-drsolly-wave i {
+  display: block;
+  width: 2.5px;
+  height: 5px;
+  border-radius: 2px;
+  background: #38bdf8;
+  animation: pp-drsolly-bar 0.75s ease-in-out infinite alternate;
+}
+.pp-drsolly-wave i:nth-child(2) { animation-delay: 0.15s; background: #fb923c; }
+.pp-drsolly-wave i:nth-child(3) { animation-delay: 0.3s; }
+.pp-drsolly-wave i:nth-child(4) { animation-delay: 0.45s; background: #fb923c; }
+.pp-drsolly-status-badge {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #fff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25);
+}
+.pp-drsolly-status-badge.is-muted { background: #64748b; }
+.pp-drsolly-status-badge.is-error { background: #dc2626; }
+@keyframes pp-drsolly-pulse {
+  0% { transform: scale(0.94); opacity: 0.85; }
+  100% { transform: scale(1.18); opacity: 0; }
+}
+@keyframes pp-drsolly-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes pp-drsolly-bar {
+  from { height: 4px; }
+  to { height: 11px; }
+}
+
+.pp-drsolly-drawer {
+  position: fixed;
+  inset-inline-end: calc(clamp(14px, 2vw, 26px) + 74px);
+  inset-block-end: clamp(14px, 2vw, 22px);
+  z-index: 920;
+  width: min(400px, calc(100vw - 104px));
+  height: min(590px, calc(100dvh - 48px));
+  border-radius: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--surface, rgba(255, 255, 255, 0.94));
+  backdrop-filter: blur(24px) saturate(1.3);
+  -webkit-backdrop-filter: blur(24px) saturate(1.3);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pp-drsolly-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(135deg, #1d4ed8 0%, #0f172a 100%);
+  color: #fff;
+}
+.pp-drsolly-header-avatar {
+  width: 44px;
+  height: 48px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.pp-drsolly-icon-btn {
+  background: rgba(255, 255, 255, 0.16);
+  border: 0;
+  color: #fff;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.pp-drsolly-voice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+}
+.pp-drsolly-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pp-drsolly-warn-banner {
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  font-size: 12px;
+}
+.pp-drsolly-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.pp-drsolly-welcome {
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(37, 99, 235, 0.08);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.pp-drsolly-error-box {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+  font-size: 12px;
+}
+.pp-drsolly-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+}
+.pp-drsolly-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  border-radius: 14px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: transparent;
+  color: inherit;
+  padding: 0 12px;
+  font-size: 13px;
+  outline: none;
+}
+@media (max-width: 640px) {
+  .pp-drsolly-fab {
+    width: 52px;
+    height: 58px;
+  }
+  .pp-drsolly-drawer {
+    inset-inline-end: 10px;
+    inset-inline-start: 10px;
+    width: auto;
+    inset-block-end: calc(max(10px, env(safe-area-inset-bottom)) + 184px);
+    height: min(62dvh, 470px);
+  }
+}
 .floating-btn-standalone-chat {
   width: 52px;
   height: 52px;

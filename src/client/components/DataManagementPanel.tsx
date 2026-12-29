@@ -167,8 +167,102 @@ export function DataManagementPanel({
     }
   };
 
+  const [dbHealth, setDbHealth] = useState<{
+    ok: boolean;
+    mode: string;
+    latencyMs: number;
+    sizeMB: number | null;
+    limitMB: number;
+    usagePercent: number | null;
+    warningLevel: string;
+    tableCounts?: Record<string, number>;
+    error?: string;
+  } | null>(null);
+  const [healthBusy, setHealthBusy] = useState(false);
+
+  const checkHealth = async () => {
+    setHealthBusy(true);
+    try {
+      const res = await api<typeof dbHealth>("/api/public/system/health");
+      setDbHealth(res);
+    } catch (err) {
+      setDbHealth({
+        ok: false,
+        mode: "unavailable",
+        latencyMs: 0,
+        sizeMB: null,
+        limitMB: 500,
+        usagePercent: null,
+        warningLevel: "unavailable",
+        error: err instanceof Error ? err.message : "Database unreachable",
+      });
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
   return (
     <div className="stack" style={{ gap: 16 }}>
+      <Card className="stack">
+        <SectionTitle
+          extra={
+            <Button kind="secondary" disabled={healthBusy} onClick={() => void checkHealth()}>
+              <RotateCcw size={14} />
+              <span>{healthBusy ? (isAr ? "جاري الفحص..." : "Checking...") : (isAr ? "فحص حالة قاعدة البيانات" : "Check DB Health")}</span>
+            </Button>
+          }
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <ShieldCheck size={18} />
+            {isAr ? "مراقبة التخزين الدائم وصحة النظام" : "Persistent Storage & Database Health"}
+          </span>
+        </SectionTitle>
+        {dbHealth ? (
+          <div className="stack" style={{ gap: 10 }}>
+            <Alert kind={dbHealth.ok ? (dbHealth.warningLevel === "ok" ? "success" : "warning") : "error"}>
+              {dbHealth.ok
+                ? isAr
+                  ? `قاعدة البيانات متصلة وتعمل بشكل دائم (${dbHealth.mode.toUpperCase()} · ${dbHealth.latencyMs}ms). الحجم الحالي: ${dbHealth.sizeMB ?? 0} MB من ${dbHealth.limitMB} MB (${dbHealth.usagePercent ?? 0}%).`
+                  : `Database connected & persistent (${dbHealth.mode.toUpperCase()} · ${dbHealth.latencyMs}ms). Current size: ${dbHealth.sizeMB ?? 0} MB of ${dbHealth.limitMB} MB (${dbHealth.usagePercent ?? 0}%).`
+                : dbHealth.error || (isAr ? "تحذير: قاعدة البيانات غير متصلة حالياً!" : "Warning: Database is unreachable.")}
+            </Alert>
+            {dbHealth.usagePercent !== null && (
+              <div style={{ height: 10, borderRadius: 999, background: "var(--surface-2, #e2e8f0)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${Math.min(100, Math.max(2, dbHealth.usagePercent))}%`,
+                    background:
+                      dbHealth.warningLevel === "critical"
+                        ? "#dc2626"
+                        : dbHealth.warningLevel === "warning"
+                          ? "#d97706"
+                          : "#16a34a",
+                    transition: "width 0.3s ease",
+                  }}
+                />
+              </div>
+            )}
+            {dbHealth.tableCounts && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 8, fontSize: 12 }}>
+                {Object.entries(dbHealth.tableCounts).map(([tbl, count]) => (
+                  <div key={tbl} style={{ padding: "6px 10px", borderRadius: 10, border: "1px solid var(--border)", display: "flex", justifyContent: "space-between" }}>
+                    <span className="muted">{tbl}</span>
+                    <strong>{count}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            {isAr
+              ? "يتم الاحتفاظ بجميع السجلات التاريخية والمالية بشكل دائم بدون حذف تلقائي. اضغط فحص لعرض المساحة المستخدمة وعدد السجلات الحية."
+              : "All historical and financial records are preserved permanently with no automatic deletion. Click Check DB Health to view live capacity and row counts."}
+          </p>
+        )}
+      </Card>
+
       <Card className="stack">
         <SectionTitle>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>

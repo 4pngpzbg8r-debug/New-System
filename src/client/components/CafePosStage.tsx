@@ -369,15 +369,6 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
     }
   };
 
-  const table2Selected =
-    selectedKey === "2" ||
-    placedTables.some(
-      ({ table }) =>
-        Number(table.tableNumber ?? table.id) === 2 &&
-        (selectedKey === String(table.id) ||
-          (table.backendId !== undefined && selectedKey === String(table.backendId))),
-    );
-
   return (
     <div className={`pp-cafe-stage-viewport${dark ? " is-night" : " is-day"}`}>
       <div
@@ -409,10 +400,9 @@ export const CafePosStage: React.FC<CafePosStageProps> = ({
         {/* Warm indoor lamp ambient glow active during Nighttime */}
         <div className={`pp-cafe-night-lighting${dark ? " is-visible" : ""}`} aria-hidden="true" />
 
-        {/* Subtle chrome masks concealing baked-in header/dock chrome and Table 2 static selection pill */}
+        {/* Subtle chrome masks concealing baked-in header/dock chrome */}
         <div className="pp-cafe-stage-top-mask" aria-hidden="true" />
         <div className="pp-cafe-stage-bottom-mask" aria-hidden="true" />
-        {!table2Selected && <div className="pp-cafe-stage-selected-mask" aria-hidden="true" />}
 
         {/* Subtle theme-aware vignette for clean glass contrast */}
         <div className="pp-cafe-stage-vignette" aria-hidden="true" />

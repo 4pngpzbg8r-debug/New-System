@@ -63,6 +63,7 @@ import type {
   User,
 } from "./types.js";
 import { LoginView } from "./LoginView.js";
+import { PlayPauseAiWidget } from "./components/PlayPauseAiWidget.js";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton.js";
 import { registerPlayPauseServiceWorker } from "./usePWAInstall.js";
 import {
@@ -1414,6 +1415,7 @@ export function App() {
           dark={loginDark}
           setDark={setLoginDark}
           lang={lang}
+          setLang={setLang}
           text={text}
           busy={busy}
           authError={authError}
@@ -1891,6 +1893,7 @@ export function App() {
             className="pp-floating-dock"
             aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
           >
+          <PlayPauseAiWidget lang={lang} />
           <button
             type="button"
             className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}

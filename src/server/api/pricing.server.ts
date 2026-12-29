@@ -132,7 +132,7 @@ export const routes: ApiRoute[] = [
           );
           if (duplicate) return { response: duplicate };
           const row = await connection.first<Record<string, unknown>>(
-            "SELECT currency,timezone,interval_minutes,interval_rates,promotions,membership_enabled,membership_discount_percent,sibling_discount_percent,companion_free_count,companion_fee_minor,overtime_grace_minutes,overtime_half_hour_minor,kids_vat_enabled,kids_vat_percent,version FROM pricing_config WHERE id=1 FOR UPDATE",
+            "SELECT currency,timezone,interval_minutes,interval_rates,promotions,custom_packages,free_time_promotions,membership_enabled,membership_discount_percent,sibling_discount_percent,companion_free_count,companion_fee_minor,overtime_grace_minutes,overtime_half_hour_minor,kids_vat_enabled,kids_vat_percent,version FROM pricing_config WHERE id=1 FOR UPDATE",
           );
           if (!row || Number(row.version) !== input.expectedVersion)
             throw new HttpError(
@@ -141,6 +141,8 @@ export const routes: ApiRoute[] = [
               "Pricing changed on another device; refresh before saving.",
             );
           const current = {
+            customPackages: fromJson(row.custom_packages, []),
+            freeTimePromotions: fromJson(row.free_time_promotions, []),
             siblingDiscountPercent: Number(row.sibling_discount_percent ?? 10),
             companionFreeCount: Number(row.companion_free_count ?? 1),
             companionFeeMinor: Number(row.companion_fee_minor ?? 5000),
@@ -155,6 +157,8 @@ export const routes: ApiRoute[] = [
           const config: PricingConfig = {
             ...input,
             ...current,
+            customPackages: input.customPackages ?? (current.customPackages as any),
+            freeTimePromotions: input.freeTimePromotions ?? (current.freeTimePromotions as any),
             siblingDiscountPercent: input.siblingDiscountPercent ?? current.siblingDiscountPercent,
             companionFreeCount: input.companionFreeCount ?? current.companionFreeCount,
             companionFeeMinor: input.companionFeeMinor ?? current.companionFeeMinor,
@@ -184,13 +188,15 @@ export const routes: ApiRoute[] = [
             version: Number(row.version),
           };
           await connection.execute(
-            "UPDATE pricing_config SET currency=?,timezone=?,interval_minutes=?,interval_rates=?,promotions=?,membership_enabled=?,membership_discount_percent=?,sibling_discount_percent=?,companion_free_count=?,companion_fee_minor=?,overtime_grace_minutes=?,overtime_half_hour_minor=?,kids_vat_enabled=?,kids_vat_percent=?,version=? WHERE id=1",
+            "UPDATE pricing_config SET currency=?,timezone=?,interval_minutes=?,interval_rates=?,promotions=?,custom_packages=?,free_time_promotions=?,membership_enabled=?,membership_discount_percent=?,sibling_discount_percent=?,companion_free_count=?,companion_fee_minor=?,overtime_grace_minutes=?,overtime_half_hour_minor=?,kids_vat_enabled=?,kids_vat_percent=?,version=? WHERE id=1",
             [
               config.currency,
               config.timezone,
               config.intervalMinutes,
               JSON.stringify(config.intervalRates),
               JSON.stringify(config.promotions),
+              JSON.stringify(config.customPackages ?? []),
+              JSON.stringify(config.freeTimePromotions ?? []),
               config.membershipEnabled,
               config.membershipDiscountPercent,
               config.siblingDiscountPercent ?? 10,

@@ -20,16 +20,137 @@ function directUrl(): string | undefined {
   return process.env["SUPABASE_DB_URL"] || undefined;
 }
 
+export interface DatabaseStatus {
+  configured: boolean;
+  mode: "direct" | "rpc" | "unconfigured";
+  hasDirectUrl: boolean;
+  hasSupabaseUrl: boolean;
+  hasServiceKey: boolean;
+  explicitMode: string | null;
+}
+
+export function getDatabaseStatus(): DatabaseStatus {
+  const hasDirectUrl = Boolean(process.env["SUPABASE_DB_URL"]);
+  const hasSupabaseUrl = Boolean(process.env["SUPABASE_URL"]);
+  const hasServiceKey = Boolean(process.env["SUPABASE_SERVICE_ROLE_KEY"]);
+  const explicitMode = process.env["PLAYPAUSE_DB_MODE"] || null;
+  const useDirect = explicitMode !== "rpc" && hasDirectUrl;
+  const useRpc = hasSupabaseUrl && hasServiceKey;
+  return {
+    configured: useDirect || useRpc,
+    mode: useDirect ? "direct" : useRpc ? "rpc" : "unconfigured",
+    hasDirectUrl,
+    hasSupabaseUrl,
+    hasServiceKey,
+    explicitMode,
+  };
+}
+
 export function isDatabaseConfigured(): boolean {
-  return Boolean(
-    directUrl() || (process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"]),
-  );
+  return getDatabaseStatus().configured;
+}
+
+export interface DatabaseHealthResult {
+  ok: boolean;
+  mode: "direct" | "rpc" | "unconfigured" | "mock";
+  reachable: boolean;
+  latencyMs: number;
+  databaseName: string | null;
+  sizeBytes: number | null;
+  sizeMB: number | null;
+  limitMB: number;
+  usagePercent: number | null;
+  warningLevel: "ok" | "warning" | "critical" | "unavailable";
+  tableCounts?: Record<string, number>;
+  error?: string;
+}
+
+export async function checkDatabaseHealth(includeCounts = false): Promise<DatabaseHealthResult> {
+  const status = getDatabaseStatus();
+  const limitMB = Number(process.env["PLAYPAUSE_DB_LIMIT_MB"] || 500);
+  if (!status.configured) {
+    return {
+      ok: false,
+      mode: "unconfigured",
+      reachable: false,
+      latencyMs: 0,
+      databaseName: null,
+      sizeBytes: null,
+      sizeMB: null,
+      limitMB,
+      usagePercent: null,
+      warningLevel: "unavailable",
+      error: "Database credentials are not configured in this environment.",
+    };
+  }
+  const started = Date.now();
+  try {
+    const info = await first<{ db: string; size_bytes: string | number }>(
+      "SELECT current_database() AS db, pg_database_size(current_database()) AS size_bytes",
+    );
+    const sizeBytes = Number(info?.size_bytes ?? 0);
+    const sizeMB = Number((sizeBytes / (1024 * 1024)).toFixed(2));
+    const usagePercent = limitMB > 0 ? Number(((sizeMB / limitMB) * 100).toFixed(1)) : null;
+    const warningLevel: DatabaseHealthResult["warningLevel"] =
+      usagePercent !== null && usagePercent >= 85
+        ? "critical"
+        : usagePercent !== null && usagePercent >= 70
+          ? "warning"
+          : "ok";
+
+    let tableCounts: Record<string, number> | undefined;
+    if (includeCounts) {
+      const c = await first<Record<string, string | number>>(`
+        SELECT
+          (SELECT COUNT(*) FROM public.kids_tickets) AS kids_tickets,
+          (SELECT COUNT(*) FROM public.cafe_orders) AS cafe_orders,
+          (SELECT COUNT(*) FROM public.cafe_tables) AS cafe_tables,
+          (SELECT COUNT(*) FROM public.customers) AS customers,
+          (SELECT COUNT(*) FROM public.payments) AS payments,
+          (SELECT COUNT(*) FROM public.shifts) AS shifts,
+          (SELECT COUNT(*) FROM public.inventory_items) AS inventory_items,
+          (SELECT COUNT(*) FROM public.audit_log) AS audit_log,
+          (SELECT COUNT(*) FROM public.app_users) AS app_users
+      `);
+      if (c) {
+        tableCounts = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, Number(v || 0)]));
+      }
+    }
+
+    return {
+      ok: true,
+      mode: status.mode,
+      reachable: true,
+      latencyMs: Date.now() - started,
+      databaseName: info?.db ? String(info.db) : null,
+      sizeBytes,
+      sizeMB,
+      limitMB,
+      usagePercent,
+      warningLevel,
+      ...(tableCounts ? { tableCounts } : {}),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      mode: status.mode,
+      reachable: false,
+      latencyMs: Date.now() - started,
+      databaseName: null,
+      sizeBytes: null,
+      sizeMB: null,
+      limitMB,
+      usagePercent: null,
+      warningLevel: "unavailable",
+      error: error instanceof Error ? error.message : "Database connectivity check failed.",
+    };
+  }
 }
 
 function warnMockDb() {
   if (!globalThis.__playpauseDbWarned) {
     globalThis.__playpauseDbWarned = true;
-    console.warn("[AI Studio] Database not connected — using in-memory mock");
+    console.warn("[AI Studio] Database not connected — mock fallback explicitly disabled for production writes");
   }
 }
 

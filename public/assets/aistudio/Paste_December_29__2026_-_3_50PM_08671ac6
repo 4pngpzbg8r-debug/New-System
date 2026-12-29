@@ -1,0 +1,1427 @@
+PLAYPAUSE OS — MASTER SYSTEM UPGRADE PROMPT
+
+AI Voice Manager + Permanent Data Persistence + Real-Time Synchronization + Receipt System + Interactive Login Replacement + Advanced Audit & Reporting
+
+PROJECT: PlayPause Operating System
+ENVIRONMENT: Existing Google AI Studio application
+BRAND: PlayPause — Where Kids Play and Parents Pause
+PRIORITY: Critical production upgrade
+IMPLEMENTATION MODE: Extend and improve the existing application. Do not rebuild it from scratch.
+
+⸻
+
+0. CRITICAL PROJECT INSTRUCTIONS — READ BEFORE MAKING ANY CHANGES
+
+You are working on an existing, operational business management system called PlayPause OS.
+
+This system manages two interconnected business operations:
+
+1. PlayPause Kids Area — children’s play area ticketing, customer registration, sessions, payments, shifts, and reporting.
+2. PlayPause Café — restaurant/café POS, interactive table management, orders, payments, receipts, shifts, inventory, and financial reporting.
+
+Both departments operate within one business environment, share a central database, and use multiple devices.
+
+Your task is to implement the requested upgrades directly into the existing project.
+
+ABSOLUTELY DO NOT:
+
+* Rebuild the application from scratch.
+* Replace the existing application architecture without first understanding it.
+* Remove, disable, or simplify any existing feature.
+* Delete existing screens, modules, business logic, settings, reports, or workflows.
+* Change existing branding, business identity, pricing rules, or operational behavior unless explicitly requested.
+* Replace the current database with a new empty database.
+* Reset, overwrite, or discard existing business records.
+* Introduce mock data into production.
+* Create a disconnected AI demo that cannot interact with the actual application.
+* Replace real authentication with a visual-only login form.
+* Break existing device synchronization, user accounts, permissions, or POS functionality.
+
+PRESERVATION IS MANDATORY.
+
+Before modifying anything:
+
+1. Inspect the complete existing project structure.
+2. Identify the current frontend framework, backend, database, authentication, server configuration, APIs, real-time synchronization mechanism, and deployment environment.
+3. Inspect all existing pages, components, database schemas, business rules, user roles, and permissions.
+4. Identify the root cause of existing data-loss and synchronization problems.
+5. Map the existing Kids Area and Café workflows.
+6. Identify the existing printer integration and thermal receipt configuration.
+7. Identify all existing functionality that must remain unchanged.
+
+Create a safe implementation plan before applying modifications.
+
+Preserve existing database records and provide backward-compatible database migrations.
+
+If an existing capability is already implemented correctly, reuse it rather than duplicating it.
+
+If the current backend does not support a requested capability, implement the necessary backend functionality instead of simulating it in the frontend.
+
+If a required external service, API credential, infrastructure component, or permission is missing, identify the dependency and implement the available parts without pretending that the missing functionality is operational.
+
+⸻
+
+1. ATTACHED REFERENCE FILES
+
+Four reference files are attached to this prompt.
+
+Treat them as mandatory design and behavior references.
+
+FILE 1 — Login dynamic.html
+
+This file contains the interactive PlayPause login page implementation.
+
+Replace the existing login page with the design and animation system from this HTML file.
+
+Preserve:
+
+* The liquid/glass shader animation.
+* WebGL-based visual effects.
+* Interactive mouse movement.
+* Smooth transitions.
+* Motion and pulse effects.
+* Responsive layout.
+* The PlayPause visual identity.
+* Existing Arabic/English language switching concept.
+* Light/dark theme switching capability.
+
+IMPORTANT:
+
+The default login appearance must be DARK, matching the existing PlayPause dark login identity.
+
+The light theme must remain available as an optional setting.
+
+The interactive visual effects must actually work, not merely resemble the reference screenshot.
+
+Integrate the design with the existing authentication system.
+
+The following existing authentication functionality must remain fully operational:
+
+* Real username/email authentication.
+* Real password validation.
+* Existing user accounts.
+* Existing session management.
+* Existing authentication security.
+* Existing role-based redirection.
+* Existing first-install and device-registration behavior.
+
+Do not preserve the demonstration-only form submission behavior from the reference HTML.
+
+Replace it with the real authentication flow.
+
+Fix any WebGL, mobile rendering, resize, performance, accessibility, or browser compatibility issues encountered during integration.
+
+The animation must not cause excessive CPU/GPU consumption or interfere with login performance.
+
+Respect reduced-motion preferences.
+
+⸻
+
+FILE 2 — IMG_1316.webp
+
+Kids Area Admission Ticket Reference
+
+This is the official visual reference for the Kids Area admission ticket.
+
+Use this exact layout concept and information hierarchy for all newly generated Kids Area tickets.
+
+The ticket must include:
+
+Main ticket:
+
+* PlayPause logo/header.
+* Unique ticket number prominently displayed in the upper-right area.
+* Booking date.
+* Entry time.
+* Expected exit time.
+* Session duration.
+* Total ticket price.
+* Amount paid.
+* Remaining balance.
+* Number of children.
+* Child name(s).
+* Parent/guardian name.
+* Parent phone number.
+* Existing relevant terms and safety instructions.
+* PlayPause branding.
+
+Pickup stub:
+
+The lower detachable section must reproduce the reference layout.
+
+Include:
+
+* Ticket number.
+* Child name.
+* Parent/guardian name.
+* Phone number.
+* Session duration.
+* Entry/exit time.
+* Short PlayPause closing message.
+
+The main ticket and pickup stub must contain matching ticket identifiers.
+
+All information must be populated dynamically from the actual booking record.
+
+Never use hardcoded example values.
+
+The printed ticket must accurately reflect:
+
+* The actual booking date.
+* The actual entry time.
+* The calculated exit time.
+* The correct pricing rules.
+* The actual payment amount.
+* The actual balance.
+* The actual customer information.
+
+The ticket number must be unique, sequential where supported by the existing business numbering rules, and persistent across devices and application restarts.
+
+Use the existing thermal printer configuration.
+
+Maintain excellent Arabic text rendering and right-to-left alignment.
+
+Do not redesign the reference into an unrelated ticket style.
+
+⸻
+
+FILE 3 — IMG_1222.jpeg
+
+Café Kitchen / Bar Order Receipt
+
+This image represents the small operational receipt printed for the bar or kitchen.
+
+Implement this as the internal preparation receipt.
+
+It must print when:
+
+1. A new café order is submitted.
+2. An existing order is updated with new items.
+3. An existing order is modified in a way that affects preparation.
+4. Additional items are added to an existing order.
+
+The receipt must contain:
+
+* PlayPause Café branding.
+* Table number.
+* Unique order number.
+* Order timestamp.
+* Ordered items.
+* Item quantities.
+* Special preparation notes.
+* Modifiers and customization instructions.
+* Relevant order identification information.
+
+The receipt must be optimized for fast kitchen/bar reading.
+
+IMPORTANT ORDER UPDATE LOGIC:
+
+Do not unnecessarily reprint every previously prepared item when an order is updated.
+
+Where possible, print only newly added or changed preparation items, clearly marked as additions or changes.
+
+Cancelled items and modifications must be clearly identifiable.
+
+Every print event must be associated with its original order and recorded in the order history.
+
+The receipt must never contain fabricated prices, quantities, notes, or table numbers.
+
+Use the actual saved order data.
+
+⸻
+
+FILE 4 — IMG_1169.jpeg
+
+Café Final Customer Invoice
+
+This image represents the final long customer receipt.
+
+Use it as the mandatory design and information hierarchy reference.
+
+The final receipt must include:
+
+* PlayPause Café logo and branding.
+* Table number.
+* Unique order/invoice number.
+* Date.
+* Time.
+* Cashier name.
+* Item quantities.
+* Item names.
+* Individual item amounts.
+* Subtotal.
+* Service charge when enabled.
+* VAT when enabled.
+* Discounts when applicable.
+* Final total.
+* Payment method.
+* Amount paid.
+* Remaining balance where applicable.
+* Thank-you message.
+* PlayPause closing branding.
+
+The final invoice must be generated from the actual order and payment records.
+
+All totals must be calculated by the backend using the existing business pricing rules.
+
+Never calculate financial totals using untrusted frontend values.
+
+Service charge and VAT must respect the existing independent settings and rates.
+
+Preserve the current 12% café service charge and 14% VAT configuration where those settings are currently enabled.
+
+Do not apply a charge twice.
+
+The final invoice must represent the exact saved transaction.
+
+Use the existing thermal printer integration and configured paper width.
+
+Support clear, high-resolution thermal printing with optimized black-and-white output.
+
+Avoid excessive solid black areas, unnecessary backgrounds, and ink-heavy decorative graphics.
+
+All three receipt types must support:
+
+* Arabic and English.
+* Correct RTL/LTR layout.
+* Accurate EGP formatting.
+* Proper date/time formatting.
+* Reprinting historical transactions.
+* Consistent ticket/order numbering.
+* Reliable printer error handling.
+
+⸻
+
+2. CRITICAL PRIORITY — PERMANENT DATABASE STORAGE
+
+This is the most important technical problem in the entire upgrade.
+
+The application currently exhibits a serious data persistence problem: after reopening the system on a subsequent day, previous business data may disappear or the application may behave as if it were being used for the first time.
+
+This must be investigated and permanently fixed.
+
+The system must never lose historical business records because of a browser refresh, application restart, device restart, new login session, or ordinary server restart.
+
+2.1 Central persistent database
+
+Establish or repair one authoritative central production database.
+
+All business records must be stored permanently on the central server/database.
+
+The application must never rely on:
+
+* React component state as permanent storage.
+* Browser memory.
+* Temporary in-memory server objects.
+* Temporary session storage.
+* Local storage as the sole database.
+* Browser cache as a persistence mechanism.
+* Temporary development/demo data.
+* Automatically generated empty databases after restart.
+
+Local device storage may be used for caching, offline queues, and temporary operational data, but the central database remains authoritative.
+
+Persist all relevant business information, including:
+
+Kids Area:
+
+* All historical tickets.
+* Customer and guardian records.
+* Child records.
+* Booking details.
+* Entry and exit times.
+* Ticket prices.
+* Payments.
+* Outstanding balances.
+* Discounts.
+* Ticket status.
+* Refunds and adjustments.
+* Shift records.
+* Cashier records.
+
+Café:
+
+* All orders.
+* Order items.
+* Order modifications.
+* Table associations.
+* Customer information when available.
+* Payment transactions.
+* Invoices.
+* Kitchen/bar print events.
+* Shift records.
+* Discounts.
+* Service charges.
+* VAT.
+* Refunds.
+* Product and category records.
+* Inventory and stock movements.
+
+Administration:
+
+* User accounts.
+* Roles and permissions.
+* System settings.
+* Business configuration.
+* Device registrations.
+* Audit history.
+* Operational events.
+* Backup records.
+
+2.2 Persistence across time
+
+Implement reliable persistence and recovery.
+
+Verify that:
+
+* Yesterday’s tickets remain available today.
+* Previous Café orders remain searchable.
+* Closed shifts remain accessible.
+* Historical invoices can be reopened in read-only mode.
+* Historical reports can be generated.
+* Customer profiles remain available.
+* Application restarts do not erase data.
+* Server restarts do not erase data.
+* Device reconnections do not create duplicate records.
+* Existing data remains available after deployment updates.
+
+Do not automatically reset daily business data.
+
+Daily shifts and daily reports must be separate from permanent historical records.
+
+A new business day must never mean a new empty database.
+
+2.3 Database migration and recovery
+
+Inspect the current persistence failure and identify its actual cause.
+
+Potential causes to investigate include:
+
+* In-memory database configuration.
+* Temporary database paths.
+* Missing persistent volumes.
+* Incorrect environment variables.
+* Database initialization on every startup.
+* Seed scripts overwriting production data.
+* Incorrect deployment configuration.
+* Failed synchronization transactions.
+* Client-side-only storage.
+* Database connection failures silently falling back to empty state.
+
+Fix the actual root cause.
+
+Use safe migrations and preserve all recoverable historical data.
+
+Do not drop or recreate production tables.
+
+Implement database health checks and clear error reporting.
+
+If the database is unavailable, the system must display a clear connection/persistence warning rather than silently pretending that data was saved.
+
+Never report a successful save unless the server confirms that the transaction was committed.
+
+⸻
+
+3. AUTOMATIC REAL-TIME MULTI-DEVICE SYNCHRONIZATION
+
+The PlayPause system operates on multiple cashier and management devices.
+
+All devices must remain connected to the same central business data.
+
+Implement reliable real-time synchronization across:
+
+* Management device.
+* Kids Area cashier devices.
+* Café cashier devices.
+* Any additional authorized device.
+
+Whenever a user creates, modifies, or closes a business record, authorized connected devices must receive the update automatically.
+
+Synchronize:
+
+* New Kids Area tickets.
+* Ticket status changes.
+* Customer information.
+* Entry/exit timestamps.
+* Café orders.
+* Order modifications.
+* Payments.
+* Table status.
+* Shift opening and closing.
+* Product and inventory changes.
+* User and permission changes.
+* System settings.
+
+Use the existing synchronization infrastructure where possible.
+
+If the current implementation is incomplete, repair or extend it.
+
+Use an appropriate persistent real-time mechanism such as WebSockets, server-sent events, or the existing backend provider’s real-time subscriptions.
+
+Synchronization requirements
+
+1. The central server must be the authoritative source of truth.
+2. Updates must be delivered automatically.
+3. Multiple devices must not overwrite each other’s valid updates.
+4. Prevent duplicate orders and duplicate payments.
+5. Use persistent unique IDs and idempotency keys.
+6. Handle simultaneous edits safely.
+7. Display connection status.
+8. Automatically reconnect after network interruptions.
+9. Queue supported operations while offline.
+10. Synchronize queued operations when connectivity returns.
+11. Detect and resolve conflicting modifications using explicit business rules.
+12. Never silently discard a transaction.
+
+Implement transaction-safe synchronization.
+
+For offline operation, distinguish between:
+
+* Saved locally and awaiting synchronization.
+* Confirmed by the central server.
+* Synchronization failed.
+* Conflict requires resolution.
+
+A cashier must be able to understand whether a transaction has actually reached the central server.
+
+Do not falsely show a locally queued payment as a centrally confirmed payment.
+
+⸻
+
+4. STORAGE CAPACITY MANAGEMENT AND AUTOMATIC BACKUP PREPARATION
+
+Implement a professional storage monitoring and backup management module.
+
+The system must monitor:
+
+* Database size.
+* Available storage capacity.
+* Database growth.
+* Backup size.
+* Backup health.
+* Storage utilization trends.
+
+Create configurable warning thresholds.
+
+When storage approaches a predefined threshold:
+
+1. Notify authorized management users.
+2. Explain the storage situation.
+3. Estimate the available capacity where possible.
+4. Prepare a secure export/backup operation.
+5. Show the expected backup size and destination.
+6. Ask the authorized administrator for explicit confirmation before starting the requested export.
+
+The system must never silently delete historical records to free space.
+
+Backup and archival requirements
+
+Support:
+
+* Full database backup.
+* Incremental backup where supported.
+* Structured CSV exports.
+* Excel exports where appropriate.
+* Secure JSON exports.
+* Historical invoice exports.
+* Customer database exports.
+* Shift and financial reports.
+* Backup integrity verification.
+* Restore procedures.
+* Backup timestamps.
+* Backup versioning.
+
+Use a safe archival strategy.
+
+Where old records are archived, preserve their original IDs, relationships, timestamps, and financial integrity.
+
+Archived records must remain searchable and recoverable.
+
+IMPORTANT: Exporting a backup must never automatically delete the original records.
+
+Deleting or purging historical records must be a separate, explicitly authorized operation governed by a retention policy.
+
+Keep the application fast even as the database grows.
+
+Use pagination, indexing, efficient queries, and background backup processing.
+
+Do not load the entire historical database into the frontend.
+
+⸻
+
+5. PERMANENT CUSTOMER DATABASE / CRM
+
+Build or repair a permanent customer database shared between the Kids Area and Café where appropriate.
+
+Whenever a customer books a Kids Area ticket, their customer information must be stored and updated.
+
+Customer lookup should support:
+
+* Phone number.
+* Parent/guardian name.
+* Child name.
+* Customer ID.
+* Previous ticket number.
+* Previous booking date.
+
+Store relevant customer details:
+
+* Customer ID.
+* Parent/guardian full name.
+* Phone number.
+* Child name(s).
+* Relevant booking history.
+* Previous visits.
+* Previous tickets.
+* Total visit count.
+* Last visit.
+* Payment history where permitted.
+* Customer notes where permitted.
+
+When the same customer visits again:
+
+1. Search for an existing profile.
+2. Identify potential duplicate profiles.
+3. Offer the existing customer record.
+4. Allow authorized users to update information.
+5. Attach the new ticket to the existing customer profile.
+
+Do not create a new duplicate customer every time someone books a ticket.
+
+Support multiple children under one parent/guardian profile.
+
+Preserve the history of previous bookings even when customer information changes.
+
+Customer search must be fast.
+
+Use indexed search fields and pagination.
+
+Restrict access to sensitive customer information based on role permissions.
+
+⸻
+
+6. ADVANCED AUDIT LOG — RECORD EVERY USER ACTION
+
+Upgrade the current audit/history system substantially.
+
+The administrator must be able to inspect activity across the entire application.
+
+The history must include both business-critical events and user-interface actions.
+
+6.1 Business audit events
+
+Record:
+
+* Ticket creation.
+* Ticket modification.
+* Ticket cancellation.
+* Payment creation.
+* Payment modification.
+* Refund.
+* Order creation.
+* Order modification.
+* Order cancellation.
+* Table assignment.
+* Table status changes.
+* Shift opening.
+* Shift closing.
+* Cash reconciliation.
+* Product modification.
+* Price modification.
+* Inventory changes.
+* Stock adjustments.
+* Customer record changes.
+* User creation.
+* User modification.
+* Permission changes.
+* Login and logout.
+* Failed authentication attempts.
+* System settings changes.
+* Backup and restore operations.
+
+6.2 User interaction history
+
+Also implement interaction-level event logging.
+
+Where technically appropriate, capture:
+
+* Button clicks.
+* Menu selections.
+* Navigation actions.
+* Tab changes.
+* Search actions.
+* Filter changes.
+* Form submissions.
+* Record opening.
+* Record editing.
+* Modal opening and closing.
+* Print and reprint actions.
+* Important UI state changes.
+* Failed actions.
+* Permission-denied attempts.
+
+Every meaningful user interaction must be traceable.
+
+Avoid capturing passwords, authentication tokens, private payment credentials, or unnecessary sensitive form contents.
+
+Do not store every mouse movement or keystroke.
+
+Use structured event logging rather than excessive raw telemetry.
+
+6.3 Required audit fields
+
+Each audit event should include:
+
+* Unique event ID.
+* User ID.
+* Username.
+* User role.
+* Device ID.
+* Device name.
+* Department.
+* Event category.
+* Action name.
+* Target record type.
+* Target record ID.
+* Timestamp from the server.
+* Previous value when relevant.
+* New value when relevant.
+* Result: success/failure.
+* Failure reason when relevant.
+* Relevant request or correlation ID.
+
+Audit records must be persistent and protected from ordinary users modifying or deleting them.
+
+6.4 Administrator audit dashboard
+
+Build an efficient audit dashboard with:
+
+* Search by username.
+* Search by action.
+* Search by record ID.
+* Filter by department.
+* Filter by device.
+* Filter by date range.
+* Filter by success/failure.
+* Chronological timeline.
+* Detailed event view.
+* Export capability.
+
+Management users with the appropriate permissions must be able to see all departments.
+
+Ordinary cashiers must not see restricted audit information.
+
+Use server-side authorization.
+
+⸻
+
+7. STRICT DEPARTMENT SEPARATION — CAFÉ VS KIDS AREA SHIFTS
+
+This is a mandatory business rule.
+
+The Café and Kids Area must have completely separate operational shift records and reports.
+
+Café shift reports must never include Kids Area financial or operational information.
+
+Kids Area shift reports must never include Café financial or operational information.
+
+Implement strict department filtering at the backend/database query level.
+
+Café cashier shift report
+
+Must include only Café data:
+
+* Café invoices.
+* Café sales.
+* Café payments.
+* Cash payments.
+* InstaPay payments.
+* Visa/card payments.
+* Café refunds.
+* Café discounts.
+* Café service charges.
+* Café VAT.
+* Café shift opening balance.
+* Café shift closing balance.
+* Café cashier information.
+
+Kids Area cashier shift report
+
+Must include only Kids Area data:
+
+* Kids Area tickets.
+* Kids Area payments.
+* Cash payments.
+* Digital payments.
+* Refunds.
+* Discounts.
+* Outstanding balances.
+* Number of children.
+* Ticket count.
+* Kids Area shift opening balance.
+* Kids Area shift closing balance.
+* Kids Area cashier information.
+
+Management permissions
+
+Only authorized management/admin accounts may access consolidated reporting across both departments.
+
+Management can view:
+
+* Café performance.
+* Kids Area performance.
+* Combined business performance.
+* Combined payment summaries.
+* Historical financial comparisons.
+
+Normal cashiers must only see their authorized department’s information.
+
+Implement this separation consistently across:
+
+* Dashboard.
+* Shift pages.
+* Reports.
+* Exports.
+* Financial summaries.
+* APIs.
+* Search results.
+
+Do not rely only on hiding interface elements.
+
+Enforce department permissions on the server.
+
+⸻
+
+8. CAFÉ TABLE SELECTION BUG FIX
+
+There is a persistent visual bug in the Café floor plan.
+
+Table number 2 appears with a blue glow even when it is not selected.
+
+Fix this completely.
+
+The selected table must be determined exclusively by the current selection state.
+
+Requirements:
+
+1. Only the currently selected table may display the active blue glow.
+2. The glow must move immediately when another table is selected.
+3. No table may retain a permanent selected state.
+4. Unselected tables must use their normal visual appearance.
+5. Deselecting a table must remove the active glow.
+6. Changing pages or resetting the active selection must clear the old selection.
+7. The selection state must not be hardcoded to table number 2.
+8. Verify that all 20 existing Café tables continue to work correctly.
+
+Preserve the existing floor plan, table layout, table numbering, and interactive functionality.
+
+Do not redesign the floor plan.
+
+⸻
+
+9. PLAYPAUSE AI — HUMAN-LIKE VOICE OPERATIONS MANAGER
+
+This is a major new feature.
+
+Build a fully integrated AI assistant inside PlayPause OS.
+
+It must be a real operational AI agent, not a decorative chatbot.
+
+Its working identity:
+
+PLAYPAUSE AI
+Your Intelligent Operations Manager
+
+It must understand the entire PlayPause business environment and interact with the actual application through secure backend tools.
+
+It must be capable of understanding natural language, answering questions, analyzing data, and performing authorized actions.
+
+9.1 Voice experience
+
+The most important voice requirement:
+
+The assistant must speak in natural, human-sounding Egyptian Arabic.
+
+Do not use robotic-sounding speech.
+
+Do not use stiff Modern Standard Arabic.
+
+Do not use unnatural pronunciation or generic Arabic dialects.
+
+Use authentic Egyptian colloquial Arabic (مصري).
+
+The user must be able to speak naturally and receive spoken responses.
+
+Implement two selectable voice profiles:
+
+Voice Profile A — Egyptian Male
+
+Desired characteristics:
+
+* Natural adult Egyptian male voice.
+* Warm, confident, professional.
+* Relaxed and conversational.
+* Clear pronunciation.
+* Authentic Egyptian accent.
+* Natural pacing and pauses.
+* Expressive but not theatrical.
+* No robotic cadence.
+
+Voice Profile B — Egyptian Female
+
+Desired characteristics:
+
+* Natural adult Egyptian female voice.
+* Friendly, confident, professional.
+* Warm and approachable.
+* Authentic Egyptian accent.
+* Clear pronunciation.
+* Natural pacing and pauses.
+* Expressive but not exaggerated.
+* No robotic cadence.
+
+The two voices must be audibly distinct.
+
+Do not simply change the pitch of one voice and present it as two different human voices.
+
+Use the best currently supported Google voice technology.
+
+Preferred implementation:
+
+* Gemini Live API for real-time bidirectional voice conversations.
+* Egyptian Arabic language configuration (ar-EG).
+* Native audio interaction.
+* Speech activity detection.
+* Natural interruptions and barge-in.
+* Function calling.
+* Conversation context.
+* Appropriate voice configuration.
+
+Evaluate available HD voices and verify their actual perceived gender, naturalness, and Egyptian Arabic pronunciation before assigning them.
+
+Where necessary, evaluate Gemini TTS or another compatible high-quality speech service for the two voice profiles.
+
+The voice selector must let each user:
+
+* Select the male voice.
+* Select the female voice.
+* Preview both voices.
+* Save their preferred voice.
+* Change the preference later.
+
+Persist each user’s voice preference.
+
+Do not promise a natural human recording if the selected technology generates synthetic speech.
+
+9.2 Conversation behavior
+
+The assistant must:
+
+* Understand Egyptian colloquial speech.
+* Understand English business terms.
+* Understand mixed Arabic/English sentences.
+* Understand PlayPause-specific terminology.
+* Remember context during the current conversation.
+* Understand follow-up questions.
+* Ask for clarification when necessary.
+* Respond briefly and naturally.
+* Speak numbers and EGP amounts clearly.
+* Understand customer names, phone numbers, ticket numbers, and order numbers.
+* Avoid inventing business data.
+* Never claim an action succeeded without server confirmation.
+
+Example:
+
+User: “قولي مبيعات الكافيه النهارده كام؟”
+
+Assistant: “إجمالي مبيعات الكافيه لحد دلوقتي ٣ آلاف جنيه.”
+
+User: “طب والكيـدز إيريا؟”
+
+Assistant: “الكيـدز إيريا محققة ٧ آلاف جنيه.”
+
+The assistant must understand that the second question refers to today’s sales.
+
+9.3 AI interface
+
+Provide:
+
+1. A floating AI assistant button available throughout the application.
+2. A dedicated AI workspace.
+3. A voice conversation interface.
+4. A text chat interface.
+5. Animated assistant avatar.
+6. Live speech transcription.
+7. Conversation history.
+8. Current execution status.
+9. Tool/action result cards.
+10. Clear error messages.
+
+The visual identity should follow the existing PlayPause brand.
+
+Prefer the original blue PlayPause robot if the existing project contains the original robot assets.
+
+Use premium modern glassmorphism and realistic subtle 3D effects.
+
+The assistant should not obstruct essential cashier workflows.
+
+Make it responsive across management laptops, desktop devices, and cashier screens.
+
+9.4 AI operational permissions
+
+Create a dedicated backend identity for the AI agent.
+
+Suggested internal identity:
+
+playpause_ai_owner_agent
+
+The agent must have the operational capabilities needed to perform owner/manager tasks, subject to a secure authorization and approval engine.
+
+The AI model must never receive unrestricted database credentials.
+
+All actions must execute through explicitly defined backend tools.
+
+Implement tools such as:
+
+* get_daily_sales
+* get_sales_by_department
+* get_shift_summary
+* get_historical_reports
+* search_customer
+* get_customer_history
+* search_ticket
+* get_ticket_details
+* search_cafe_order
+* get_order_details
+* create_order
+* update_order
+* update_product
+* update_inventory
+* get_low_stock_items
+* create_user
+* update_user_role
+* update_user_permissions
+* open_shift
+* close_shift
+* get_audit_history
+* export_business_report
+* prepare_database_backup
+
+These are capability examples. Adapt them to the actual existing backend architecture.
+
+Every tool must validate the requesting user’s actual authority.
+
+The AI agent must not bypass role-based access control.
+
+Implement a clear approval system:
+
+Read-only operations: Execute immediately when authorized.
+
+Routine reversible changes: Execute according to the configured policy.
+
+Sensitive operations: Require explicit confirmation from an authorized manager.
+
+Examples:
+
+* Closing a shift.
+* Changing user permissions.
+* Issuing refunds.
+* Making financial adjustments.
+* Deleting or archiving important records.
+* Restoring backups.
+
+Never allow the AI agent to:
+
+* Delete audit history.
+* Disable security controls.
+* Expose credentials.
+* Bypass administrator authorization.
+* Falsify financial records.
+* Perform destructive database operations without the required approvals.
+
+9.5 AI execution workflow
+
+Every operational command must follow this process:
+
+1. Understand the user’s intent.
+2. Identify the correct backend tool.
+3. Validate the current user’s identity.
+4. Check department permissions.
+5. Validate all required parameters.
+6. Request confirmation when necessary.
+7. Execute the backend operation.
+8. Verify the server response.
+9. Record the operation in the audit log.
+10. Report the result naturally in Egyptian Arabic.
+
+The assistant must distinguish between:
+
+* A proposed action.
+* An action awaiting confirmation.
+* An action in progress.
+* A successful action.
+* A failed action.
+
+Never display a success message before the actual backend transaction succeeds.
+
+9.6 Example operational commands
+
+The system should support natural commands such as:
+
+* “قولي إجمالي مبيعات النهارده.”
+* “قارني مبيعات الكافيه بالأسبوع اللي فات.”
+* “هاتلي كل التذاكر اللي اتعملت امبارح.”
+* “دوري على العميل برقم تليفونه.”
+* “الطفل ده زارنا كام مرة قبل كده؟”
+* “مين قفل وردية الكافيه امبارح؟”
+* “اعرضلي الفواتير المفتوحة.”
+* “إيه المنتجات اللي مخزونها قرب يخلص؟”
+* “زودي سعر المنتج ده.”
+* “اعرضلي سجل عمليات المستخدم ده.”
+* “اعملي تقرير أرباح الشهر.”
+* “صدّري بيانات العملاء في ملف.”
+* “حضّري نسخة احتياطية من قاعدة البيانات.”
+
+When the user says “النهارده”, “امبارح”, “الأسبوع اللي فات”, or similar expressions, use the business timezone and actual server timestamps.
+
+The business timezone is Egypt time (Africa/Cairo).
+
+⸻
+
+10. PERFORMANCE AND SPEED OPTIMIZATION
+
+The application must remain fast and responsive across all authorized devices.
+
+Do not sacrifice operational performance to add AI functionality.
+
+Optimize:
+
+* Database indexes.
+* Database query efficiency.
+* API response times.
+* Real-time synchronization.
+* Frontend rendering.
+* Component state management.
+* Historical record search.
+* Report generation.
+* Receipt rendering.
+* Image loading.
+* Background tasks.
+
+Use:
+
+* Pagination.
+* Lazy loading.
+* Query caching.
+* Efficient state updates.
+* Background processing.
+* Database connection pooling where supported.
+* Incremental synchronization.
+* Debounced search.
+* Indexed filtering.
+
+Avoid:
+
+* Loading every historical ticket at startup.
+* Loading every invoice into memory.
+* Re-rendering the entire application after each update.
+* Repeated unnecessary database requests.
+* Synchronous backup operations that block cashiers.
+* AI requests for routine local UI interactions.
+
+The main cashier interfaces must remain usable without waiting for the AI service.
+
+AI failure must never disable ordinary POS operations.
+
+Provide clear loading, offline, and error states.
+
+⸻
+
+11. DATA INTEGRITY AND FINANCIAL ACCURACY
+
+Implement strict transactional business logic.
+
+Every financial operation must preserve:
+
+* Original amount.
+* Paid amount.
+* Remaining amount.
+* Payment method.
+* Transaction timestamp.
+* User who performed the operation.
+* Related ticket/order ID.
+* Refund or adjustment history.
+
+Do not overwrite financial history when correcting a transaction.
+
+Use traceable adjustments.
+
+Prevent duplicate payment submission.
+
+Use idempotency keys for operations that may be retried after network interruption.
+
+Ensure that the same transaction is not recorded twice.
+
+Use backend-generated transaction identifiers and authoritative server timestamps.
+
+All financial reports must be calculated from verified persisted transactions.
+
+⸻
+
+12. USER EXPERIENCE AND DESIGN CONSISTENCY
+
+Preserve the existing PlayPause design language.
+
+The system must continue to support its existing Arabic-first interface and English option.
+
+Maintain the current theme settings and established visual identity.
+
+Do not introduce unrelated design systems.
+
+For the new components:
+
+* Use consistent typography.
+* Maintain excellent contrast.
+* Use modern, realistic glassmorphism where appropriate.
+* Use subtle animations.
+* Avoid excessive visual effects.
+* Keep cashier workflows simple and fast.
+* Ensure mobile and desktop responsiveness.
+
+The login page should default to dark mode.
+
+Do not automatically change the existing internal application theme preference for authenticated users.
+
+The receipt templates must follow their attached reference images.
+
+⸻
+
+13. TESTING AND ACCEPTANCE CRITERIA
+
+Do not consider this project complete merely because the interface renders.
+
+Implement and test the actual backend behavior.
+
+Create a comprehensive test plan.
+
+A. Persistence tests
+
+1. Create a Kids Area ticket.
+2. Restart the application.
+3. Confirm that the ticket still exists.
+4. Restart the server.
+5. Confirm that the ticket still exists.
+6. Log in from another device.
+7. Confirm that the same ticket is available.
+8. Create historical Café orders.
+9. Confirm that previous orders remain available.
+10. Generate reports covering multiple previous dates.
+
+All tests must pass.
+
+B. Synchronization tests
+
+1. Create a ticket on one device.
+2. Confirm that it appears on another authorized device.
+3. Modify an order on a second device.
+4. Confirm that the first device receives the update.
+5. Disconnect one device.
+6. Perform supported offline operations.
+7. Reconnect.
+8. Verify synchronization and duplicate prevention.
+
+C. Customer database tests
+
+1. Register a new parent.
+2. Add two children.
+3. Create a ticket.
+4. Search by phone number.
+5. Confirm that the existing parent and children are found.
+6. Create another visit.
+7. Confirm that the previous history remains intact.
+
+D. Audit tests
+
+Verify that meaningful user actions are recorded.
+
+Confirm that the administrator can filter by user, date, department, action, and device.
+
+Verify that ordinary cashiers cannot modify or delete protected audit records.
+
+E. Department isolation tests
+
+Create separate Café and Kids Area shifts.
+
+Verify that:
+
+* Café reports contain only Café records.
+* Kids Area reports contain only Kids Area records.
+* Management reports can access both departments.
+* Unauthorized users cannot retrieve restricted data through direct API calls.
+
+F. Receipt tests
+
+Print:
+
+* A Kids Area admission ticket and pickup stub.
+* A Café kitchen/bar receipt.
+* A final Café customer invoice.
+
+Verify correct IDs, numbers, quantities, names, timestamps, amounts, and layouts.
+
+Test order updates and avoid duplicate preparation receipts.
+
+G. Login tests
+
+Verify:
+
+* Dark default appearance.
+* Working animation.
+* Real authentication.
+* Existing accounts.
+* Arabic/English switching.
+* Responsive behavior.
+* Reduced-motion support.
+
+H. AI voice and operational tests
+
+Verify:
+
+* Egyptian Arabic speech recognition.
+* Natural Egyptian Arabic responses.
+* Male voice profile.
+* Female voice profile.
+* Voice selection persistence.
+* Conversation interruptions.
+* Context retention.
+* Real backend tool execution.
+* Permission validation.
+* Confirmation workflow.
+* Audit logging.
+* Correct error handling.
+
+⸻
+
+14. IMPLEMENTATION STRATEGY
+
+Work in carefully controlled phases.
+
+PHASE 1 — Existing System Inspection
+
+Inspect the entire application and report:
+
+* Current architecture.
+* Current database.
+* Existing persistence failure.
+* Existing synchronization mechanism.
+* Existing permissions.
+* Existing printer implementation.
+* Existing areas that must remain untouched.
+
+PHASE 2 — Critical Infrastructure Repair
+
+Prioritize:
+
+1. Permanent database persistence.
+2. Historical data recovery where possible.
+3. Real-time multi-device synchronization.
+4. Database health monitoring.
+5. Backup and restore capability.
+
+Do not proceed as if the data problem is solved until persistence tests pass.
+
+PHASE 3 — Business Operations and Audit
+
+Implement:
+
+* Permanent customer database.
+* Advanced audit history.
+* Strict department separation.
+* Café table selection bug fix.
+
+PHASE 4 — Receipt Integration
+
+Implement all three attached receipt templates.
+
+Connect them to actual Kids Area and Café transactions.
+
+PHASE 5 — Login Replacement
+
+Integrate the supplied dynamic HTML design with production authentication.
+
+Set dark mode as default.
+
+PHASE 6 — PlayPause AI Agent
+
+Implement:
+
+* AI workspace.
+* Floating assistant.
+* Live Egyptian Arabic voice conversation.
+* Male/female voice profiles.
+* Backend function calling.
+* Authorization.
+* Approval workflows.
+* Audit integration.
+
+PHASE 7 — Performance and Final Validation
+
+Run the complete acceptance test suite.
+
+Verify that the original functionality remains operational.
+
+Resolve all critical errors before declaring completion.
+
+⸻
+
+15. FINAL DELIVERY REQUIREMENTS
+
+When implementation is complete, provide a concise but detailed technical completion report.
+
+Include:
+
+1. Changes implemented.
+2. Root cause of the original data-loss problem.
+3. How permanent persistence was repaired.
+4. Database structure changes.
+5. Synchronization improvements.
+6. Backup and restore implementation.
+7. Customer database implementation.
+8. Audit logging implementation.
+9. Café/Kids Area department isolation.
+10. Receipt templates and printing integration.
+11. Login page replacement.
+12. AI architecture.
+13. Male/female voice implementation and actual tested voices.
+14. AI tool capabilities.
+15. Permission and approval rules.
+16. Performance improvements.
+17. Tests performed and their results.
+18. Any remaining dependencies or configuration requirements.
+
+Clearly distinguish between:
+
+* Fully implemented and tested.
+* Implemented but awaiting credentials/configuration.
+* Partially implemented.
+* Not implemented.
+
+Do not claim success for untested functionality.
+
+Provide the relevant modified source files, backend changes, database migrations, and deployment instructions.
+
+⸻
+
+FINAL NON-NEGOTIABLE REQUIREMENT
+
+PlayPause must remain one unified, reliable, permanent business operating system.
+
+It must manage Kids Area, Café, customers, employees, shifts, payments, reports, and inventory without losing historical data.
+
+The AI assistant must operate as an intelligent layer connected to the actual business system, not as a separate demo.
+
+The entire system must remain fast, synchronized, secure, and operational across all authorized devices.
+
+Preserve everything that already works. Fix what is broken. Add the requested capabilities properly. Never trade existing business reliability for visual improvements or AI features.
+
+Start by inspecting the existing project and identifying the persistence problem before making any destructive or structural changes.

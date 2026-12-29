@@ -1,7 +1,6 @@
 // Central API dispatcher for the PLAYPAUSE backend. One splat server route
 // (src/routes/api/public/$.ts) forwards every /api/public/* request here; the
 // router strips the platform prefix and matches the ported route table.
-import { isDatabaseConfigured } from "@/server/db.server";
 import { errorResponse } from "@/server/http.server";
 
 export interface ApiContext {
@@ -44,9 +43,35 @@ export async function handleApiRequest(
   const segments = path.split("/").filter(Boolean); // ['api', ...rest] matches pattern segments directly
   const method = request.method.toUpperCase();
   try {
-    if (!isDatabaseConfigured()) {
-      const { handleMockApiRequest } = await import("./mock.server");
-      return await handleMockApiRequest(method, path, request);
+    const { getDatabaseStatus } = await import("@/server/db.server");
+    const dbStatus = getDatabaseStatus();
+    if (!dbStatus.configured) {
+      const allowMock =
+        Boolean(process.env["VITEST"]) || process.env["PLAYPAUSE_ALLOW_MOCK"] === "true";
+      if (allowMock && !dbStatus.explicitMode) {
+        const { handleMockApiRequest } = await import("./mock.server");
+        return await handleMockApiRequest(method, path, request);
+      }
+      if (path === "/api/system/health") {
+        return Response.json(
+          {
+            ok: false,
+            mode: "unconfigured",
+            reachable: false,
+            warningLevel: "unavailable",
+            error: "Database credentials are not configured on this server.",
+          },
+          { status: 503 },
+        );
+      }
+      return Response.json(
+        {
+          error: "database_unavailable",
+          message:
+            "Persistent database connection is unavailable. Data was NOT modified. Please check server configuration.",
+        },
+        { status: 503 },
+      );
     }
     const { routes } = await import("./api-registry.server");
     for (const route of routes) {

@@ -1,11 +1,14 @@
-import React from "react";
-import { Printer, ReceiptText, X } from "lucide-react";
+import React, { useState } from "react";
+import { ChefHat, Printer, ReceiptText, X } from "lucide-react";
 import {
+  cafeKitchenReceiptMarkup,
   cafeReceiptMarkup,
   openReceiptPrint,
   receiptPaperOptions,
+  type KitchenSlipItem,
   type ReceiptPaper,
 } from "../receiptTemplates.js";
+import { api } from "../api.js";
 
 export interface CafeThermalReceiptModalProps {
   open: boolean;
@@ -26,19 +29,49 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
   onClose,
   onNotify,
 }) => {
+  const [mode, setMode] = useState<"invoice" | "kitchen">("invoice");
+  const [kitchenBusy, setKitchenBusy] = useState(false);
+  const [kitchenDelta, setKitchenDelta] = useState<{
+    printKind: "initial" | "update" | "reprint";
+    items: KitchenSlipItem[];
+    noChanges?: boolean;
+  } | null>(null);
+
   if (!open || !snapshot) return null;
   const isAr = lang === "ar";
   const receiptStatus = String(snapshot.status || "").toLowerCase();
   const isSettled = receiptStatus === "paid";
+  const orderId = typeof snapshot.orderId === "string" ? snapshot.orderId : typeof snapshot.id === "string" ? snapshot.id : null;
 
-  const handlePrint = () => {
-    const title = isAr ? "فاتورة كافيه PLAYPAUSE" : "PLAYPAUSE Café Receipt";
-    const ok = openReceiptPrint(
-      cafeReceiptMarkup(snapshot, isAr ? "ar" : "en", paper),
-      title,
-      undefined,
-      paper,
-    );
+  const rawItems = Array.isArray(snapshot.items) ? (snapshot.items as Array<Record<string, unknown>>) : [];
+  const defaultKitchenItems: KitchenSlipItem[] = rawItems.map((it) => ({
+    menuItemId: typeof it.menuItemId === "string" ? it.menuItemId : null,
+    name: String(it.name || it.nameAr || "Item"),
+    nameAr: typeof it.nameAr === "string" ? it.nameAr : null,
+    quantity: Number(it.quantity || 0),
+    notes: typeof it.notes === "string" ? it.notes : null,
+    deltaKind: "initial",
+  }));
+
+  const currentSlipMarkup = cafeKitchenReceiptMarkup(
+    {
+      orderId,
+      orderNumber: String(snapshot.invoiceNumber || snapshot.orderNumber || snapshot.dailyNumber || "—"),
+      tableLabel: String(snapshot.tableLabel || snapshot.stationLabel || (isAr ? "تيك أواي" : "Takeaway")),
+      printKind: kitchenDelta?.printKind || "initial",
+      printedAt: String(snapshot.settledAt || snapshot.issuedAt || snapshot.createdAt || new Date().toISOString()),
+      notes: typeof snapshot.notes === "string" ? snapshot.notes : null,
+      items: kitchenDelta ? kitchenDelta.items : defaultKitchenItems,
+    },
+    isAr ? "ar" : "en",
+    paper,
+  );
+
+  const invoiceMarkup = cafeReceiptMarkup(snapshot, isAr ? "ar" : "en", paper);
+
+  const handlePrintInvoice = () => {
+    const title = isAr ? "فاتورة كافيه PLAYPAUSE" : "PLAYPAUSE Café Invoice";
+    const ok = openReceiptPrint(invoiceMarkup, title, undefined, paper);
     if (!ok && onNotify) {
       onNotify(
         isAr
@@ -46,6 +79,96 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
           : "Could not open print dialog. Check browser settings.",
         "warning",
       );
+    }
+  };
+
+  const handlePrintKitchen = async (forceFullReprint = false) => {
+    setKitchenBusy(true);
+    try {
+      let itemsToPrint = defaultKitchenItems;
+      let kind: "initial" | "update" | "reprint" = forceFullReprint ? "reprint" : "initial";
+
+      if (orderId) {
+        const res = await api<{
+          printKind: "initial" | "update" | "reprint";
+          deltaItems: KitchenSlipItem[];
+          noChanges: boolean;
+        }>(`/api/public/cafe/orders/${orderId}/kitchen-receipt`, {
+          method: "POST",
+          body: JSON.stringify({
+            notes: typeof snapshot.notes === "string" ? snapshot.notes : null,
+            forceFullReprint,
+            tableLabel: String(snapshot.tableLabel || snapshot.stationLabel || ""),
+            orderNumber: String(snapshot.invoiceNumber || snapshot.orderNumber || ""),
+            items: defaultKitchenItems.map((i) => ({
+              menuItemId: i.menuItemId,
+              name: i.name,
+              quantity: i.quantity,
+              notes: i.notes,
+            })),
+          }),
+        });
+        setKitchenDelta({
+          printKind: res.printKind,
+          items: res.deltaItems,
+          noChanges: res.noChanges,
+        });
+        if (res.noChanges && !forceFullReprint) {
+          onNotify?.(
+            isAr
+              ? "لا توجد تعديلات جديدة منذ آخر طباعة للمطبخ. استخدم (إعادة طباعة كاملة) إذا لزم الأمر."
+              : "No new changes since the last kitchen slip. Use Full Reprint if needed.",
+            "warning",
+          );
+          return;
+        }
+        itemsToPrint = res.deltaItems;
+        kind = res.printKind;
+      }
+
+      const markup = cafeKitchenReceiptMarkup(
+        {
+          orderId,
+          orderNumber: String(snapshot.invoiceNumber || snapshot.orderNumber || snapshot.dailyNumber || "—"),
+          tableLabel: String(snapshot.tableLabel || snapshot.stationLabel || (isAr ? "تيك أواي" : "Takeaway")),
+          printKind: kind,
+          printedAt: new Date().toISOString(),
+          notes: typeof snapshot.notes === "string" ? snapshot.notes : null,
+          items: itemsToPrint,
+        },
+        isAr ? "ar" : "en",
+        paper,
+      );
+      const ok = openReceiptPrint(
+        markup,
+        isAr ? "أمر تحضير المطبخ / البار" : "Kitchen / Bar Order Slip",
+        undefined,
+        paper,
+      );
+      if (!ok) {
+        onNotify?.(
+          isAr ? "تعذر فتح نافذة الطباعة." : "Could not open print dialog.",
+          "warning",
+        );
+      } else {
+        onNotify?.(
+          kind === "update"
+            ? isAr
+              ? "تمت طباعة الأصناف المعدلة فقط للمطبخ."
+              : "Printed only updated items for kitchen."
+            : isAr
+              ? "تمت طباعة إيصال المطبخ / البار."
+              : "Kitchen / Bar slip printed.",
+          "success",
+        );
+      }
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : isAr ? "تعذر تسجيل طباعة المطبخ." : "Failed to print kitchen slip.",
+        "error",
+      );
+    } finally {
+      setKitchenBusy(false);
     }
   };
 
@@ -67,21 +190,31 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
         <header className="pp-thermal-head">
           <div className="pp-thermal-title-group">
             <span className="pp-thermal-icon">
-              <ReceiptText size={19} />
+              {mode === "kitchen" ? <ChefHat size={19} /> : <ReceiptText size={19} />}
             </span>
             <div>
               <h2 id="pp-thermal-receipt-title">
-                {isAr ? "معاينة الإيصال الحراري" : "Thermal Receipt Print Preview"}
+                {mode === "kitchen"
+                  ? isAr
+                    ? "إيصال تحضير المطبخ / البار"
+                    : "Kitchen / Bar Order Slip"
+                  : isAr
+                    ? "معاينة الفاتورة الحرارية"
+                    : "Thermal Receipt Print Preview"}
               </h2>
               <small>
                 <span className={`pp-order-status-tag ${isSettled ? "is-paid" : "is-amber"}`}>
-                  {isSettled
+                  {mode === "kitchen"
                     ? isAr
-                      ? "فاتورة مسددة"
-                      : "PAID RECEIPT"
-                    : isAr
-                      ? "معاينة قبل التحصيل"
-                      : "PREVIEW"}
+                      ? "طباعة الفروقات فقط"
+                      : "DELTA-AWARE SLIP"
+                    : isSettled
+                      ? isAr
+                        ? "فاتورة مسددة"
+                        : "PAID RECEIPT"
+                      : isAr
+                        ? "معاينة قبل التحصيل"
+                        : "PREVIEW"}
                 </span>
                 {snapshot.invoiceNumber ? ` · ${String(snapshot.invoiceNumber)}` : ""}
               </small>
@@ -98,13 +231,30 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
           </button>
         </header>
 
-        <div className="pp-thermal-paper-bar">
-          <label htmlFor="pp-thermal-paper-select">
-            {isAr ? "مقاس ورق الطباعة" : "Receipt Paper Size"}
-          </label>
+        <div className="pp-thermal-paper-bar" style={{ gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "inline-flex", gap: 6 }}>
+            <button
+              type="button"
+              className={mode === "invoice" ? "pp-popup-btn-primary" : "pp-popup-btn-ghost"}
+              onClick={() => setMode("invoice")}
+            >
+              <ReceiptText size={14} />
+              <span>{isAr ? "فاتورة العميل" : "Customer Invoice"}</span>
+            </button>
+            <button
+              type="button"
+              className={mode === "kitchen" ? "pp-popup-btn-primary" : "pp-popup-btn-ghost"}
+              onClick={() => setMode("kitchen")}
+            >
+              <ChefHat size={14} />
+              <span>{isAr ? "إيصال المطبخ / البار" : "Kitchen / Bar Slip"}</span>
+            </button>
+          </div>
+
           <select
             id="pp-thermal-paper-select"
             className="pp-popup-select"
+            aria-label={isAr ? "مقاس ورق الطباعة" : "Receipt Paper Size"}
             value={paper}
             onChange={(e) => onChangePaper(e.target.value as ReceiptPaper)}
           >
@@ -120,7 +270,7 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
           <div
             className="pp-thermal-paper-sheet"
             dangerouslySetInnerHTML={{
-              __html: cafeReceiptMarkup(snapshot, isAr ? "ar" : "en", paper),
+              __html: mode === "kitchen" ? currentSlipMarkup : invoiceMarkup,
             }}
           />
         </div>
@@ -129,10 +279,40 @@ export const CafeThermalReceiptModal: React.FC<CafeThermalReceiptModalProps> = (
           <button type="button" className="pp-popup-btn-ghost" onClick={onClose}>
             {isAr ? "إغلاق" : "Close"}
           </button>
-          <button type="button" className="pp-popup-btn-primary" onClick={handlePrint}>
-            <Printer size={15} />
-            <span>{isAr ? "طباعة فورية / حفظ PDF" : "Direct Print / Save PDF"}</span>
-          </button>
+          {mode === "kitchen" ? (
+            <>
+              <button
+                type="button"
+                className="pp-popup-btn-ghost"
+                disabled={kitchenBusy}
+                onClick={() => void handlePrintKitchen(true)}
+              >
+                {isAr ? "إعادة طباعة كاملة" : "Full Reprint"}
+              </button>
+              <button
+                type="button"
+                className="pp-popup-btn-primary"
+                disabled={kitchenBusy}
+                onClick={() => void handlePrintKitchen(false)}
+              >
+                <Printer size={15} />
+                <span>
+                  {kitchenBusy
+                    ? isAr
+                      ? "جاري الطباعة..."
+                      : "Printing..."
+                    : isAr
+                      ? "طباعة للمطبخ (التعديلات فقط)"
+                      : "Print Kitchen Slip (Changes)"}
+                </span>
+              </button>
+            </>
+          ) : (
+            <button type="button" className="pp-popup-btn-primary" onClick={handlePrintInvoice}>
+              <Printer size={15} />
+              <span>{isAr ? "طباعة الفاتورة / حفظ PDF" : "Print Invoice / Save PDF"}</span>
+            </button>
+          )}
         </footer>
       </section>
     </div>

@@ -135,7 +135,7 @@ async function bootstrap(request: Request): Promise<Response> {
     "SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1",
   );
   const [pr] = await rows(
-    "SELECT currency, timezone, interval_minutes, interval_rates, promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1",
+    "SELECT currency, timezone, interval_minutes, interval_rates, promotions, custom_packages, free_time_promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1",
   );
   const shiftRows = await rows(
     `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
@@ -200,6 +200,8 @@ async function bootstrap(request: Request): Promise<Response> {
           intervalMinutes: Number(pr.interval_minutes),
           intervalRates: jsonValue(pr.interval_rates),
           promotions: jsonValue(pr.promotions),
+          customPackages: jsonValue(pr.custom_packages, []),
+          freeTimePromotions: jsonValue(pr.free_time_promotions, []),
           membershipEnabled: Boolean(pr.membership_enabled),
           membershipDiscountPercent: Number(pr.membership_discount_percent),
           siblingDiscountPercent: Number(pr.sibling_discount_percent ?? 10),
@@ -636,24 +638,106 @@ async function bootstrap(request: Request): Promise<Response> {
 }
 
 async function audit(request: Request): Promise<Response> {
-  await requirePermission(request, ["view_employees", "view_financial_reports"]);
-  const values = new URL(request.url).searchParams.getAll("limit");
+  const actor = await requirePermission(request, ["view_employees", "view_financial_reports"]);
+  const search = new URL(request.url).searchParams;
+  const values = search.getAll("limit");
   const limit = values.length === 1 ? Number(values[0]) : 100;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250)
     return json({ error: "invalid_audit_limit" }, 400);
+
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  const isManagement = actor.role === "management" || actor.is_owner;
+  if (!isManagement) {
+    clauses.push("COALESCE(a.department,'') = ?");
+    params.push(actor.role === "kids_cashier" ? "kids" : "cafe");
+  }
+
+  const department = (search.get("department") || "").trim();
+  if (department && department !== "all" && isManagement) {
+    clauses.push("a.department = ?");
+    params.push(department);
+  }
+  const action = (search.get("action") || "").trim();
+  if (action) {
+    clauses.push("a.action ILIKE ?");
+    params.push(`%${action}%`);
+  }
+  const entity = (search.get("entity") || "").trim();
+  if (entity) {
+    clauses.push("a.entity = ?");
+    params.push(entity);
+  }
+  const entityId = (search.get("entityId") || "").trim();
+  if (entityId) {
+    clauses.push("a.entity_id = ?");
+    params.push(entityId);
+  }
+  const username = (search.get("username") || "").trim();
+  if (username) {
+    clauses.push("(COALESCE(a.actor_username,'') ILIKE ? OR COALESCE(u.username,'') ILIKE ? OR COALESCE(u.display_name,'') ILIKE ?)");
+    const uLike = `%${username}%`;
+    params.push(uLike, uLike, uLike);
+  }
+  const device = (search.get("device") || "").trim();
+  if (device) {
+    clauses.push("(COALESCE(a.device_name,'') ILIKE ? OR COALESCE(a.device_id,'') ILIKE ?)");
+    const dLike = `%${device}%`;
+    params.push(dLike, dLike);
+  }
+  const resultFilter = (search.get("result") || "").trim();
+  if (["success", "failure", "cancelled"].includes(resultFilter)) {
+    clauses.push("a.result = ?");
+    params.push(resultFilter);
+  }
+  const from = (search.get("from") || "").trim();
+  if (isIsoBusinessDate(from)) {
+    clauses.push("a.created_at >= ?");
+    params.push(`${from}T00:00:00Z`);
+  }
+  const to = (search.get("to") || "").trim();
+  if (isIsoBusinessDate(to)) {
+    clauses.push("a.created_at <= ?");
+    params.push(`${to}T23:59:59.999Z`);
+  }
+  const q = (search.get("q") || "").trim();
+  if (q) {
+    clauses.push("(a.action ILIKE ? OR a.entity ILIKE ? OR a.entity_id ILIKE ? OR COALESCE(u.display_name,'') ILIKE ? OR COALESCE(a.actor_username,'') ILIKE ?)");
+    const qLike = `%${q}%`;
+    params.push(qLike, qLike, qLike, qLike, qLike);
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  params.push(limit);
+
   const entries = await rows(
-    "SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,u.display_name AS actor_name,u.email AS actor_email FROM audit_log a LEFT JOIN app_users u ON u.id=a.actor_id ORDER BY a.created_at DESC,a.id DESC LIMIT ?",
-    [limit],
+    `SELECT a.id,a.actor_id,a.action,a.entity,a.entity_id,a.before_json,a.after_json,a.created_at,
+            a.department,a.category,a.device_id,a.device_name,a.actor_username,a.actor_role,a.result,a.failure_reason,a.correlation_id,
+            u.display_name AS actor_name,u.email AS actor_email
+       FROM audit_log a
+       LEFT JOIN app_users u ON u.id=a.actor_id
+       ${where}
+      ORDER BY a.created_at DESC,a.id DESC LIMIT ?`,
+    params,
   );
   return json({
     entries: entries.map((row: any) => ({
       id: row.id,
       actorId: row.actor_id,
       actorName: row.actor_name,
-      actorEmail: row.actor_email,
+      actorUsername: row.actor_username || row.actor_name || null,
+      actorRole: row.actor_role || null,
+      actorEmail: isManagement ? row.actor_email : null,
       action: row.action,
       entity: row.entity,
       entityId: row.entity_id,
+      department: row.department || null,
+      category: row.category || "business",
+      deviceId: row.device_id || null,
+      deviceName: row.device_name || null,
+      result: row.result || "success",
+      failureReason: row.failure_reason || null,
+      correlationId: row.correlation_id || null,
       before: jsonValue(row.before_json, null),
       after: jsonValue(row.after_json, null),
       createdAt: row.created_at,
@@ -662,7 +746,7 @@ async function audit(request: Request): Promise<Response> {
 }
 
 async function dailyReport(request: Request): Promise<Response> {
-  await requirePermission(request, ["view_financial_reports"]);
+  const actor = await requirePermission(request, ["view_financial_reports"]);
   const [config] = await rows("SELECT timezone, currency FROM pricing_config WHERE id=1");
   const timezone = String(config?.timezone || "Africa/Cairo");
   const currency = String(config?.currency || "EGP");
@@ -670,7 +754,15 @@ async function dailyReport(request: Request): Promise<Response> {
   const today = businessDayWindow(timezone).date;
   const from = search.get("from") || today;
   const to = search.get("to") || from;
-  const businessType = search.get("businessType") || "all";
+  let businessType = search.get("businessType") || "all";
+  // Enforce strict department isolation: non-management roles may only view their own division.
+  if (actor.role === "kids_cashier") {
+    if (businessType === "cafe_order") return json({ error: "department_access_denied" }, 403);
+    businessType = "kids_ticket";
+  } else if (actor.role === "cafe_cashier") {
+    if (businessType === "kids_ticket") return json({ error: "department_access_denied" }, 403);
+    businessType = "cafe_order";
+  }
   if (!isIsoBusinessDate(from) || !isIsoBusinessDate(to) || from > to) {
     return json(
       {
