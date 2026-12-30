@@ -3,9 +3,11 @@ import { json, readJson, requireUser } from "@/server/http.server";
 import {
   DR_SOLLY_NAME,
   executeAiTool,
+  formatAiProviderError,
   getUserAiHistory,
   getUserAiPreferences,
   getVoiceProfiles,
+  isGeminiConfigured,
   runPlayPauseAiChat,
   saveUserAiPreferences,
   synthesizeEgyptianSpeech,
@@ -58,7 +60,7 @@ export const routes: ApiRoute[] = [
         voiceProfile: "male",
         autoSpeak: prefs.autoSpeak,
         voices: getVoiceProfiles(),
-        configured: Boolean(process.env["GEMINI_API_KEY"]?.trim()),
+        configured: isGeminiConfigured(),
       });
     },
   },
@@ -103,18 +105,12 @@ export const routes: ApiRoute[] = [
           history: parsed.data.history,
         });
         return json({ ...result, assistantName: DR_SOLLY_NAME });
-      } catch (err: any) {
-        const status = Number(err?.status) === 503 ? 503 : 502;
-        return json(
-          {
-            error: err?.code || "ai_unavailable",
-            message:
-              err instanceof Error
-                ? err.message
-                : "Dr.Solly غير متاح مؤقتاً، بس كل وظائف النظام شغالة عادي.",
-          },
-          status,
+      } catch (err) {
+        const formatted = formatAiProviderError(
+          err,
+          "Dr.Solly غير متاح مؤقتاً، بس كل وظائف النظام شغالة عادي.",
         );
+        return json({ error: formatted.code, message: formatted.message }, formatted.status);
       }
     },
   },
@@ -162,13 +158,8 @@ export const routes: ApiRoute[] = [
         );
         return json({ transcript });
       } catch (err) {
-        return json(
-          {
-            error: "transcription_failed",
-            message: err instanceof Error ? err.message : "تعذر تحويل الصوت لنص.",
-          },
-          502,
-        );
+        const formatted = formatAiProviderError(err, "تعذر تحويل الصوت لنص حالياً.");
+        return json({ error: formatted.code, message: formatted.message }, formatted.status);
       }
     },
   },
@@ -189,13 +180,8 @@ export const routes: ApiRoute[] = [
           voiceProfile: "male",
         });
       } catch (err) {
-        return json(
-          {
-            error: "tts_failed",
-            message: err instanceof Error ? err.message : "تعذر توليد صوت Dr.Solly.",
-          },
-          502,
-        );
+        const formatted = formatAiProviderError(err, "تعذر توليد صوت Dr.Solly حالياً.");
+        return json({ error: formatted.code, message: formatted.message }, formatted.status);
       }
     },
   },

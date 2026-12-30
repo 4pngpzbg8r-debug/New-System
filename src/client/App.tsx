@@ -39,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clearCachedSupabaseToken,
   completeGoogleOAuthSession,
   isStandaloneSession,
   requestGoogleOAuthUrl,
@@ -332,38 +333,56 @@ export function App() {
     window.setTimeout(() => setNotices((previous) => previous.filter((x) => x.id !== id)), 5500);
   }, []);
 
+  const identityInFlightRef = useRef<Promise<void> | null>(null);
+  const authRef = useRef(auth);
+  authRef.current = auth;
+
   const loadIdentity = useCallback(async () => {
-    try {
-      const result = await api<any>("/api/public/me");
-      if (result?.user) {
-        if (result.user.authMethod === "local") setStandaloneMode(true);
-        const nextUser = result.user as User;
-        setMe(nextUser);
-        setAuth("ready");
-        setPage((prev) => {
-          const allowed = pages.filter((p) => canAccessPage(nextUser, p.key)).map((p) => p.key);
-          if (
-            !canAccessPage(nextUser, "dashboard") &&
-            hasPermission(nextUser, "view_financial_reports")
-          ) {
-            allowed.push("reports");
-          }
-          return allowed.includes(prev) ? prev : roleHome[nextUser.role as Role];
-        });
-      } else if (result?.setupRequired) {
-        setMe(null);
-        setAuth("setup");
-      } else if (result?.accountNotAssigned) {
-        setMe(null);
-        setAuth("unassigned");
-      } else {
+    if (identityInFlightRef.current) return identityInFlightRef.current;
+    const run = (async () => {
+      try {
+        const result = await api<any>("/api/public/me");
+        if (result?.user) {
+          if (result.user.authMethod === "local") setStandaloneMode(true);
+          const nextUser = result.user as User;
+          setMe(nextUser);
+          setAuth("ready");
+          setPage((prev) => {
+            const allowed = pages.filter((p) => canAccessPage(nextUser, p.key)).map((p) => p.key);
+            if (
+              !canAccessPage(nextUser, "dashboard") &&
+              hasPermission(nextUser, "view_financial_reports")
+            ) {
+              allowed.push("reports");
+            }
+            return allowed.includes(prev) ? prev : roleHome[nextUser.role as Role];
+          });
+        } else if (result?.setupRequired) {
+          setMe(null);
+          setAuth("setup");
+        } else if (result?.accountNotAssigned) {
+          setMe(null);
+          setAuth("unassigned");
+        } else {
+          setMe(null);
+          setAuth("signedout");
+        }
+      } catch (err: any) {
+        const status = Number(err?.status || 0);
+        const isTransient = status === 0 || status >= 500 || status === 429 || err?.name === "TypeError";
+        // Preserve already active session across transient network/server blips instead of logging staff out.
+        if (isTransient && authRef.current === "ready") {
+          setNetwork("connecting");
+          return;
+        }
         setMe(null);
         setAuth("signedout");
       }
-    } catch {
-      setMe(null);
-      setAuth("signedout");
-    }
+    })().finally(() => {
+      identityInFlightRef.current = null;
+    });
+    identityInFlightRef.current = run;
+    return run;
   }, []);
 
   const refresh = useCallback(async (): Promise<{ complete: boolean; failed: Array<keyof AppData> }> => {
@@ -564,6 +583,7 @@ export function App() {
       } else if (event === "SIGNED_IN" || event === "USER_UPDATED") {
         void loadIdentity();
       } else if (event === "SIGNED_OUT") {
+        clearCachedSupabaseToken();
         lastSyncCursorRef.current = null;
         setMe(null);
         setData(emptyData);
@@ -1121,10 +1141,12 @@ export function App() {
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
+    const cleanedLogin = loginEmail.trim();
+    if (!cleanedLogin || !localPassword) return;
     setBusy(true);
     setAuthError(null);
     try {
-      await signInWithUsername(loginEmail.trim().toLowerCase(), localPassword);
+      await signInWithUsername(cleanedLogin, localPassword);
       setLocalPassword("");
       playIntroSplash();
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");

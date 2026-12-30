@@ -339,9 +339,12 @@ export function LoginView({
               <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 0", background: inputBg, borderRadius: "10px 10px 0 0", paddingInline: 10 }}>
                 <User size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
                 <input
+                  dir="ltr"
                   style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "6px 0" }}
                   autoComplete="username"
                   autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder={isAr ? "اسم المستخدم" : "Username"}
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
@@ -354,6 +357,7 @@ export function LoginView({
               <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 0", background: inputBg, borderRadius: "10px 10px 0 0", paddingInline: 10 }}>
                 <Lock size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
                 <input
+                  dir="ltr"
                   style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "6px 0" }}
                   autoComplete="new-password"
                   type={showPassword ? "text" : "password"}
@@ -549,10 +553,13 @@ export function LoginView({
               <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
                 <User size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
                 <input
+                  dir="ltr"
                   style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "8px 0" }}
                   type="text"
                   autoComplete="username"
                   autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
                   aria-label={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
                   value={loginEmail}
@@ -565,6 +572,7 @@ export function LoginView({
               <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
                 <Lock size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
                 <input
+                  dir="ltr"
                   style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "8px 0" }}
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"

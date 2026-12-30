@@ -40,15 +40,74 @@ let cachedAiKey = "";
 let cachedAudioAi: GoogleGenAI | null = null;
 let cachedAudioAiKey = "";
 
+const PLACEHOLDER_KEYS = new Set([
+  "MY_GEMINI_API_KEY",
+  "YOUR_GEMINI_API_KEY",
+  "YOUR_API_KEY",
+  "GEMINI_API_KEY",
+  "REPLACE_ME",
+]);
+
+export function isGeminiConfigured(): boolean {
+  const key = process.env["GEMINI_API_KEY"]?.trim() || "";
+  if (!key || key.length < 20) return false;
+  if (PLACEHOLDER_KEYS.has(key.toUpperCase())) return false;
+  return true;
+}
+
 function getApiKey(): string {
-  const key = process.env["GEMINI_API_KEY"]?.trim();
-  if (!key) {
+  if (!isGeminiConfigured()) {
     throw Object.assign(
-      new Error("مفتاح خدمة الذكاء الاصطناعي غير متوفر حالياً على الخادم."),
+      new Error("مفتاح خدمة Dr.Solly (GEMINI_API_KEY) غير مضبوط بمفتاح صالح في إعدادات الخادم (Settings > Secrets)."),
       { status: 503, code: "gemini_not_configured" },
     );
   }
-  return key;
+  return process.env["GEMINI_API_KEY"]!.trim();
+}
+
+export function formatAiProviderError(err: unknown, fallbackAr: string): {
+  status: number;
+  code: string;
+  message: string;
+} {
+  const e = err as { status?: number; code?: string; message?: string } | null;
+  if (e?.code === "gemini_not_configured" || e?.status === 503) {
+    return {
+      status: 503,
+      code: "gemini_not_configured",
+      message:
+        e?.message && !e.message.includes("httpMeta")
+          ? e.message
+          : "مفتاح خدمة Dr.Solly (GEMINI_API_KEY) غير مضبوط بمفتاح صالح في إعدادات الخادم (Settings > Secrets).",
+    };
+  }
+  const msg = String(e?.message || "");
+  if (e?.status === 429 || /rate.?limit|quota|429/i.test(msg)) {
+    return {
+      status: 429,
+      code: "ai_rate_limited",
+      message: "خدمة Dr.Solly وصلت للحد المؤقت، استنى ثواني وجرّب تاني.",
+    };
+  }
+  if (/API key not valid|invalid.*key|401|403/i.test(msg) || (msg.includes("400 API error") && !isGeminiConfigured())) {
+    return {
+      status: 503,
+      code: "gemini_key_invalid",
+      message: "مفتاح خدمة Dr.Solly (GEMINI_API_KEY) غير صالح على الخادم. يرجى تحديثه في Settings > Secrets.",
+    };
+  }
+  if (msg.includes("httpMeta")) {
+    return {
+      status: 502,
+      code: "ai_provider_error",
+      message: fallbackAr,
+    };
+  }
+  return {
+    status: 502,
+    code: e?.code || "ai_unavailable",
+    message: msg || fallbackAr,
+  };
 }
 
 function getAiClient(): GoogleGenAI {

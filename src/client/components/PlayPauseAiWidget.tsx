@@ -57,9 +57,16 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const processingRef = useRef(false);
+  const autoSpeakRef = useRef(true);
+  messagesRef.current = messages;
+  autoSpeakRef.current = autoSpeak;
 
   const visualState: AiVisualState =
     activity === "listening"
@@ -108,8 +115,16 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
         audioRef.current.pause();
         audioRef.current = null;
       }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         recorderRef.current.stop();
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
     };
   }, []);
@@ -119,20 +134,85 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
       audioRef.current.pause();
       audioRef.current = null;
     }
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
     setActivity((prev) => (prev === "speaking" ? "idle" : prev));
+  };
+
+  const base64ToBlob = (base64: string, mimeType: string): Blob => {
+    const clean = base64.replace(/^data:[^;]+;base64,/, "").trim();
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mimeType || "audio/wav" });
   };
 
   const playWavBase64 = (base64: string, mimeType = "audio/wav") => {
     stopAudio();
     try {
-      const audio = new Audio(`data:${mimeType};base64,${base64}`);
+      const blob = base64ToBlob(base64, mimeType);
+      const url = URL.createObjectURL(blob);
+      audioObjectUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.preload = "auto";
       audioRef.current = audio;
       setActivity("speaking");
-      audio.onended = () => setActivity("idle");
-      audio.onerror = () => setActivity("idle");
-      void audio.play().catch(() => setActivity("idle"));
+      const cleanup = () => {
+        if (audioObjectUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          audioObjectUrlRef.current = null;
+        }
+        setActivity((prev) => (prev === "speaking" ? "idle" : prev));
+      };
+      audio.onended = cleanup;
+      audio.onerror = () => {
+        cleanup();
+        setErrorMsg(
+          isAr
+            ? "تعذر تشغيل ملف الصوت في المتصفح. اضغط أيقونة التشغيل لإعادة المحاولة."
+            : "Browser could not play the voice reply. Tap the play icon to retry.",
+        );
+      };
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {
+          cleanup();
+          setErrorMsg(
+            isAr
+              ? "اضغط زر التشغيل لسماع صوت Dr.Solly (المتصفح منع التشغيل التلقائي)."
+              : "Tap the play button to hear Dr.Solly (autoplay was blocked by the browser).",
+          );
+        });
+      }
     } catch {
       setActivity("idle");
+      setErrorMsg(
+        isAr
+          ? "تعذر تجهيز صوت Dr.Solly للتشغيل."
+          : "Could not prepare Dr.Solly audio playback.",
+      );
+    }
+  };
+
+  const speakMessageText = async (textToSpeak: string) => {
+    if (!textToSpeak.trim()) return;
+    setErrorMsg(null);
+    try {
+      const res = await api<{ audioBase64: string; audioMimeType: string }>("/api/public/ai/tts", {
+        method: "POST",
+        body: JSON.stringify({ text: textToSpeak }),
+      });
+      playWavBase64(res.audioBase64, res.audioMimeType || "audio/wav");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? "تعذر تشغيل صوت Dr.Solly حالياً."
+            : "Could not play Dr.Solly voice right now.",
+      );
     }
   };
 
@@ -173,34 +253,38 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
     }
   };
 
-  const sendMessage = async (textToSend?: string) => {
+  const sendMessage = async (textToSend?: string, options?: { fromVoice?: boolean }) => {
     const clean = (textToSend ?? input).trim();
-    if (!clean || activity === "processing") return;
+    if (!clean) return;
+    if (processingRef.current && !options?.fromVoice) return;
     setErrorMsg(null);
     setInput("");
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: clean };
+    const priorHistory = messagesRef.current.slice(-6).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
     setMessages((prev) => [...prev, userMsg]);
+    processingRef.current = true;
     setActivity("processing");
 
+    const shouldSpeak = autoSpeakRef.current;
     try {
-      const historyPayload = messages.slice(-6).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
       const res = await api<{
         reply: string;
         toolResults: ToolResultCard[];
         pendingConfirmation: PendingConfirmation | null;
         audioBase64: string | null;
         audioMimeType: string | null;
+        audioError?: string | null;
         status: string;
       }>("/api/public/ai/chat", {
         method: "POST",
         body: JSON.stringify({
           message: clean,
-          speak: autoSpeak,
-          history: historyPayload,
+          speak: shouldSpeak,
+          history: priorHistory,
         }),
       });
 
@@ -214,10 +298,13 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
-      if (res.audioBase64 && autoSpeak) {
+      if (res.audioBase64 && shouldSpeak) {
         playWavBase64(res.audioBase64, res.audioMimeType || "audio/wav");
       } else {
         setActivity("idle");
+        if (shouldSpeak && res.audioError) {
+          setErrorMsg(res.audioError);
+        }
       }
     } catch (err) {
       setActivity("idle");
@@ -228,6 +315,8 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
             ? "تعذر الاتصال بـ Dr.Solly حالياً."
             : "Could not reach Dr.Solly right now.",
       );
+    } finally {
+      processingRef.current = false;
     }
   };
 
@@ -260,25 +349,84 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
     }
   };
 
+  const pickRecorderMimeType = (): string | undefined => {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+      return undefined;
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+      "audio/ogg",
+    ];
+    return candidates.find((type) => {
+      try {
+        return MediaRecorder.isTypeSupported(type);
+      } catch {
+        return false;
+      }
+    });
+  };
+
   const toggleRecording = async () => {
     if (activity === "listening" && recorderRef.current) {
-      recorderRef.current.stop();
+      if (recorderRef.current.state !== "inactive") {
+        recorderRef.current.stop();
+      }
+      return;
+    }
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setErrorMsg(
+        isAr
+          ? "المتصفح الحالي لا يدعم التسجيل الصوتي. جرّب Chrome أو Safari عبر HTTPS."
+          : "Voice recording is not supported in this browser. Use Chrome or Safari over HTTPS.",
+      );
       return;
     }
     stopAudio();
     setErrorMsg(null);
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      const recorder = new MediaRecorder(stream);
+      streamRef.current = stream;
+      const preferredMime = pickRecorderMimeType();
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onerror = () => {
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+        }
+        processingRef.current = false;
+        setActivity("idle");
+        setErrorMsg(isAr ? "حدث خطأ أثناء التسجيل الصوتي." : "Recording error occurred.");
       };
       recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+        }
+        const resolvedMime = recorder.mimeType || preferredMime || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: resolvedMime });
+        chunksRef.current = [];
+        if (blob.size < 200) {
+          setActivity("idle");
+          setErrorMsg(isAr ? "التسجيل قصير جداً، اضغط وتكلم بوضوح." : "Recording was too short. Please try again.");
+          return;
+        }
+        processingRef.current = true;
         setActivity("processing");
         try {
           const base64 = await new Promise<string>((resolve, reject) => {
@@ -295,24 +443,29 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
             method: "POST",
             body: JSON.stringify({
               audioBase64: base64,
-              mimeType: blob.type || "audio/webm",
+              mimeType: resolvedMime,
             }),
           });
-          if (res.transcript?.trim()) {
-            await sendMessage(res.transcript.trim());
+          const transcript = res.transcript?.trim();
+          if (transcript) {
+            await sendMessage(transcript, { fromVoice: true });
           } else {
+            processingRef.current = false;
             setActivity("idle");
             setErrorMsg(isAr ? "مسمعتش صوت واضح، جرّب تاني يا باشا." : "No clear speech detected.");
           }
         } catch (err) {
+          processingRef.current = false;
           setActivity("idle");
           setErrorMsg(err instanceof Error ? err.message : isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.");
         }
       };
       recorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
       setActivity("listening");
     } catch {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
       setActivity("idle");
       setErrorMsg(isAr ? "اسمح بالوصول للميكروفون من المتصفح الأول." : "Please allow microphone access.");
     }
@@ -466,7 +619,32 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
                     color: m.role === "user" ? "#fff" : "inherit",
                   }}
                 >
-                  {m.content}
+                  <div>{m.content}</div>
+                  {m.role === "assistant" && (
+                    <button
+                      type="button"
+                      onClick={() => void speakMessageText(m.content)}
+                      aria-label={isAr ? "استماع لرد Dr.Solly" : "Play Dr.Solly reply"}
+                      title={isAr ? "تشغيل الصوت" : "Play voice"}
+                      style={{
+                        marginTop: 6,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        border: "1px solid rgba(37,99,235,0.28)",
+                        background: "rgba(37,99,235,0.08)",
+                        color: "inherit",
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Volume2 size={11} />
+                      <span>{isAr ? "استماع" : "Listen"}</span>
+                    </button>
+                  )}
                 </div>
 
                 {m.toolResults && m.toolResults.length > 0 && (

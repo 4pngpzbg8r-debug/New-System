@@ -32,12 +32,36 @@ describe("Master OS Upgrade — Receipt Templates", () => {
       "roll",
     );
     expect(html).toContain("#42");
+    expect(html).toContain("tk-hero-wordmark");
+    expect(html).toContain("tk-hero-play");
+    expect(html).toContain("YPAUSE");
+    expect(html).toContain('dir="ltr"');
     expect(html).toContain("Solly");
     expect(html).toContain("Wael Youssef");
     expect(html).toContain("tk-tear-line");
     expect(html).toContain("tk-stub-card");
     expect(html).toContain("tk-safety-pill");
     expect(html).toContain('data-paper="roll"');
+
+    const fallbackHtml = kidsReceiptMarkup(
+      {
+        code: 0,
+        dailyNumber: null,
+        ticketNumber: 0,
+        invoiceNumber: "K-20261229-0007",
+        childName: "Lina",
+        parentName: "Omar",
+        parentPhone: "0100000000",
+        totalMinor: 10000,
+        paidMinor: 10000,
+        currency: "EGP",
+      },
+      "ar",
+      "roll58",
+    );
+    expect(fallbackHtml).toContain("<span>7</span>");
+    expect(fallbackHtml).toContain("TICKET #7");
+    expect(fallbackHtml).toContain('data-paper="roll58"');
   });
 
   it("renders Café Kitchen/Bar slip with delta badges and Special Notes box", () => {

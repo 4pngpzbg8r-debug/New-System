@@ -77,11 +77,29 @@ function durationText(value: unknown, lang: ReceiptLanguage) {
 }
 
 function playpauseWordmarkSvg(className = "pp-rec-wordmark-svg") {
-  return `<svg class="${className}" viewBox="0 0 212 38" xmlns="http://www.w3.org/2000/svg" aria-label="PLAYPAUSE">
-    <text x="0" y="29" font-family="Cairo, Arial, sans-serif" font-weight="900" font-size="31" fill="currentColor" letter-spacing="1.2">PL</text>
-    <path d="M41 9 L59 19.5 L41 30 Z" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linejoin="round"/>
-    <text x="64" y="29" font-family="Cairo, Arial, sans-serif" font-weight="900" font-size="31" fill="currentColor" letter-spacing="1.2">YPAUSE</text>
-  </svg>`;
+  return `<span class="${className} tk-hero-wordmark" dir="ltr" role="img" aria-label="PLAYPAUSE"><span>PL</span><svg class="tk-hero-play" viewBox="0 0 24 26" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M4 3.5 L20.5 13 L4 22.5 Z" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/></svg><span>YPAUSE</span></span>`;
+}
+
+function resolveKidsTicketNumber(snapshot: any, ticket: any): string {
+  const candidates = [
+    snapshot?.ticketNumber,
+    snapshot?.dailyNumber,
+    ticket?.dailyNumber,
+    ticket?.ticketNumber,
+    snapshot?.code,
+    ticket?.code,
+  ];
+  for (const val of candidates) {
+    if (val === null || val === undefined) continue;
+    const str = String(val).trim().replace(/^#/, "");
+    if (!str || str === "NaN" || str === "null" || str === "undefined") continue;
+    if (str === "0") continue;
+    return str;
+  }
+  const invoice = String(snapshot?.invoiceNumber || ticket?.invoiceNumber || "").trim();
+  const tail = /(\d+)$/.exec(invoice);
+  if (tail?.[1]) return String(Number(tail[1]));
+  return "—";
 }
 
 const ICONS = {
@@ -154,14 +172,7 @@ export function kidsReceiptMarkup(
 ) {
   const snapshot = ticket?.receiptSnapshot || ticket || {};
   const isAr = lang === "ar";
-  const ticketNumber = String(
-    snapshot.ticketNumber ??
-      snapshot.dailyNumber ??
-      ticket?.ticketNumber ??
-      ticket?.dailyNumber ??
-      ticket?.code ??
-      "—",
-  );
+  const ticketNumber = resolveKidsTicketNumber(snapshot, ticket);
   const siblingNames = Array.isArray(snapshot.siblingNames)
     ? snapshot.siblingNames
     : Array.isArray(ticket?.siblingNames)
@@ -217,12 +228,12 @@ export function kidsReceiptMarkup(
 
   return `<article class="receipt-sheet kids-receipt kids-v2" data-paper="${paper}" dir="${isAr ? "rtl" : "ltr"}">
     <header class="tk-hero">
-      <div class="tk-hero-brand">
+      <div class="tk-hero-brand" dir="ltr">
         ${playpauseWordmarkSvg("tk-hero-logo")}
         <div class="tk-hero-slogan">Where Kids Play and Parents Pause</div>
       </div>
       <div class="tk-hero-sep" aria-hidden="true"></div>
-      <div class="tk-hero-num" dir="ltr">#${escapeHtml(ticketNumber)}</div>
+      <div class="tk-hero-num" dir="ltr"><span class="tk-hero-hash">#</span><span>${escapeHtml(ticketNumber)}</span></div>
     </header>
 
     <section class="tk-section">
@@ -276,7 +287,7 @@ export function kidsReceiptMarkup(
 
     <section class="tk-stub-card" aria-label="${isAr ? "إيصال الاستلام" : "Pickup stub"}">
       <div class="tk-stub-head">
-        <strong>${isAr ? `تذكرة #${escapeHtml(ticketNumber)}` : `Ticket #${escapeHtml(ticketNumber)}`}</strong>
+        <strong>${isAr ? `تذكرة <span dir="ltr">#${escapeHtml(ticketNumber)}</span>` : `Ticket #${escapeHtml(ticketNumber)}`}</strong>
         <strong dir="ltr">TICKET #${escapeHtml(ticketNumber)}</strong>
       </div>
       <div class="tk-stub-rows">
@@ -551,7 +562,8 @@ export function openReceiptPrint(
   const cssUrl = new URL("/assets/receipt-print.css", window.location.href).href;
   const resolvedPaper = detectPaper(markup, paper);
   const pageStyle = dynamicPageRule(resolvedPaper);
-  const htmlDoc = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap"><link rel="stylesheet" href="${escapeHtml(cssUrl)}" id="pp-receipt-css"><style>${pageStyle}</style></head><body class="receipt-print-page" data-paper="${escapeHtml(resolvedPaper || "auto")}">${markup}</body></html>`;
+  const docLang = markup.includes('dir="ltr"') && !markup.includes('dir="rtl"') ? "en" : "ar";
+  const htmlDoc = `<!doctype html><html lang="${docLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap"><link rel="stylesheet" href="${escapeHtml(cssUrl)}" id="pp-receipt-css"><style>${pageStyle}</style></head><body class="receipt-print-page" data-paper="${escapeHtml(resolvedPaper || "auto")}">${markup}</body></html>`;
 
   const triggerWhenReady = (win: Window, onDone?: () => void) => {
     let fired = false;

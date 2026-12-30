@@ -46,10 +46,17 @@ function checkUnlockRateLimit(actorId: string): boolean {
 }
 
 function publicAuthClient() {
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"]!;
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const key = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim();
+  if (!url || !key) {
+    throw Object.assign(
+      new Error("Authentication service is not configured on this server."),
+      { status: 503, code: "auth_not_configured" },
+    );
+  }
   return Promise.all([import("@supabase/supabase-js"), import("../supabase.server")]).then(
     ([{ createClient }, { createOpaqueKeyFetch }]) =>
-      createClient(process.env["SUPABASE_URL"]!, key, {
+      createClient(url, key, {
         global: { fetch: createOpaqueKeyFetch(key) },
         auth: { persistSession: false, autoRefreshToken: false },
       }),
@@ -101,9 +108,9 @@ export const routes: ApiRoute[] = [
 
       const matches = await rows<{ email: string | null }>(
         "SELECT email FROM app_users WHERE active = TRUE AND (" +
-          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ?" +
+          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ? OR lower(replace(display_name, ' ', '')) = ?" +
           ") ORDER BY is_owner DESC",
-        [normalized, compact, normalized, normalized],
+        [normalized, compact, normalized, normalized, compact],
       );
       for (const row of matches) {
         if (row.email) addCandidate(row.email);
@@ -133,15 +140,48 @@ export const routes: ApiRoute[] = [
       if (candidateEmails.length === 0) return denied();
 
       const client = await publicAuthClient();
+      let transientError: { status: number; code: string; message: string } | null = null;
       for (const email of candidateEmails) {
-        const { data, error } = await client.auth.signInWithPassword({ email, password });
-        if (!error && data.session) {
-          return Response.json({
-            access_token: data.session.access_token,
-            refresh_token: data.session.refresh_token,
-            mode: "supabase",
-          });
+        try {
+          const { data, error } = await client.auth.signInWithPassword({ email, password });
+          if (!error && data.session) {
+            return Response.json({
+              access_token: data.session.access_token,
+              refresh_token: data.session.refresh_token,
+              mode: "supabase",
+            });
+          }
+          const errStatus = Number((error as { status?: number } | null)?.status || 0);
+          if (errStatus === 429) {
+            return Response.json(
+              {
+                error: "auth_rate_limited",
+                message: "Too many sign-in attempts. Please wait a minute and try again.",
+              },
+              { status: 429 },
+            );
+          }
+          if (errStatus >= 500) {
+            transientError = {
+              status: 503,
+              code: "auth_unavailable",
+              message: "Authentication service is temporarily unavailable. Please retry.",
+            };
+          }
+        } catch (err) {
+          console.warn("[playpause-auth] login upstream error:", err);
+          transientError = {
+            status: 503,
+            code: "auth_unavailable",
+            message: "Authentication service is temporarily unavailable. Please retry.",
+          };
         }
+      }
+      if (transientError) {
+        return Response.json(
+          { error: transientError.code, message: transientError.message },
+          { status: transientError.status },
+        );
       }
       return denied();
     },
@@ -316,9 +356,19 @@ export const routes: ApiRoute[] = [
       const verification = await publicAuthClient();
       try {
         const verified = await verification.auth.signInWithPassword({
-          email: actor.email,
+          email: actor.email.trim().toLowerCase(),
           password: parsed.data.password,
         });
+        const errStatus = Number((verified.error as { status?: number } | null)?.status || 0);
+        if (errStatus >= 500) {
+          return Response.json(
+            {
+              error: "auth_unavailable",
+              message: "Authentication service is temporarily unavailable. Please retry.",
+            },
+            { status: 503 },
+          );
+        }
         if (verified.error || verified.data.user?.id !== actor.id) return denied();
         unlockAttempts.delete(actor.id);
         await withTransaction(async (tx) => {
@@ -395,7 +445,18 @@ export const routes: ApiRoute[] = [
       if (token && token.length <= 4096) {
         try {
           const { getSupabaseAdmin } = await import("@/server/supabase.server");
-          const { data } = await getSupabaseAdmin().auth.getUser(token);
+          const { data, error: authErr } = await getSupabaseAdmin().auth.getUser(token);
+          const authErrStatus = Number((authErr as { status?: number } | null)?.status || 0);
+          if (authErr && authErrStatus >= 500) {
+            return Response.json(
+              {
+                error: "auth_unavailable",
+                transient: true,
+                message: "Authentication service is temporarily unavailable. Please retry.",
+              },
+              { status: 503 },
+            );
+          }
           const uid = data?.user?.id;
           if (uid) {
             const { first } = await import("../db.server");
@@ -406,8 +467,11 @@ export const routes: ApiRoute[] = [
                 " FROM app_users u LEFT JOIN user_roles r ON r.user_id = u.id WHERE u.id = ? LIMIT 1",
               [uid],
             );
-            const authoritativeRole = (found?.user_role || found?.role) as
-              "management" | "kids_cashier" | "cafe_cashier" | undefined;
+            const authoritativeRole = found?.user_role as
+              | "management"
+              | "kids_cashier"
+              | "cafe_cashier"
+              | undefined;
             if (found && found.active && authoritativeRole) {
               const isOwner = Boolean(found.is_owner);
               const customPermissions = parseCustomPermissions(found.permissions_json);
@@ -445,7 +509,15 @@ export const routes: ApiRoute[] = [
             return Response.json({ authenticated: true, user: null, accountNotAssigned: true });
           }
         } catch (error) {
-          console.error("[playpause-api]", error);
+          console.error("[playpause-api] /api/me transient error:", error);
+          return Response.json(
+            {
+              error: "auth_unavailable",
+              transient: true,
+              message: "Authentication check temporarily unavailable. Please retry.",
+            },
+            { status: 503 },
+          );
         }
       }
       const { first } = await import("../db.server");

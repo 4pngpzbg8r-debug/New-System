@@ -583,10 +583,15 @@ function ticketView(row: TicketRow) {
   const totalMinor = Number(row.total_minor);
   return {
     id: row.id,
-    code: Number(row.code),
+    code: row.code == null ? null : Number(row.code),
     dailyNumber: row.daily_number == null ? null : Number(row.daily_number),
     businessDate: row.business_date || null,
-    ticketNumber: row.daily_number == null ? Number(row.code) : Number(row.daily_number),
+    ticketNumber:
+      row.daily_number != null
+        ? Number(row.daily_number)
+        : row.code != null
+          ? Number(row.code)
+          : row.invoice_number || null,
     invoiceNumber: row.invoice_number || null,
     childName: row.child_name,
     childAge: row.child_age == null ? null : Number(row.child_age),

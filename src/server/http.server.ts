@@ -88,7 +88,26 @@ export async function requireUser(request: Request, roles?: Role[]): Promise<App
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token || token.length > 4096) throw new HttpError(401, "authentication_required");
   const admin = getSupabaseAdmin();
-  const { data, error } = await admin.auth.getUser(token);
+  let data: { user: { id: string } | null } | null = null;
+  let error: { status?: number; message?: string } | null = null;
+  try {
+    const res = await admin.auth.getUser(token);
+    data = res.data;
+    error = res.error;
+  } catch {
+    throw new HttpError(
+      503,
+      "auth_unavailable",
+      "Authentication service is temporarily unavailable. Please retry.",
+    );
+  }
+  if (error && Number(error.status || 0) >= 500) {
+    throw new HttpError(
+      503,
+      "auth_unavailable",
+      "Authentication service is temporarily unavailable. Please retry.",
+    );
+  }
   if (error || !data?.user) throw new HttpError(401, "authentication_required");
   const found = await first<
     AppUser & { active: boolean | null; is_owner: boolean | null; user_role: string | null }

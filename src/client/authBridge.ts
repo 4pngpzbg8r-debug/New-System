@@ -14,6 +14,11 @@ const lovableOAuthHosts = [
 
 let standaloneAccessToken: string | null = null;
 let standaloneModeActive = false;
+let fallbackSupabaseAccessToken: string | null = null;
+
+export function clearCachedSupabaseToken() {
+  fallbackSupabaseAccessToken = null;
+}
 
 export function isSupabaseJwt(token: string | null | undefined): boolean {
   if (!token || typeof token !== "string") return false;
@@ -34,6 +39,7 @@ export function setStandaloneMode(active: boolean) {
 export function clearStandaloneSession() {
   standaloneAccessToken = null;
   standaloneModeActive = false;
+  fallbackSupabaseAccessToken = null;
 }
 
 export function usesLovableOAuthBroker(hostname: string) {
@@ -46,8 +52,16 @@ export function usesLovableOAuthBroker(hostname: string) {
 
 export async function getAccessToken(): Promise<string | null> {
   if (standaloneAccessToken) return standaloneAccessToken;
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token ?? null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) {
+      fallbackSupabaseAccessToken = data.session.access_token;
+      return data.session.access_token;
+    }
+  } catch {
+    /* Fall back to verified in-memory token below if storage is blocked */
+  }
+  return fallbackSupabaseAccessToken;
 }
 
 export async function authUserId(): Promise<string | null> {
@@ -87,11 +101,19 @@ export async function applyAuthTokens(tokens: {
   }
   standaloneAccessToken = null;
   standaloneModeActive = false;
+  fallbackSupabaseAccessToken = tokens.access_token;
   const { error } = await supabase.auth.setSession({
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
   });
-  if (error) throw new Error(error.message);
+  if (error) {
+    // Keep the server-verified token only if storage threw, otherwise surface the error
+    const msg = String(error.message || "").toLowerCase();
+    if (!msg.includes("storage") && !msg.includes("quota")) {
+      fallbackSupabaseAccessToken = null;
+      throw new Error(error.message);
+    }
+  }
   return "supabase";
 }
 

@@ -42,25 +42,152 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  direction: ltr;
   background: linear-gradient(135deg, #1b59b5 0%, #0e3d8b 100%);
   color: #fff;
+  border: 1.5px solid #0e3d8b;
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 11px 16px;
   margin-bottom: 10px;
+  overflow: hidden;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 
-.kids-v2[data-paper="roll"] .tk-hero { padding: 7px 9px; border-radius: 7px; margin-bottom: 7px; }
-.kids-v2[data-paper="roll58"] .tk-hero { padding: 5px 6px; border-radius: 5px; margin-bottom: 5px; }
+.kids-v2[data-paper="roll"] .tk-hero {
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  margin-bottom: 7px;
+}
 
-.tk-hero-brand { display: grid; gap: 1px; justify-items: center; }
-.tk-hero-logo { width: 138px; height: 26px; color: #fff; }
-.kids-v2[data-paper="roll"] .tk-hero-logo { width: 104px; height: 20px; }
-.kids-v2[data-paper="roll58"] .tk-hero-logo { width: 76px; height: 15px; }
+.kids-v2[data-paper="roll58"] .tk-hero {
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  margin-bottom: 5px;
+}
 
-.tk-hero-slogan { font-size: 0.62em; opacity: 0.92; letter-spacing: 0.02em; font-weight: 600; white-space: nowrap; }
-.tk-hero-sep { width: 1.5px; height: 34px; background: rgba(255, 255, 255, 0.55); flex-shrink: 0; }
-.tk-hero-num { font-size: 2.1em; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tk-hero-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.tk-hero-wordmark,
+.tk-hero-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.03em;
+  width: auto;
+  height: auto;
+  color: #fff;
+  font-family: "Cairo", "Arial Rounded MT Bold", Arial, sans-serif;
+  font-weight: 900;
+  font-size: 1.9em;
+  line-height: 1;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.tk-hero-play {
+  display: inline-block;
+  width: 0.84em;
+  height: 0.9em;
+  flex-shrink: 0;
+  vertical-align: middle;
+  margin-inline: -0.02em;
+}
+
+.kids-v2[data-paper="roll"] .tk-hero-wordmark,
+.kids-v2[data-paper="roll"] .tk-hero-logo {
+  font-size: 1.6em;
+}
+
+.kids-v2[data-paper="roll58"] .tk-hero-wordmark,
+.kids-v2[data-paper="roll58"] .tk-hero-logo {
+  font-size: 1.32em;
+}
+
+.tk-hero-slogan {
+  font-size: 0.64em;
+  line-height: 1.15;
+  opacity: 0.94;
+  letter-spacing: 0.01em;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kids-v2[data-paper="roll"] .tk-hero-slogan {
+  font-size: 0.58em;
+}
+
+.kids-v2[data-paper="roll58"] .tk-hero-slogan {
+  font-size: 0.52em;
+  white-space: normal;
+}
+
+.tk-hero-sep {
+  width: 2px;
+  height: 38px;
+  background: rgba(255, 255, 255, 0.72);
+  flex: 0 0 auto;
+  border-radius: 999px;
+}
+
+.kids-v2[data-paper="roll"] .tk-hero-sep {
+  height: 30px;
+  width: 1.5px;
+}
+
+.kids-v2[data-paper="roll58"] .tk-hero-sep {
+  height: 24px;
+  width: 1px;
+}
+
+.tk-hero-num {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-family: "Cairo", Arial, sans-serif;
+  font-size: 2.15em;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+  color: #fff;
+  padding-inline-start: 2px;
+}
+
+.tk-hero-hash {
+  font-size: 0.88em;
+  margin-inline-end: 1px;
+  opacity: 0.95;
+}
+
+.kids-v2[data-paper="roll"] .tk-hero-num {
+  font-size: 1.9em;
+}
+
+.kids-v2[data-paper="roll58"] .tk-hero-num {
+  font-size: 1.55em;
+}
 
 .tk-section { display: grid; gap: 4px; margin: 6px 0; }
 .tk-row { display: flex; align-items: baseline; gap: 5px; font-size: 0.96em; }
