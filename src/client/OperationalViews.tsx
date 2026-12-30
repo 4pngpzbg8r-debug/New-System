@@ -30,7 +30,15 @@ import {
   TableWrap,
   formatDate,
 } from "./components.js";
-import { aggregatePaymentsByCurrency, businessTypeTranslationKey } from "./reporting.js";
+import {
+  aggregatePaymentsByCurrency,
+  businessTypeTranslationKey,
+  computeDateRangePreset,
+  detectDateRangePreset,
+  MAX_REPORT_RANGE_DAYS,
+  validateDateRange,
+  type ReportDatePreset,
+} from "./reporting.js";
 import { createXlsx } from "./exportWorkbook.js";
 import { openReceiptPrint } from "./receiptTemplates.js";
 import type { ViewProps } from "./types.js";
@@ -680,13 +688,20 @@ export function ReportsView({
   notify,
   embedded = false,
 }: ViewProps & { embedded?: boolean }) {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = data.bootstrap?.businessDate || new Date().toISOString().slice(0, 10);
   const [report, setReport] = useState<any>(data.report || null);
   const [from, setFrom] = useState<string>(data.report?.from || data.report?.date || todayIso);
   const [to, setTo] = useState<string>(data.report?.to || data.report?.date || todayIso);
   const [division, setDivision] = useState("all");
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const rangeCheck = useMemo(() => validateDateRange(from, to), [from, to]);
+  const activePreset = useMemo<ReportDatePreset>(
+    () => detectDateRangePreset(from, to, todayIso),
+    [from, to, todayIso],
+  );
 
   useEffect(() => {
     if (data.report && !report) setReport(data.report);
@@ -694,6 +709,23 @@ export function ReportsView({
 
   useEffect(() => {
     if (!from || !to) return;
+    if (!rangeCheck.valid) {
+      setLoadError(
+        rangeCheck.error === "order"
+          ? lang === "ar"
+            ? "تاريخ البداية يجب أن يكون قبل أو يساوي تاريخ النهاية."
+            : "Start date must be on or before end date."
+          : rangeCheck.error === "too_large"
+            ? lang === "ar"
+              ? `لا يمكن أن يتجاوز نطاق التقرير ${MAX_REPORT_RANGE_DAYS} يوماً.`
+              : `Report date range cannot exceed ${MAX_REPORT_RANGE_DAYS} days.`
+            : lang === "ar"
+              ? "يرجى اختيار تاريخ صحيح."
+              : "Please select valid dates.",
+      );
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     api<any>(
@@ -717,7 +749,7 @@ export function ReportsView({
     return () => {
       cancelled = true;
     };
-  }, [division, from, to, notify, text]);
+  }, [division, from, to, rangeCheck, reloadTick, lang, notify, text]);
 
   const payments = report?.payments || [];
   const currency = report?.currency || data.bootstrap?.pricing?.currency || "EGP";
@@ -877,15 +909,27 @@ export function ReportsView({
     );
   };
 
-  const setPreset = (preset: "day" | "week" | "month" | "year") => {
-    const end = new Date(`${to || from}T00:00:00Z`);
-    const start = new Date(end);
-    if (preset === "week") start.setUTCDate(start.getUTCDate() - 6);
-    if (preset === "month") start.setUTCDate(1);
-    if (preset === "year") start.setUTCMonth(0, 1);
-    setFrom(start.toISOString().slice(0, 10));
-    setTo(end.toISOString().slice(0, 10));
+  const setPreset = (preset: Exclude<ReportDatePreset, "custom">) => {
+    const next = computeDateRangePreset(preset, todayIso);
+    setFrom(next.from);
+    setTo(next.to);
+    setLoadError("");
   };
+
+  const handleRefreshReport = () => {
+    setReloadTick((t) => t + 1);
+    void refresh();
+  };
+
+  const presetItems: Array<{ key: Exclude<ReportDatePreset, "custom">; ar: string; en: string }> = [
+    { key: "today", ar: "اليوم", en: "Today" },
+    { key: "yesterday", ar: "أمس", en: "Yesterday" },
+    { key: "7d", ar: "7 أيام", en: "7 Days" },
+    { key: "30d", ar: "30 يوماً", en: "30 Days" },
+    { key: "month", ar: "هذا الشهر", en: "This Month" },
+    { key: "lastMonth", ar: "الشهر الماضي", en: "Last Month" },
+    { key: "year", ar: "هذا العام", en: "This Year" },
+  ];
 
   return (
     <div className="view-stack" id={embedded ? "dashboard-reports" : undefined}>
@@ -909,7 +953,7 @@ export function ReportsView({
             </small>
           </div>
           <div className="inline-actions">
-            <Button kind="quiet" disabled={loading} onClick={() => void refresh()}>
+            <Button kind="quiet" disabled={loading} onClick={handleRefreshReport}>
               <RefreshCw size={15} />
               {text("refresh")}
             </Button>
@@ -933,7 +977,7 @@ export function ReportsView({
           subtitle={`${text("report")} · ${from} — ${to} · ${report?.timezone || data.bootstrap?.pricing?.timezone || "Africa/Cairo"}`}
           action={
             <div className="inline-actions">
-              <Button kind="quiet" disabled={loading} onClick={() => void refresh()}>
+              <Button kind="quiet" disabled={loading} onClick={handleRefreshReport}>
                 <RefreshCw size={15} />
                 {text("refresh")}
               </Button>
@@ -954,14 +998,29 @@ export function ReportsView({
         />
       )}
       <Card>
-        <SectionTitle>{lang === "ar" ? "نطاق التقرير" : "Report filters"}</SectionTitle>
+        <SectionTitle
+          extra={
+            rangeCheck.valid ? (
+              <Badge kind="info">
+                {rangeCheck.days}{" "}
+                {lang === "ar" ? (rangeCheck.days === 1 ? "يوم" : "أيام") : rangeCheck.days === 1 ? "day" : "days"}
+              </Badge>
+            ) : null
+          }
+        >
+          {lang === "ar" ? "نطاق التقرير" : "Report date range & filters"}
+        </SectionTitle>
         <div className="report-filters">
           <Field label={lang === "ar" ? "من تاريخ" : "From date"}>
             <Input
               type="date"
               value={from}
               max={to || undefined}
-              onChange={(event) => setFrom(event.target.value)}
+              onChange={(event) => {
+                const nextFrom = event.target.value;
+                setFrom(nextFrom);
+                if (nextFrom && to && nextFrom > to) setTo(nextFrom);
+              }}
             />
           </Field>
           <Field label={lang === "ar" ? "إلى تاريخ" : "To date"}>
@@ -969,7 +1028,11 @@ export function ReportsView({
               type="date"
               value={to}
               min={from || undefined}
-              onChange={(event) => setTo(event.target.value)}
+              onChange={(event) => {
+                const nextTo = event.target.value;
+                setTo(nextTo);
+                if (nextTo && from && nextTo < from) setFrom(nextTo);
+              }}
             />
           </Field>
           <Field label={lang === "ar" ? "القطاع" : "Division"}>
@@ -979,20 +1042,28 @@ export function ReportsView({
               <option value="cafe_order">{text("cafe")}</option>
             </Select>
           </Field>
-          <div className="inline-actions report-presets">
-            <Button kind="quiet" onClick={() => setPreset("day")}>
-              {lang === "ar" ? "يوم" : "Day"}
-            </Button>
-            <Button kind="quiet" onClick={() => setPreset("week")}>
-              {lang === "ar" ? "أسبوع" : "Week"}
-            </Button>
-            <Button kind="quiet" onClick={() => setPreset("month")}>
-              {lang === "ar" ? "شهر" : "Month"}
-            </Button>
-            <Button kind="quiet" onClick={() => setPreset("year")}>
-              {lang === "ar" ? "سنة" : "Year"}
-            </Button>
-          </div>
+        </div>
+        <div
+          className="report-presets"
+          role="group"
+          aria-label={lang === "ar" ? "نطاقات زمنية سريعة" : "Quick date ranges"}
+        >
+          {presetItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`dash-period-btn${activePreset === item.key ? " active" : ""}`}
+              aria-pressed={activePreset === item.key}
+              onClick={() => setPreset(item.key)}
+            >
+              {lang === "ar" ? item.ar : item.en}
+            </button>
+          ))}
+          {activePreset === "custom" && (
+            <span className="report-custom-pill">
+              {lang === "ar" ? "نطاق مخصص" : "Custom range"}
+            </span>
+          )}
         </div>
         {loadError && <Alert kind="error">{loadError}</Alert>}
         {loading && (

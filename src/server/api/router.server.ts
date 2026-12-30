@@ -43,7 +43,7 @@ export async function handleApiRequest(
   const segments = path.split("/").filter(Boolean); // ['api', ...rest] matches pattern segments directly
   const method = request.method.toUpperCase();
   try {
-    const { getDatabaseStatus } = await import("@/server/db.server");
+    const { getDatabaseStatus, getMissingDatabaseEnvKeys } = await import("@/server/db.server");
     const dbStatus = getDatabaseStatus();
     if (!dbStatus.configured) {
       const allowMock =
@@ -52,6 +52,15 @@ export async function handleApiRequest(
         const { handleMockApiRequest } = await import("./mock.server");
         return await handleMockApiRequest(method, path, request);
       }
+      if (method === "GET" && path === "/api/auth/google/url") {
+        const { handleGoogleOAuthUrlRequest } = await import("@/server/oauth.server");
+        return await handleGoogleOAuthUrlRequest();
+      }
+      const missingConfig = getMissingDatabaseEnvKeys();
+      const missingNote =
+        missingConfig.length > 0
+          ? ` Missing server Secrets: ${missingConfig.join(", ")}. Add them in AI Studio Settings > Secrets and republish.`
+          : "";
       if (path === "/api/system/health") {
         return Response.json(
           {
@@ -59,7 +68,8 @@ export async function handleApiRequest(
             mode: "unconfigured",
             reachable: false,
             warningLevel: "unavailable",
-            error: "Database credentials are not configured on this server.",
+            missingConfig,
+            error: `Database credentials are not configured on this server.${missingNote}`,
           },
           { status: 503 },
         );
@@ -67,8 +77,8 @@ export async function handleApiRequest(
       return Response.json(
         {
           error: "database_unavailable",
-          message:
-            "Persistent database connection is unavailable. Data was NOT modified. Please check server configuration.",
+          missingConfig,
+          message: `Persistent database connection is unavailable. Data was NOT modified.${missingNote}`,
         },
         { status: 503 },
       );

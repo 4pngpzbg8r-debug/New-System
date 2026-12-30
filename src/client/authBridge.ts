@@ -4,14 +4,6 @@
 // Standalone bearer tokens are held strictly in JS memory (never localStorage/sessionStorage).
 import { supabase } from "@/integrations/supabase/client";
 
-const lovableOAuthHosts = [
-  "lovableproject.com",
-  "lovableproject-dev.com",
-  "lovable.app",
-  "gpt-eng.com",
-  "gptengineer.run",
-];
-
 let standaloneAccessToken: string | null = null;
 let standaloneModeActive = false;
 let fallbackSupabaseAccessToken: string | null = null;
@@ -40,14 +32,6 @@ export function clearStandaloneSession() {
   standaloneAccessToken = null;
   standaloneModeActive = false;
   fallbackSupabaseAccessToken = null;
-}
-
-export function usesLovableOAuthBroker(hostname: string) {
-  const host = hostname.toLowerCase();
-  return (
-    host === "localhost" ||
-    lovableOAuthHosts.some((domain) => host === domain || host.endsWith(`.${domain}`))
-  );
 }
 
 export async function getAccessToken(): Promise<string | null> {
@@ -149,18 +133,6 @@ export async function completeGoogleOAuthSession(): Promise<"supabase" | "standa
 export async function setupOwnerAccount(username: string, displayName: string, password: string) {
   await postJson("/api/public/auth/setup-owner", { username, displayName, password });
   await signInWithUsername(username, password);
-}
-
-export async function requestMobileOtp(phone: string): Promise<{ ok: true; phone: string }> {
-  return postJson("/api/public/auth/mobile/send", { phone });
-}
-
-export async function verifyMobileOtp(
-  phone: string,
-  code: string,
-): Promise<"supabase" | "standalone"> {
-  const tokens = await postJson("/api/public/auth/mobile/verify", { phone, code });
-  return applyAuthTokens(tokens);
 }
 
 export async function signUpAccount(email: string, password: string, fullName: string) {

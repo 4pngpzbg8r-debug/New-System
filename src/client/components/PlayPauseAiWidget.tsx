@@ -1,3 +1,15 @@
+/**
+ * Dr.Solly Floating Assistant Widget
+ *
+ * Connects directly to the Supabase Edge Function `dr-solly` via
+ * `supabase.functions.invoke("dr-solly", { body: ... })` so it operates
+ * independently of Google Cloud Run permissions or billing upgrades.
+ *
+ * Setup:
+ * 1. Add `GEMINI_API_KEY` in Supabase Dashboard -> Edge Functions -> Secrets
+ * 2. Deploy: `npx supabase functions deploy dr-solly --no-verify-jwt`
+ */
+
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -13,7 +25,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api } from "../api.js";
+import { isSupabaseClientConfigured, supabase } from "@/integrations/supabase/client";
 import { brandAssets } from "../assets.js";
 import type { Language } from "../i18n.js";
 
@@ -45,7 +57,106 @@ interface ChatMessage {
   status?: string;
 }
 
-export function PlayPauseAiWidget({ lang }: { lang: Language }) {
+interface DrSollyContext {
+  userName?: string;
+  userRole?: string;
+  currentPage?: string;
+}
+
+interface EdgeFunctionErrorPayload {
+  error?: string;
+  missingKey?: boolean;
+  configured?: boolean;
+  message?: string;
+}
+
+interface ParsedInvokeError {
+  message: string;
+  isMissingKey: boolean;
+}
+
+const AUTO_SPEAK_STORAGE_KEY = "pp_dr_solly_auto_speak";
+
+function readAutoSpeakPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(AUTO_SPEAK_STORAGE_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return true;
+}
+
+function writeAutoSpeakPref(value: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_SPEAK_STORAGE_KEY, String(value));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function isMissingKeyPayload(payload: EdgeFunctionErrorPayload | null | undefined): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  return payload.missingKey === true || payload.error === "missing_gemini_api_key";
+}
+
+async function parseEdgeFunctionError(
+  error: unknown,
+  fallbackMessage: string,
+): Promise<ParsedInvokeError> {
+  if (error && typeof error === "object") {
+    const maybeContext = (error as { context?: unknown }).context;
+    if (maybeContext && typeof (maybeContext as Response).json === "function") {
+      try {
+        const res = maybeContext as Response;
+        const cloned = typeof res.clone === "function" ? res.clone() : res;
+        const body = (await cloned.json()) as EdgeFunctionErrorPayload;
+        if (body && typeof body === "object") {
+          return {
+            message:
+              typeof body.message === "string" && body.message.trim()
+                ? body.message.trim()
+                : fallbackMessage,
+            isMissingKey: isMissingKeyPayload(body),
+          };
+        }
+      } catch {
+        // Non-JSON error response; fall through to error message
+      }
+    }
+    const rawMsg = (error as { message?: unknown }).message;
+    if (typeof rawMsg === "string" && rawMsg.trim()) {
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes("failed to send a request") || lower.includes("fetch")) {
+        return { message: fallbackMessage, isMissingKey: false };
+      }
+      return { message: rawMsg.trim(), isMissingKey: false };
+    }
+  }
+  return { message: fallbackMessage, isMissingKey: false };
+}
+
+function pickArabicVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+  if (voices.length === 0) return null;
+  const egVoice = voices.find((v) => v.lang.toLowerCase().startsWith("ar-eg"));
+  if (egVoice) return egVoice;
+  const arMaleVoice = voices.find(
+    (v) =>
+      v.lang.toLowerCase().startsWith("ar") &&
+      /male|tariq|omar|hamed|maged|shakir|salman|naayf|rami|bassel/i.test(v.name),
+  );
+  if (arMaleVoice) return arMaleVoice;
+  const anyArabic = voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
+  return anyArabic ?? null;
+}
+
+export function PlayPauseAiWidget({
+  lang,
+  context,
+}: {
+  lang: Language;
+  context?: DrSollyContext;
+}) {
   const isAr = lang === "ar";
   const [open, setOpen] = useState(false);
   const [activity, setActivity] = useState<"idle" | "listening" | "processing" | "speaking">("idle");
@@ -54,7 +165,8 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyPreview, setBusyPreview] = useState(false);
-  const [configured, setConfigured] = useState<boolean | null>(null);
+  // Only set to true when the `dr-solly` Edge Function explicitly reports missing GEMINI_API_KEY
+  const [missingKey, setMissingKey] = useState(false);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -65,6 +177,7 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
   const messagesRef = useRef<ChatMessage[]>([]);
   const processingRef = useRef(false);
   const autoSpeakRef = useRef(true);
+  const statusCheckedRef = useRef(false);
   messagesRef.current = messages;
   autoSpeakRef.current = autoSpeak;
 
@@ -82,22 +195,36 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
               : "idle";
 
   useEffect(() => {
-    if (!open) return;
+    setAutoSpeak(readAutoSpeakPref());
+  }, []);
+
+  useEffect(() => {
+    if (!open || statusCheckedRef.current) return;
+    if (!isSupabaseClientConfigured() || !supabase.functions?.invoke) return;
     let cancelled = false;
     void (async () => {
       try {
-        const [prefs, hist] = await Promise.all([
-          api<{ autoSpeak: boolean; configured: boolean }>("/api/public/ai/preferences"),
-          api<{ messages: ChatMessage[] }>("/api/public/ai/history"),
-        ]);
+        const { data, error } = await supabase.functions.invoke<EdgeFunctionErrorPayload>(
+          "dr-solly",
+          { body: { action: "status" } },
+        );
         if (cancelled) return;
-        setAutoSpeak(prefs.autoSpeak !== false);
-        setConfigured(prefs.configured);
-        if (Array.isArray(hist.messages) && hist.messages.length > 0) {
-          setMessages(hist.messages);
+        if (error) {
+          const parsed = await parseEdgeFunctionError(error, "");
+          if (!cancelled) {
+            setMissingKey(parsed.isMissingKey);
+          }
+          return;
+        }
+        if (data && isMissingKeyPayload(data)) {
+          setMissingKey(true);
+        } else if (data?.configured === true) {
+          statusCheckedRef.current = true;
+          setMissingKey(false);
         }
       } catch {
-        // Keep Dr.Solly non-blocking if preference sync fails temporarily
+        // Do not flag GEMINI_API_KEY as missing on transient network/deploy errors
+        if (!cancelled) setMissingKey(false);
       }
     })();
     return () => {
@@ -111,6 +238,13 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
 
   useEffect(() => {
     return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
@@ -130,6 +264,13 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
   }, []);
 
   const stopAudio = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
@@ -141,127 +282,96 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
     setActivity((prev) => (prev === "speaking" ? "idle" : prev));
   };
 
-  const base64ToBlob = (base64: string, mimeType: string): Blob => {
-    const clean = base64.replace(/^data:[^;]+;base64,/, "").trim();
-    const binary = atob(clean);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new Blob([bytes], { type: mimeType || "audio/wav" });
-  };
-
-  const playWavBase64 = (base64: string, mimeType = "audio/wav") => {
+  const speakWithBrowser = (textToSpeak: string): boolean => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setActivity("idle");
+      setErrorMsg(
+        isAr
+          ? "المتصفح الحالي لا يدعم تشغيل الصوت التلقائي."
+          : "This browser does not support speech playback.",
+      );
+      return false;
+    }
     stopAudio();
     try {
-      const blob = base64ToBlob(base64, mimeType);
-      const url = URL.createObjectURL(blob);
-      audioObjectUrlRef.current = url;
-      const audio = new Audio(url);
-      audio.preload = "auto";
-      audioRef.current = audio;
-      setActivity("speaking");
-      const cleanup = () => {
-        if (audioObjectUrlRef.current === url) {
-          URL.revokeObjectURL(url);
-          audioObjectUrlRef.current = null;
-        }
-        setActivity((prev) => (prev === "speaking" ? "idle" : prev));
-      };
-      audio.onended = cleanup;
-      audio.onerror = () => {
-        cleanup();
-        setErrorMsg(
-          isAr
-            ? "تعذر تشغيل ملف الصوت في المتصفح. اضغط أيقونة التشغيل لإعادة المحاولة."
-            : "Browser could not play the voice reply. Tap the play icon to retry.",
-        );
-      };
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => {
-          cleanup();
-          setErrorMsg(
-            isAr
-              ? "اضغط زر التشغيل لسماع صوت Dr.Solly (المتصفح منع التشغيل التلقائي)."
-              : "Tap the play button to hear Dr.Solly (autoplay was blocked by the browser).",
-          );
-        });
+      const synthesis = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      const voices = synthesis.getVoices();
+      const hasArabic = /[\u0600-\u06FF]/.test(textToSpeak);
+      if (hasArabic) {
+        const arabicVoice = pickArabicVoice(voices);
+        utterance.lang = arabicVoice?.lang || "ar-EG";
+        if (arabicVoice) utterance.voice = arabicVoice;
+      } else {
+        utterance.lang = "en-US";
       }
+      utterance.rate = 1.02;
+      utterance.pitch = 0.96;
+      utterance.onstart = () => setActivity("speaking");
+      utterance.onend = () => setActivity((prev) => (prev === "speaking" ? "idle" : prev));
+      utterance.onerror = () => setActivity((prev) => (prev === "speaking" ? "idle" : prev));
+      setActivity("speaking");
+      synthesis.speak(utterance);
+      return true;
     } catch {
       setActivity("idle");
       setErrorMsg(
         isAr
-          ? "تعذر تجهيز صوت Dr.Solly للتشغيل."
-          : "Could not prepare Dr.Solly audio playback.",
+          ? "تعذر تشغيل صوت Dr.Solly حالياً."
+          : "Could not play Dr.Solly voice right now.",
       );
+      return false;
     }
   };
 
   const speakMessageText = async (textToSpeak: string) => {
     if (!textToSpeak.trim()) return;
     setErrorMsg(null);
-    try {
-      const res = await api<{ audioBase64: string; audioMimeType: string }>("/api/public/ai/tts", {
-        method: "POST",
-        body: JSON.stringify({ text: textToSpeak }),
-      });
-      playWavBase64(res.audioBase64, res.audioMimeType || "audio/wav");
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isAr
-            ? "تعذر تشغيل صوت Dr.Solly حالياً."
-            : "Could not play Dr.Solly voice right now.",
-      );
-    }
+    speakWithBrowser(textToSpeak);
   };
 
-  const toggleAutoSpeak = async () => {
+  const toggleAutoSpeak = () => {
     const nextSpeak = !autoSpeak;
     if (!nextSpeak) stopAudio();
     setAutoSpeak(nextSpeak);
-    try {
-      await api("/api/public/ai/preferences", {
-        method: "PUT",
-        body: JSON.stringify({ autoSpeak: nextSpeak }),
-      });
-    } catch {
-      /* best-effort preference persistence */
-    }
+    writeAutoSpeakPref(nextSpeak);
   };
 
   const previewDrSollyVoice = async () => {
     setBusyPreview(true);
     setErrorMsg(null);
     try {
-      const sample = "صباح الفل يا باشا! أنا Dr.Solly، زميلك في PLAYPAUSE، قولّي محتاج إيه وأنا هظبطلك الدنيا حالاً.";
-      const res = await api<{ audioBase64: string; audioMimeType: string }>("/api/public/ai/tts", {
-        method: "POST",
-        body: JSON.stringify({ text: sample }),
-      });
-      playWavBase64(res.audioBase64, res.audioMimeType);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isAr
-            ? "تعذر تشغيل تجربة صوت Dr.Solly حالياً."
-            : "Could not preview Dr.Solly voice right now.",
-      );
+      const sample =
+        "صباح الفل يا باشا! أنا Dr.Solly، زميلك في PLAYPAUSE، قولّي محتاج إيه وأنا هظبطلك الدنيا حالاً.";
+      speakWithBrowser(sample);
     } finally {
       setBusyPreview(false);
     }
+  };
+
+  const ensureEdgeFunctionClient = (): boolean => {
+    if (!isSupabaseClientConfigured() || !supabase.functions?.invoke) {
+      setErrorMsg(
+        isAr
+          ? "اتصال Supabase غير مضبوط بعد لتشغيل Dr.Solly."
+          : "Supabase client is not configured for Dr.Solly yet.",
+      );
+      return false;
+    }
+    return true;
   };
 
   const sendMessage = async (textToSend?: string, options?: { fromVoice?: boolean }) => {
     const clean = (textToSend ?? input).trim();
     if (!clean) return;
     if (processingRef.current && !options?.fromVoice) return;
+    if (!ensureEdgeFunctionClient()) return;
+
     setErrorMsg(null);
     setInput("");
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: clean };
-    const priorHistory = messagesRef.current.slice(-6).map((m) => ({
+    const priorHistory = messagesRef.current.slice(-10).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -271,82 +381,104 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
 
     const shouldSpeak = autoSpeakRef.current;
     try {
-      const res = await api<{
-        reply: string;
-        toolResults: ToolResultCard[];
-        pendingConfirmation: PendingConfirmation | null;
-        audioBase64: string | null;
-        audioMimeType: string | null;
-        audioError?: string | null;
-        status: string;
-      }>("/api/public/ai/chat", {
-        method: "POST",
-        body: JSON.stringify({
-          message: clean,
-          speak: shouldSpeak,
+      const { data, error } = await supabase.functions.invoke<
+        { reply?: string } & EdgeFunctionErrorPayload
+      >("dr-solly", {
+        body: {
+          prompt: clean,
           history: priorHistory,
-        }),
+          context: {
+            lang,
+            assistantName: "Dr.Solly",
+            ...(context?.userName ? { userName: context.userName } : {}),
+            ...(context?.userRole ? { userRole: context.userRole } : {}),
+            ...(context?.currentPage ? { currentPage: context.currentPage } : {}),
+          },
+        },
       });
 
+      if (error) {
+        const parsed = await parseEdgeFunctionError(
+          error,
+          isAr
+            ? "تعذر الاتصال بـ Dr.Solly حالياً. تأكد من نشر الدالة dr-solly على Supabase."
+            : "Could not reach Dr.Solly right now. Ensure the dr-solly function is deployed on Supabase.",
+        );
+        setMissingKey(parsed.isMissingKey);
+        setActivity("idle");
+        setErrorMsg(parsed.message);
+        return;
+      }
+
+      if (data && isMissingKeyPayload(data)) {
+        setMissingKey(true);
+        setActivity("idle");
+        setErrorMsg(
+          data.message ||
+            (isAr
+              ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase."
+              : "GEMINI_API_KEY is not configured in Supabase Secrets."),
+        );
+        return;
+      }
+
+      const replyText = typeof data?.reply === "string" ? data.reply.trim() : "";
+      if (!replyText) {
+        setActivity("idle");
+        setErrorMsg(
+          (typeof data?.message === "string" && data.message.trim()) ||
+            (isAr
+              ? "لم يصل رد واضح من Dr.Solly، حاول مرة أخرى."
+              : "No clear reply received from Dr.Solly. Please try again."),
+        );
+        return;
+      }
+
+      setMissingKey(false);
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         role: "assistant",
-        content: res.reply,
-        toolResults: res.toolResults,
-        pendingConfirmation: res.pendingConfirmation,
-        status: res.status,
+        content: replyText,
+        status: "ok",
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
-      if (res.audioBase64 && shouldSpeak) {
-        playWavBase64(res.audioBase64, res.audioMimeType || "audio/wav");
+      if (shouldSpeak) {
+        speakWithBrowser(replyText);
       } else {
         setActivity("idle");
-        if (shouldSpeak && res.audioError) {
-          setErrorMsg(res.audioError);
-        }
       }
     } catch (err) {
       setActivity("idle");
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isAr
-            ? "تعذر الاتصال بـ Dr.Solly حالياً."
-            : "Could not reach Dr.Solly right now.",
+      const parsed = await parseEdgeFunctionError(
+        err,
+        isAr ? "تعذر الاتصال بـ Dr.Solly حالياً." : "Could not reach Dr.Solly right now.",
       );
+      setMissingKey(parsed.isMissingKey);
+      setErrorMsg(parsed.message);
     } finally {
       processingRef.current = false;
     }
   };
 
-  const handleConfirm = async (token: string, decision: "confirm" | "cancel", msgId: string) => {
-    setActivity("processing");
-    setErrorMsg(null);
-    try {
-      const res = await api<{ status: string; reply: string; result?: ToolResultCard }>(
-        "/api/public/ai/confirm",
-        {
-          method: "POST",
-          body: JSON.stringify({ token, decision }),
-        },
-      );
-      setMessages((prev) =>
-        prev
-          .map((m) => (m.id === msgId ? { ...m, pendingConfirmation: null } : m))
-          .concat({
-            id: `c-${Date.now()}`,
-            role: "assistant",
-            content: res.reply,
-            toolResults: res.result ? [res.result] : undefined,
-            status: res.status,
-          }),
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : isAr ? "فشل تنفيذ التأكيد." : "Confirmation failed.");
-    } finally {
-      setActivity("idle");
-    }
+  const handleConfirm = async (_token: string, decision: "confirm" | "cancel", msgId: string) => {
+    setMessages((prev) =>
+      prev
+        .map((m) => (m.id === msgId ? { ...m, pendingConfirmation: null } : m))
+        .concat({
+          id: `c-${Date.now()}`,
+          role: "assistant",
+          content:
+            decision === "cancel"
+              ? isAr
+                ? "تمام يا باشا، لغينا العملية ومفيش أي حاجة اتغيرت."
+                : "Got it, cancelled with no changes."
+              : isAr
+                ? "يرجى تنفيذ هذا الإجراء من شاشة النظام المختصة لتأكيد الصلاحيات."
+                : "Please perform this action directly from the relevant workspace screen.",
+          status: decision === "cancel" ? "cancelled" : "info",
+        }),
+    );
   };
 
   const pickRecorderMimeType = (): string | undefined => {
@@ -388,6 +520,8 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
       );
       return;
     }
+    if (!ensureEdgeFunctionClient()) return;
+
     stopAudio();
     setErrorMsg(null);
     let stream: MediaStream | null = null;
@@ -423,7 +557,11 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
         chunksRef.current = [];
         if (blob.size < 200) {
           setActivity("idle");
-          setErrorMsg(isAr ? "التسجيل قصير جداً، اضغط وتكلم بوضوح." : "Recording was too short. Please try again.");
+          setErrorMsg(
+            isAr
+              ? "التسجيل قصير جداً، اضغط وتكلم بوضوح."
+              : "Recording was too short. Please try again.",
+          );
           return;
         }
         processingRef.current = true;
@@ -439,25 +577,62 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
             reader.onerror = () => reject(new Error("Failed to read audio"));
             reader.readAsDataURL(blob);
           });
-          const res = await api<{ transcript: string }>("/api/public/ai/transcribe", {
-            method: "POST",
-            body: JSON.stringify({
+
+          const { data, error } = await supabase.functions.invoke<
+            { transcript?: string } & EdgeFunctionErrorPayload
+          >("dr-solly", {
+            body: {
+              action: "transcribe",
               audioBase64: base64,
               mimeType: resolvedMime,
-            }),
+            },
           });
-          const transcript = res.transcript?.trim();
+
+          if (error) {
+            const parsed = await parseEdgeFunctionError(
+              error,
+              isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.",
+            );
+            setMissingKey(parsed.isMissingKey);
+            processingRef.current = false;
+            setActivity("idle");
+            setErrorMsg(parsed.message);
+            return;
+          }
+
+          if (data && isMissingKeyPayload(data)) {
+            setMissingKey(true);
+            processingRef.current = false;
+            setActivity("idle");
+            setErrorMsg(
+              data.message ||
+                (isAr
+                  ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase."
+                  : "GEMINI_API_KEY is not configured in Supabase Secrets."),
+            );
+            return;
+          }
+
+          setMissingKey(false);
+          const transcript = typeof data?.transcript === "string" ? data.transcript.trim() : "";
           if (transcript) {
             await sendMessage(transcript, { fromVoice: true });
           } else {
             processingRef.current = false;
             setActivity("idle");
-            setErrorMsg(isAr ? "مسمعتش صوت واضح، جرّب تاني يا باشا." : "No clear speech detected.");
+            setErrorMsg(
+              isAr ? "مسمعتش صوت واضح، جرّب تاني يا باشا." : "No clear speech detected.",
+            );
           }
         } catch (err) {
           processingRef.current = false;
           setActivity("idle");
-          setErrorMsg(err instanceof Error ? err.message : isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.");
+          const parsed = await parseEdgeFunctionError(
+            err,
+            isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.",
+          );
+          setMissingKey(parsed.isMissingKey);
+          setErrorMsg(parsed.message);
         }
       };
       recorderRef.current = recorder;
@@ -467,7 +642,9 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
       if (stream) stream.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setActivity("idle");
-      setErrorMsg(isAr ? "اسمح بالوصول للميكروفون من المتصفح الأول." : "Please allow microphone access.");
+      setErrorMsg(
+        isAr ? "اسمح بالوصول للميكروفون من المتصفح الأول." : "Please allow microphone access.",
+      );
     }
   };
 
@@ -475,7 +652,7 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
     visualState === "listening"
       ? isAr ? "Dr.Solly بيسمعك دلوقتي..." : "Dr.Solly is listening..."
       : visualState === "processing"
-        ? isAr ? "ثانية واحدة، براجعلك الأرقام..." : "Checking live data..."
+        ? isAr ? "ثانية واحدة، براجعلك طلبك..." : "Thinking..."
         : visualState === "speaking"
           ? isAr ? "Dr.Solly بيتكلم..." : "Dr.Solly is speaking..."
           : visualState === "muted"
@@ -543,8 +720,16 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
             </div>
             <button
               type="button"
-              onClick={() => void toggleAutoSpeak()}
-              aria-label={autoSpeak ? (isAr ? "كتم الصوت" : "Mute voice") : (isAr ? "تشغيل الصوت" : "Unmute voice")}
+              onClick={toggleAutoSpeak}
+              aria-label={
+                autoSpeak
+                  ? isAr
+                    ? "كتم الصوت"
+                    : "Mute voice"
+                  : isAr
+                    ? "تشغيل الصوت"
+                    : "Unmute voice"
+              }
               className="pp-drsolly-icon-btn"
             >
               {autoSpeak ? <Volume2 size={15} /> : <VolumeX size={15} />}
@@ -578,11 +763,11 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
             </button>
           </div>
 
-          {configured === false && (
+          {missingKey && (
             <div className="pp-drsolly-warn-banner">
               {isAr
-                ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على الخادم حالياً."
-                : "GEMINI_API_KEY is not configured in server Secrets yet."}
+                ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase حالياً."
+                : "GEMINI_API_KEY is not configured in Supabase Edge Function Secrets yet."}
             </div>
           )}
 
@@ -693,12 +878,20 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
                       fontSize: 12,
                     }}
                   >
-                    <strong>{isAr ? m.pendingConfirmation.titleAr : m.pendingConfirmation.titleEn}</strong>
-                    <span>{isAr ? m.pendingConfirmation.descriptionAr : m.pendingConfirmation.descriptionEn}</span>
+                    <strong>
+                      {isAr ? m.pendingConfirmation.titleAr : m.pendingConfirmation.titleEn}
+                    </strong>
+                    <span>
+                      {isAr
+                        ? m.pendingConfirmation.descriptionAr
+                        : m.pendingConfirmation.descriptionEn}
+                    </span>
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         type="button"
-                        onClick={() => void handleConfirm(m.pendingConfirmation!.token, "confirm", m.id)}
+                        onClick={() =>
+                          void handleConfirm(m.pendingConfirmation!.token, "confirm", m.id)
+                        }
                         style={{
                           flex: 1,
                           padding: "6px 10px",
@@ -714,7 +907,9 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleConfirm(m.pendingConfirmation!.token, "cancel", m.id)}
+                        onClick={() =>
+                          void handleConfirm(m.pendingConfirmation!.token, "cancel", m.id)
+                        }
                         style={{
                           flex: 1,
                           padding: "6px 10px",
@@ -769,7 +964,9 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={isAr ? "اتكلم بالمايك أو اكتب لـ Dr.Solly..." : "Speak or message Dr.Solly..."}
+              placeholder={
+                isAr ? "اتكلم بالمايك أو اكتب لـ Dr.Solly..." : "Speak or message Dr.Solly..."
+              }
               className="pp-drsolly-input"
             />
             <button
@@ -790,7 +987,11 @@ export function PlayPauseAiWidget({ lang }: { lang: Language }) {
                 opacity: !input.trim() || activity === "processing" ? 0.5 : 1,
               }}
             >
-              {activity === "processing" ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
+              {activity === "processing" ? (
+                <Loader2 size={17} className="animate-spin" />
+              ) : (
+                <Send size={17} />
+              )}
             </button>
           </form>
         </aside>

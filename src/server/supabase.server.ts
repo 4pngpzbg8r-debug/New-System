@@ -115,14 +115,36 @@ export function createOpaqueKeyFetch(supabaseKey: string): typeof fetch {
   };
 }
 
+export function getSupabaseUrl(): string | undefined {
+  const fromEnv =
+    process.env["SUPABASE_URL"]?.trim() || process.env["VITE_SUPABASE_URL"]?.trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+  const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const fromMeta = metaEnv?.["VITE_SUPABASE_URL"]?.trim();
+  return fromMeta ? fromMeta.replace(/\/+$/, "") : undefined;
+}
+
+export function getSupabasePublishableKey(): string | undefined {
+  const fromEnv =
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim();
+  if (fromEnv) return fromEnv;
+  const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return metaEnv?.["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() || undefined;
+}
+
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"]);
+  return Boolean(getSupabaseUrl() && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
+}
+
+export function resetSupabaseAdminCache(): void {
+  cached = null;
 }
 
 export function getSupabaseAdmin(): SupabaseClient {
   if (cached) return cached;
-  const url = process.env["SUPABASE_URL"];
-  const key = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+  const url = getSupabaseUrl();
+  const key = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
   if (!url || !key) {
     console.warn("[AI Studio] Supabase admin env vars not set — returning mock admin client.");
     return {

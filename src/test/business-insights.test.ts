@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  computeDateRangePreset,
+  countRangeDays,
+  detectDateRangePreset,
+  isValidIsoDate,
+  MAX_REPORT_RANGE_DAYS,
+  validateDateRange,
+} from "../client/reporting.js";
 import { buildBusinessInsights, buildExpandedInsights } from "../server/domain/businessInsights.js";
 
 describe("record-based business insights", () => {
@@ -131,3 +139,87 @@ describe("record-based business insights", () => {
     expect(expanded.every((x) => Boolean(x.epistemicType))).toBe(true);
   });
 });
+
+describe("report date range helpers", () => {
+  it("validates strict ISO calendar dates", () => {
+    expect(isValidIsoDate("2026-03-15")).toBe(true);
+    expect(isValidIsoDate("2024-02-29")).toBe(true);
+    expect(isValidIsoDate("2026-02-29")).toBe(false);
+    expect(isValidIsoDate("2026-13-01")).toBe(false);
+    expect(isValidIsoDate("15-03-2026")).toBe(false);
+  });
+
+  it("counts inclusive days and returns 0 for invalid or inverted ranges", () => {
+    expect(countRangeDays("2026-03-01", "2026-03-01")).toBe(1);
+    expect(countRangeDays("2026-03-01", "2026-03-07")).toBe(7);
+    expect(countRangeDays("2026-03-07", "2026-03-01")).toBe(0);
+    expect(countRangeDays("bad-date", "2026-03-01")).toBe(0);
+  });
+
+  it("computes presets relative to the anchor date including lastMonth and year", () => {
+    const anchor = "2026-03-15";
+    expect(computeDateRangePreset("today", anchor)).toEqual({ from: anchor, to: anchor });
+    expect(computeDateRangePreset("yesterday", anchor)).toEqual({
+      from: "2026-03-14",
+      to: "2026-03-14",
+    });
+    expect(computeDateRangePreset("7d", anchor)).toEqual({
+      from: "2026-03-09",
+      to: "2026-03-15",
+    });
+    expect(computeDateRangePreset("30d", anchor)).toEqual({
+      from: "2026-02-14",
+      to: "2026-03-15",
+    });
+    expect(computeDateRangePreset("month", anchor)).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-15",
+    });
+    expect(computeDateRangePreset("lastMonth", anchor)).toEqual({
+      from: "2026-02-01",
+      to: "2026-02-28",
+    });
+    expect(computeDateRangePreset("lastMonth", "2026-01-10")).toEqual({
+      from: "2025-12-01",
+      to: "2025-12-31",
+    });
+    expect(computeDateRangePreset("year", anchor)).toEqual({
+      from: "2026-01-01",
+      to: "2026-03-15",
+    });
+  });
+
+  it("detects matching presets or falls back to custom", () => {
+    const anchor = "2026-03-15";
+    expect(detectDateRangePreset("2026-03-15", "2026-03-15", anchor)).toBe("today");
+    expect(detectDateRangePreset("2026-02-01", "2026-02-28", anchor)).toBe("lastMonth");
+    expect(detectDateRangePreset("2026-01-01", "2026-03-15", anchor)).toBe("year");
+    expect(detectDateRangePreset("2026-03-02", "2026-03-10", anchor)).toBe("custom");
+  });
+
+  it("validates ranges for valid spans, invalid formats, inverted order, and max day limits", () => {
+    expect(validateDateRange("2026-03-01", "2026-03-07")).toEqual({
+      valid: true,
+      days: 7,
+      error: null,
+    });
+    expect(validateDateRange("2026-02-30", "2026-03-07")).toEqual({
+      valid: false,
+      days: 0,
+      error: "invalid",
+    });
+    expect(validateDateRange("2026-03-10", "2026-03-05")).toEqual({
+      valid: false,
+      days: 0,
+      error: "order",
+    });
+    expect(validateDateRange("2025-01-01", "2026-01-02")).toEqual({
+      valid: false,
+      days: 367,
+      error: "too_large",
+    });
+    expect(validateDateRange("2025-01-01", "2026-01-01").days).toBe(MAX_REPORT_RANGE_DAYS);
+    expect(validateDateRange("2025-01-01", "2026-01-01").valid).toBe(true);
+  });
+});
+

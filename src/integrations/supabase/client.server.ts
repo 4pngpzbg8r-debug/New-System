@@ -3,7 +3,7 @@
 // Use this for admin operations in server functions and server routes only.
 // For user-authenticated queries (with RLS), use the auth middleware instead.
 import { createClient } from "@supabase/supabase-js";
-import { createOpaqueKeyFetch } from "@/server/supabase.server";
+import { createOpaqueKeyFetch, getSupabaseUrl } from "@/server/supabase.server";
 import type { Database } from "./types";
 
 function createMockSupabaseAdminClient() {
@@ -32,8 +32,8 @@ function createMockSupabaseAdminClient() {
 }
 
 function createSupabaseAdminClient() {
-  const SUPABASE_URL = process.env["SUPABASE_URL"];
-  const SUPABASE_SERVICE_ROLE_KEY = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+  const SUPABASE_URL = getSupabaseUrl();
+  const SUPABASE_SERVICE_ROLE_KEY = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
 
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     console.warn("[AI Studio] Supabase server env vars not configured — using mock admin client.");
@@ -53,6 +53,10 @@ function createSupabaseAdminClient() {
 }
 
 let _supabaseAdmin: ReturnType<typeof createSupabaseAdminClient> | undefined;
+
+export function resetSupabaseServerClientCache(): void {
+  _supabaseAdmin = undefined;
+}
 
 // Server-side Supabase client with service role - bypasses RLS
 // SECURITY: Only use this for trusted server-side operations, never expose to client code

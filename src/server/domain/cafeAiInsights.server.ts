@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { isGeminiConfigured } from "./playpauseAi.server";
 
 export interface CafeAiInsightsSnapshot {
   lang: "en" | "ar";
@@ -101,8 +102,7 @@ export class CafeAiInsightsError extends Error {
 export async function generateCafeAiInsights(
   snapshot: CafeAiInsightsSnapshot,
 ): Promise<CafeAiInsightsResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!isGeminiConfigured()) {
     throw new CafeAiInsightsError(
       503,
       "gemini_not_configured",
@@ -111,6 +111,7 @@ export async function generateCafeAiInsights(
         : "GEMINI_API_KEY is not configured on the server for AI shift insights.",
     );
   }
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
 
   const ai = new GoogleGenAI({
     apiKey,

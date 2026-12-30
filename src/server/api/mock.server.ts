@@ -40,14 +40,6 @@ import {
   verifyStandaloneToken,
 } from "@/server/oauth.server";
 import {
-  checkMobileOtpSendLimit,
-  getConfiguredOwnerPhone,
-  isTwilioSmsConfigured,
-  normalizeE164Phone,
-  sendTwilioMobileOtp,
-  verifyStoredMobileOtp,
-} from "@/server/mobileOtp.server";
-import {
   OWNER_ONLY_PERMISSIONS,
   parseCustomPermissions,
   resolveUserPermissions,
@@ -1189,104 +1181,6 @@ export async function handleMockApiRequest(
         401,
       );
     const session = issueStandaloneSession(store, user);
-    const headers = new Headers({
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    });
-    headers.append(
-      "Set-Cookie",
-      serializeCookie(STANDALONE_SESSION_COOKIE, session.access_token, {
-        path: "/",
-        maxAge: 7 * 24 * 60 * 60,
-        httpOnly: true,
-        secure: true,
-        sameSite: "None",
-      }),
-    );
-    return new Response(JSON.stringify(session), { status: 200, headers });
-  }
-
-  if (method === "POST" && path === "/api/auth/mobile/send") {
-    const body = await readJson(request);
-    const phone = normalizeE164Phone(body?.phone);
-    if (!phone) {
-      return json(
-        {
-          error: "invalid_phone",
-          message: "Enter a valid mobile number with country code (e.g. +201012345678).",
-        },
-        400,
-      );
-    }
-    if (!isTwilioSmsConfigured()) {
-      return json(
-        {
-          error: "sms_not_configured",
-          message:
-            "Mobile SMS verification is not configured yet. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER in Settings > Secrets, or sign in with your username and password.",
-        },
-        503,
-      );
-    }
-    const ownerPhone = getConfiguredOwnerPhone();
-    if (!ownerPhone || ownerPhone !== phone) {
-      return json(
-        {
-          error: "phone_not_authorized",
-          message:
-            "This mobile number is not assigned to an active PLAYPAUSE account. Set PLAYPAUSE_OWNER_PHONE in Settings > Secrets.",
-        },
-        403,
-      );
-    }
-    if (!checkMobileOtpSendLimit(`send|${phone}`)) {
-      return json(
-        {
-          error: "otp_rate_limited",
-          message: "Too many verification code requests. Wait a few minutes and try again.",
-        },
-        429,
-      );
-    }
-    const sent = await sendTwilioMobileOtp(phone);
-    if (!sent.ok) {
-      return json({ error: sent.error, message: sent.message }, sent.status);
-    }
-    return json({ ok: true, phone });
-  }
-
-  if (method === "POST" && path === "/api/auth/mobile/verify") {
-    const body = await readJson(request);
-    const phone = normalizeE164Phone(body?.phone);
-    const code = String(body?.code || "").trim();
-    if (!phone) {
-      return json(
-        {
-          error: "invalid_phone",
-          message: "Enter a valid mobile number with country code (e.g. +201012345678).",
-        },
-        400,
-      );
-    }
-    const ownerPhone = getConfiguredOwnerPhone();
-    if (!ownerPhone || ownerPhone !== phone) {
-      return json(
-        {
-          error: "phone_not_authorized",
-          message: "This mobile number is not assigned to an active PLAYPAUSE account.",
-        },
-        403,
-      );
-    }
-    const verified = verifyStoredMobileOtp(phone, code);
-    if (!verified.ok) {
-      return json({ error: verified.error, message: verified.message }, verified.status);
-    }
-    const owner = store.users.find((u) => u.active && u.isOwner);
-    if (!owner) {
-      return json({ error: "account_not_authorized", message: "No active owner account." }, 403);
-    }
-    const session = issueStandaloneSession(store, owner);
     const headers = new Headers({
       "Content-Type": "application/json",
       "Cache-Control": "no-store",

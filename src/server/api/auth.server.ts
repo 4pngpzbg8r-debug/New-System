@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withTransaction } from "../db.server";
-import { readJson, requireUser, writeAudit } from "../http.server";
+import { readJson, requireUser, resolveAuthorizedAppUser, writeAudit } from "../http.server";
+import { getSupabasePublishableKey, getSupabaseUrl } from "../supabase.server";
 import type { ApiRoute } from "./router.server";
 
 const credentials = z
@@ -46,8 +47,8 @@ function checkUnlockRateLimit(actorId: string): boolean {
 }
 
 function publicAuthClient() {
-  const url = process.env["SUPABASE_URL"]?.trim();
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim();
+  const url = getSupabaseUrl();
+  const key = getSupabasePublishableKey();
   if (!url || !key) {
     throw Object.assign(
       new Error("Authentication service is not configured on this server."),
@@ -61,6 +62,13 @@ function publicAuthClient() {
         auth: { persistSession: false, autoRefreshToken: false },
       }),
   );
+}
+
+function publicSupabaseRuntimeConfig(): { url: string; publishableKey: string } | undefined {
+  const url = getSupabaseUrl();
+  const publishableKey = getSupabasePublishableKey();
+  if (!url || !publishableKey) return undefined;
+  return { url, publishableKey };
 }
 
 export const routes: ApiRoute[] = [
@@ -117,7 +125,7 @@ export const routes: ApiRoute[] = [
       }
 
       // If the user typed their linked contact/Google email (stored in owner auth
-      // metadata full_name while app_users uses a synthetic login email), resolve it too.
+      // metadata while app_users uses a synthetic login email), resolve it too.
       if (normalized.includes("@")) {
         const owner = await first<{ id: string; email: string | null }>(
           "SELECT id, email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
@@ -126,10 +134,11 @@ export const routes: ApiRoute[] = [
           try {
             const { getSupabaseAdmin } = await import("../supabase.server");
             const ownerAuth = await getSupabaseAdmin().auth.admin.getUserById(owner.id);
-            const metaFullName = String(ownerAuth.data?.user?.user_metadata?.full_name || "")
-              .trim()
-              .toLowerCase();
-            if (metaFullName === normalized) addCandidate(owner.email);
+            const meta = ownerAuth.data?.user?.user_metadata as Record<string, unknown> | undefined;
+            const linked = [meta?.["full_name"], meta?.["email"], meta?.["google_email"]]
+              .map((v) => String(v || "").trim().toLowerCase())
+              .filter(Boolean);
+            if (linked.includes(normalized)) addCandidate(owner.email);
           } catch {
             /* ignore metadata lookup errors */
           }
@@ -184,149 +193,6 @@ export const routes: ApiRoute[] = [
         );
       }
       return denied();
-    },
-  },
-  {
-    method: "POST",
-    pattern: "/api/auth/mobile/send",
-    handler: async ({ request }) => {
-      const { checkMobileOtpSendLimit, isTwilioSmsConfigured, normalizeE164Phone, sendTwilioMobileOtp, getConfiguredOwnerPhone } =
-        await import("../mobileOtp.server");
-      const body = await readJson(request);
-      const phone = normalizeE164Phone(body?.phone);
-      if (!phone) {
-        return Response.json(
-          {
-            error: "invalid_phone",
-            message: "Enter a valid mobile number with country code (e.g. +201012345678).",
-          },
-          { status: 400 },
-        );
-      }
-      if (!checkMobileOtpSendLimit(`send|${phone}`)) {
-        return Response.json(
-          {
-            error: "otp_rate_limited",
-            message: "Too many verification code requests. Wait a few minutes and try again.",
-          },
-          { status: 429 },
-        );
-      }
-      if (isTwilioSmsConfigured()) {
-        const ownerPhone = getConfiguredOwnerPhone();
-        if (!ownerPhone || ownerPhone !== phone) {
-          return Response.json(
-            {
-              error: "phone_not_authorized",
-              message: "This mobile number is not assigned to an active PLAYPAUSE account.",
-            },
-            { status: 403 },
-          );
-        }
-        const sent = await sendTwilioMobileOtp(phone);
-        if (!sent.ok) {
-          return Response.json({ error: sent.error, message: sent.message }, { status: sent.status });
-        }
-        return Response.json({ ok: true, phone, provider: "twilio" });
-      }
-      const client = await publicAuthClient();
-      const { error } = await client.auth.signInWithOtp({ phone });
-      if (error) {
-        return Response.json(
-          {
-            error: "sms_not_configured",
-            message:
-              error.message ||
-              "SMS verification is not configured on this workspace. Enable Phone Auth in Supabase or add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER in Settings > Secrets.",
-          },
-          { status: 503 },
-        );
-      }
-      return Response.json({ ok: true, phone, provider: "supabase" });
-    },
-  },
-  {
-    method: "POST",
-    pattern: "/api/auth/mobile/verify",
-    handler: async ({ request }) => {
-      const { getConfiguredOwnerPhone, isTwilioSmsConfigured, normalizeE164Phone, verifyStoredMobileOtp } =
-        await import("../mobileOtp.server");
-      const body = await readJson(request);
-      const phone = normalizeE164Phone(body?.phone);
-      const code = String(body?.code || "").trim();
-      if (!phone || !code) {
-        return Response.json(
-          { error: "invalid_otp", message: "Enter your mobile number and verification code." },
-          { status: 400 },
-        );
-      }
-      if (isTwilioSmsConfigured()) {
-        const ownerPhone = getConfiguredOwnerPhone();
-        if (!ownerPhone || ownerPhone !== phone) {
-          return Response.json(
-            {
-              error: "phone_not_authorized",
-              message: "This mobile number is not assigned to an active PLAYPAUSE account.",
-            },
-            { status: 403 },
-          );
-        }
-        const checked = verifyStoredMobileOtp(phone, code);
-        if (!checked.ok) {
-          return Response.json(
-            { error: checked.error, message: checked.message },
-            { status: checked.status },
-          );
-        }
-        const { first } = await import("../db.server");
-        const owner = await first<{ email: string | null }>(
-          "SELECT email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
-        );
-        if (!owner?.email) {
-          return Response.json(
-            { error: "account_not_authorized", message: "No active owner account found." },
-            { status: 403 },
-          );
-        }
-        const { getSupabaseAdmin } = await import("../supabase.server");
-        const linkRes = await getSupabaseAdmin().auth.admin.generateLink({
-          type: "magiclink",
-          email: owner.email,
-        });
-        const tokenHash = linkRes.data?.properties?.hashed_token;
-        if (linkRes.error || !tokenHash) {
-          return Response.json(
-            { error: "session_failed", message: "Could not issue session after verification." },
-            { status: 500 },
-          );
-        }
-        const client = await publicAuthClient();
-        const verified = await client.auth.verifyOtp({ token_hash: tokenHash, type: "magiclink" });
-        if (verified.error || !verified.data.session) {
-          return Response.json(
-            { error: "session_failed", message: "Could not verify session." },
-            { status: 500 },
-          );
-        }
-        return Response.json({
-          access_token: verified.data.session.access_token,
-          refresh_token: verified.data.session.refresh_token,
-          mode: "supabase",
-        });
-      }
-      const client = await publicAuthClient();
-      const { data, error } = await client.auth.verifyOtp({ phone, token: code, type: "sms" });
-      if (error || !data.session) {
-        return Response.json(
-          { error: "invalid_otp", message: error?.message || "Invalid or expired verification code." },
-          { status: 401 },
-        );
-      }
-      return Response.json({
-        access_token: data.session.access_token,
-        refresh_token: data.session.refresh_token,
-        mode: "supabase",
-      });
     },
   },
   {
@@ -440,6 +306,7 @@ export const routes: ApiRoute[] = [
     handler: async ({ request }) => {
       // Identity probe: callable without a token so the client can tell an
       // unconfigured system (owner setup screen) from a plain signed-out visit.
+      const supabaseConfig = publicSupabaseRuntimeConfig();
       const header = request.headers.get("Authorization") || "";
       const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
       if (token && token.length <= 4096) {
@@ -457,43 +324,25 @@ export const routes: ApiRoute[] = [
               { status: 503 },
             );
           }
-          const uid = data?.user?.id;
-          if (uid) {
-            const { first } = await import("../db.server");
-            const { parseCustomPermissions, resolveUserPermissions } =
-              await import("@/shared/permissions");
-            const found = await first<Record<string, unknown>>(
-              "SELECT u.id, u.email, u.username, u.display_name, u.role, u.active, u.is_owner, u.permissions_json, u.created_at, r.role::text AS user_role" +
-                " FROM app_users u LEFT JOIN user_roles r ON r.user_id = u.id WHERE u.id = ? LIMIT 1",
-              [uid],
-            );
-            const authoritativeRole = found?.user_role as
-              | "management"
-              | "kids_cashier"
-              | "cafe_cashier"
-              | undefined;
-            if (found && found.active && authoritativeRole) {
-              const isOwner = Boolean(found.is_owner);
-              const customPermissions = parseCustomPermissions(found.permissions_json);
-              const permissions = resolveUserPermissions(
-                authoritativeRole,
-                isOwner,
-                found.permissions_json,
-              );
+          const authUser = data?.user;
+          if (authUser?.id) {
+            const resolved = await resolveAuthorizedAppUser(authUser);
+            if (resolved) {
               return Response.json({
                 authenticated: true,
+                ...(supabaseConfig ? { supabaseConfig } : {}),
                 user: {
-                  id: found.id,
-                  email: found.email,
-                  username: found.username,
-                  name: found.display_name,
-                  role: authoritativeRole,
-                  isOwner,
-                  permissions,
-                  customPermissions,
+                  id: resolved.id,
+                  email: resolved.email,
+                  username: resolved.username,
+                  name: resolved.display_name,
+                  role: resolved.role,
+                  isOwner: resolved.is_owner,
+                  permissions: resolved.permissions,
+                  customPermissions: resolved.custom_permissions,
                   hasLocalPassword: false,
                   authMethod: "email",
-                  createdAt: found.created_at,
+                  createdAt: resolved.created_at ?? null,
                 },
               });
             }
@@ -505,8 +354,18 @@ export const routes: ApiRoute[] = [
               "SELECT COUNT(*) AS total FROM app_users WHERE active = TRUE",
             );
             if (state && !state.setup_complete && Number(total) === 0)
-              return Response.json({ authenticated: true, user: null, setupRequired: true });
-            return Response.json({ authenticated: true, user: null, accountNotAssigned: true });
+              return Response.json({
+                authenticated: true,
+                user: null,
+                setupRequired: true,
+                ...(supabaseConfig ? { supabaseConfig } : {}),
+              });
+            return Response.json({
+              authenticated: true,
+              user: null,
+              accountNotAssigned: true,
+              ...(supabaseConfig ? { supabaseConfig } : {}),
+            });
           }
         } catch (error) {
           console.error("[playpause-api] /api/me transient error:", error);
@@ -528,8 +387,15 @@ export const routes: ApiRoute[] = [
         "SELECT COUNT(*) AS total FROM app_users WHERE active = TRUE",
       );
       if (state && !state.setup_complete && Number(owners?.total || 0) === 0)
-        return Response.json({ authenticated: false, setupRequired: true });
-      return Response.json({ authenticated: false });
+        return Response.json({
+          authenticated: false,
+          setupRequired: true,
+          ...(supabaseConfig ? { supabaseConfig } : {}),
+        });
+      return Response.json({
+        authenticated: false,
+        ...(supabaseConfig ? { supabaseConfig } : {}),
+      });
     },
   },
   { method: "POST", pattern: "/api/logout", handler: () => Response.json({ ok: true }) },

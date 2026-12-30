@@ -9,15 +9,24 @@
 //   statement there commits on its own; uniqueness rules in the database still
 //   guard against duplicates.
 import postgres from "postgres";
+import { getSupabaseUrl } from "./supabase.server";
 
 declare global {
   var __playpauseSql: postgres.Sql | undefined;
   var __playpauseDbWarned: boolean | undefined;
 }
 
+export function isPostgresConnectionString(value: string | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed) return false;
+  return /^postgres(ql)?:\/\//i.test(trimmed);
+}
+
 function directUrl(): string | undefined {
   if (process.env["PLAYPAUSE_DB_MODE"] === "rpc") return undefined;
-  return process.env["SUPABASE_DB_URL"] || undefined;
+  const raw = process.env["SUPABASE_DB_URL"]?.trim();
+  if (!isPostgresConnectionString(raw)) return undefined;
+  return raw;
 }
 
 export interface DatabaseStatus {
@@ -29,10 +38,17 @@ export interface DatabaseStatus {
   explicitMode: string | null;
 }
 
+export function getMissingDatabaseEnvKeys(): string[] {
+  const missing: string[] = [];
+  if (!getSupabaseUrl()) missing.push("SUPABASE_URL");
+  if (!process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) missing.push("SUPABASE_SERVICE_ROLE_KEY");
+  return missing;
+}
+
 export function getDatabaseStatus(): DatabaseStatus {
-  const hasDirectUrl = Boolean(process.env["SUPABASE_DB_URL"]);
-  const hasSupabaseUrl = Boolean(process.env["SUPABASE_URL"]);
-  const hasServiceKey = Boolean(process.env["SUPABASE_SERVICE_ROLE_KEY"]);
+  const hasDirectUrl = isPostgresConnectionString(process.env["SUPABASE_DB_URL"]);
+  const hasSupabaseUrl = Boolean(getSupabaseUrl());
+  const hasServiceKey = Boolean(process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
   const explicitMode = process.env["PLAYPAUSE_DB_MODE"] || null;
   const useDirect = explicitMode !== "rpc" && hasDirectUrl;
   const useRpc = hasSupabaseUrl && hasServiceKey;
@@ -197,7 +213,7 @@ function inline(query: string, values: unknown[]): string {
 }
 
 async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
-  if (!process.env["SUPABASE_URL"] || !process.env["SUPABASE_SERVICE_ROLE_KEY"]) {
+  if (!getSupabaseUrl() || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
     warnMockDb();
     return [];
   }
@@ -207,10 +223,29 @@ async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
   });
   if (error) {
     const rawMsg = String(error.message || "Database query failed");
+    const isInvalidKey = /invalid api key/i.test(rawMsg);
+    const isMissingSchema =
+      error.code === "PGRST202" || /could not find the function public\.pp_exec_sql/i.test(rawMsg);
     const isHtmlOrUpstream =
       /<!doctype|<html/i.test(rawMsg) ||
       error.code === "upstream_unavailable" ||
       rawMsg.startsWith("Upstream service temporarily unavailable");
+    if (isInvalidKey) {
+      throw Object.assign(
+        new Error(
+          "Database API key rejected (Invalid API key). Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Settings > Secrets match the same Supabase project.",
+        ),
+        { status: 503, code: "database_unavailable" },
+      );
+    }
+    if (isMissingSchema) {
+      throw Object.assign(
+        new Error(
+          "Database schema is not initialized on this Supabase project (missing pp_exec_sql). Check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+        ),
+        { status: 503, code: "database_unavailable" },
+      );
+    }
     if (isHtmlOrUpstream) {
       throw Object.assign(
         new Error(
@@ -230,6 +265,29 @@ async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
   return (Array.isArray(data) ? data : []) as T[];
 }
 
+function mapDirectDbError(err: unknown): unknown {
+  const errObj = err as { code?: string; message?: string; status?: number } | null;
+  if (errObj?.status) return err;
+  const code = String(errObj?.code || "").toUpperCase();
+  const message = String(errObj?.message || "");
+  if (
+    code === "CONNECT_TIMEOUT" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "ETIMEDOUT" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    code === "EPIPE" ||
+    /CONNECT_TIMEOUT|ECONNREFUSED|ETIMEDOUT|ENOTFOUND/i.test(message)
+  ) {
+    return Object.assign(
+      new Error("Direct database connection timed out or is unreachable. Check SUPABASE_DB_URL or use RPC mode."),
+      { status: 503, code: "database_unavailable", cause: err },
+    );
+  }
+  return err;
+}
+
 async function run<T>(query: string, values: unknown[]): Promise<T[]> {
   if (!isDatabaseConfigured()) {
     warnMockDb();
@@ -242,12 +300,12 @@ async function run<T>(query: string, values: unknown[]): Promise<T[]> {
   } catch (err) {
     if (
       !directUrl() &&
-      (!process.env["SUPABASE_URL"] || !process.env["SUPABASE_SERVICE_ROLE_KEY"])
+      (!getSupabaseUrl() || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim())
     ) {
       warnMockDb();
       return [];
     }
-    throw err;
+    throw mapDirectDbError(err);
   }
 }
 
@@ -303,21 +361,25 @@ export async function withTransaction<T>(work: (tx: TxConnection) => Promise<T>)
     };
     return work(bound);
   }
-  return connection().begin(async (tx) => {
-    const bound: TxConnection = {
-      rows: <R extends SqlRow>(query: string, values: unknown[] = []) =>
-        tx.unsafe(toPositional(query), values as any[]) as Promise<R[]>,
-      first: async <R extends SqlRow = SqlRow>(
-        query: string,
-        values: unknown[] = [],
-      ): Promise<R | undefined> =>
-        ((await tx.unsafe(toPositional(query), values as any[])) as unknown as R[])[0],
-      execute: async (query: string, values: unknown[] = []) => {
-        await tx.unsafe(toPositional(query), values as any[]);
-      },
-    };
-    return work(bound);
-  }) as Promise<T>;
+  try {
+    return (await connection().begin(async (tx) => {
+      const bound: TxConnection = {
+        rows: <R extends SqlRow>(query: string, values: unknown[] = []) =>
+          tx.unsafe(toPositional(query), values as any[]) as Promise<R[]>,
+        first: async <R extends SqlRow = SqlRow>(
+          query: string,
+          values: unknown[] = [],
+        ): Promise<R | undefined> =>
+          ((await tx.unsafe(toPositional(query), values as any[])) as unknown as R[])[0],
+        execute: async (query: string, values: unknown[] = []) => {
+          await tx.unsafe(toPositional(query), values as any[]);
+        },
+      };
+      return work(bound);
+    })) as T;
+  } catch (err) {
+    throw mapDirectDbError(err);
+  }
 }
 
 export interface TxConnection {

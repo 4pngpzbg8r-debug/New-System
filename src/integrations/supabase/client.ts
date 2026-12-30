@@ -70,10 +70,13 @@ function writeMockSession(session: MockSession | null) {
   memorySession = session;
 }
 
+const pendingAuthListeners = new Set<
+  (event: string, session: any) => void
+>();
+
 function createMockSupabaseClient() {
-  const listeners = new Set<(event: string, session: MockSession | null) => void>();
   const emit = (event: string, session: MockSession | null) => {
-    for (const cb of listeners) {
+    for (const cb of pendingAuthListeners) {
       try {
         cb(event, session);
       } catch {
@@ -113,12 +116,12 @@ function createMockSupabaseClient() {
         return { error: null };
       },
       onAuthStateChange: (cb: (event: string, session: MockSession | null) => void) => {
-        listeners.add(cb);
+        pendingAuthListeners.add(cb);
         return {
           data: {
             subscription: {
               unsubscribe: () => {
-                listeners.delete(cb);
+                pendingAuthListeners.delete(cb);
               },
             },
           },
@@ -149,6 +152,24 @@ function createMockSupabaseClient() {
   } as unknown as ReturnType<typeof createClient<Database>>;
 }
 
+function buildRealSupabaseClient(url: string, publishableKey: string) {
+  return createClient<Database>(url, publishableKey, {
+    global: {
+      fetch: createSupabaseFetch(url, publishableKey),
+    },
+    auth: {
+      storage: brokeredPreviewStorage(),
+      persistSession: true,
+      autoRefreshToken: true,
+    },
+  });
+}
+
+let _supabase: ReturnType<typeof createClient<Database>> | undefined;
+let _supabaseIsMock = false;
+let _supabaseUrl = "";
+let _supabasePublishableKey = "";
+
 function createSupabaseClient() {
   // Use import.meta.env for client-side (Vite build-time replacement)
   // Fall back to process.env for SSR (server-side rendering)
@@ -160,23 +181,46 @@ function createSupabaseClient() {
     (typeof process !== "undefined" ? process.env["SUPABASE_PUBLISHABLE_KEY"] : undefined);
 
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+    _supabaseIsMock = true;
+    _supabaseUrl = "";
+    _supabasePublishableKey = "";
     console.warn("[AI Studio] Supabase env vars not configured — using standalone mock client.");
     return createMockSupabaseClient();
   }
 
-  return createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-    global: {
-      fetch: createSupabaseFetch(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY),
-    },
-    auth: {
-      storage: brokeredPreviewStorage(),
-      persistSession: true,
-      autoRefreshToken: true,
-    },
-  });
+  _supabaseIsMock = false;
+  _supabaseUrl = SUPABASE_URL.trim().replace(/\/+$/, "");
+  _supabasePublishableKey = SUPABASE_PUBLISHABLE_KEY.trim();
+  return buildRealSupabaseClient(_supabaseUrl, _supabasePublishableKey);
 }
 
-let _supabase: ReturnType<typeof createSupabaseClient> | undefined;
+export function configureSupabaseClient(url: string, publishableKey: string): boolean {
+  const cleanUrl = url?.trim().replace(/\/+$/, "");
+  const cleanKey = publishableKey?.trim();
+  if (!cleanUrl || !cleanKey) return false;
+  if (
+    _supabase &&
+    !_supabaseIsMock &&
+    _supabaseUrl === cleanUrl &&
+    _supabasePublishableKey === cleanKey
+  ) {
+    return false;
+  }
+  _supabaseIsMock = false;
+  _supabaseUrl = cleanUrl;
+  _supabasePublishableKey = cleanKey;
+  const realClient = buildRealSupabaseClient(cleanUrl, cleanKey);
+  _supabase = realClient;
+  for (const listener of pendingAuthListeners) {
+    realClient.auth.onAuthStateChange((event, session) => listener(event, session));
+  }
+  return true;
+}
+
+export function isSupabaseClientConfigured(): boolean {
+  if (!_supabase) _supabase = createSupabaseClient();
+  return !_supabaseIsMock;
+}
 
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";

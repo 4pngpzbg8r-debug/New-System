@@ -174,23 +174,8 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     expect(previewData.quote.totalMinor).toBeGreaterThan(0);
   });
 
-  it("validates phone numbers and returns honest 503 when SMS OTP provider is unconfigured", async () => {
-    delete process.env["TWILIO_ACCOUNT_SID"];
-    delete process.env["TWILIO_AUTH_TOKEN"];
-    delete process.env["TWILIO_FROM_NUMBER"];
-
-    const badPhoneRes = await handleMockApiRequest(
-      "POST",
-      "/api/auth/mobile/send",
-      new Request("http://localhost:3000/api/auth/mobile/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: "123" }),
-      }),
-    );
-    expect(badPhoneRes.status).toBe(400);
-
-    const unconfiguredRes = await handleMockApiRequest(
+  it("rejects removed phone OTP login endpoints cleanly", async () => {
+    const sendRes = await handleMockApiRequest(
       "POST",
       "/api/auth/mobile/send",
       new Request("http://localhost:3000/api/auth/mobile/send", {
@@ -199,8 +184,18 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
         body: JSON.stringify({ phone: "+201012345678" }),
       }),
     );
-    expect(unconfiguredRes.status).toBe(503);
-    expect((await unconfiguredRes.json()).error).toBe("sms_not_configured");
+    expect(sendRes.status).toBe(404);
+
+    const verifyRes = await handleMockApiRequest(
+      "POST",
+      "/api/auth/mobile/verify",
+      new Request("http://localhost:3000/api/auth/mobile/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: "+201012345678", code: "123456" }),
+      }),
+    );
+    expect(verifyRes.status).toBe(404);
   });
 
   it("detects chained client-disconnect abort errors without suppressing real errors", async () => {
@@ -210,5 +205,50 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     expect(isClientAbortError(new Error("database offline"))).toBe(false);
     console.error(abortErr);
     expect(isClientAbortError(consumeLastCapturedError())).toBe(true);
+  });
+
+  it("ignores placeholder APP_URL values and includes COOP completion fallback in callback HTML", async () => {
+    const { getAppUrl, renderOAuthCallbackHtml } = await import("../server/oauth.server.js");
+    process.env["APP_URL"] = "MY_APP_URL";
+    expect(getAppUrl()).toBe("http://localhost:3000");
+
+    process.env["APP_URL"] = "https://ais-pre-example.run.app/";
+    expect(getAppUrl()).toBe("https://ais-pre-example.run.app");
+
+    const okHtml = renderOAuthCallbackHtml(true);
+    expect(okHtml).toContain("OAUTH_AUTH_SUCCESS");
+    expect(okHtml).toContain("/?oauth=google_complete");
+  });
+
+  it("ignores https:// URLs in SUPABASE_DB_URL so RPC mode is used instead of dialing port 5432", async () => {
+    const { getDatabaseStatus, isPostgresConnectionString } = await import("../server/db.server.js");
+    const prevDbUrl = process.env["SUPABASE_DB_URL"];
+    const prevMode = process.env["PLAYPAUSE_DB_MODE"];
+    const prevSbUrl = process.env["SUPABASE_URL"];
+    const prevSvc = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    try {
+      expect(isPostgresConnectionString("https://example.supabase.co")).toBe(false);
+      expect(isPostgresConnectionString("postgresql://postgres:pass@db.example.supabase.co:5432/postgres")).toBe(true);
+      expect(isPostgresConnectionString("postgres://user:pass@localhost:5432/db")).toBe(true);
+
+      process.env["SUPABASE_DB_URL"] = "https://example.supabase.co";
+      process.env["PLAYPAUSE_DB_MODE"] = "supabase";
+      process.env["SUPABASE_URL"] = "https://example.supabase.co";
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_test";
+
+      const status = getDatabaseStatus();
+      expect(status.hasDirectUrl).toBe(false);
+      expect(status.mode).toBe("rpc");
+      expect(status.configured).toBe(true);
+    } finally {
+      if (prevDbUrl === undefined) delete process.env["SUPABASE_DB_URL"];
+      else process.env["SUPABASE_DB_URL"] = prevDbUrl;
+      if (prevMode === undefined) delete process.env["PLAYPAUSE_DB_MODE"];
+      else process.env["PLAYPAUSE_DB_MODE"] = prevMode;
+      if (prevSbUrl === undefined) delete process.env["SUPABASE_URL"];
+      else process.env["SUPABASE_URL"] = prevSbUrl;
+      if (prevSvc === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      else process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevSvc;
+    }
   });
 });

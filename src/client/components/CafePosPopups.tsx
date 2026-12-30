@@ -1442,7 +1442,7 @@ export const CafeReportsPopup: React.FC<CafeReportsPopupProps> = ({
         totalMinor: number;
         count: number;
       }>;
-    }>(`/api/public/reports/daily?from=${fromDate}&to=${toDate}&businessType=cafe`)
+    }>(`/api/public/reports/daily?from=${fromDate}&to=${toDate}&businessType=cafe_order`)
       .then((res) => {
         if (!cancelled) setServerReport(res);
       })

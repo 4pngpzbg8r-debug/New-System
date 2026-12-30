@@ -8,8 +8,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable";
+import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
 import {
   AlertTriangle,
   Bell,
@@ -47,7 +46,6 @@ import {
   signInWithUsername,
   setupOwnerAccount,
   signOutEverywhere,
-  usesLovableOAuthBroker,
 } from "./authBridge.js";
 import { api, formatMoney, idempotencyKey } from "./api.js";
 import { brandAssets, shortcutAssets } from "./assets.js";
@@ -341,12 +339,26 @@ export function App() {
     if (identityInFlightRef.current) return identityInFlightRef.current;
     const run = (async () => {
       try {
-        const result = await api<any>("/api/public/me");
+        let result = await api<any>("/api/public/me");
+        const configuredNow =
+          result?.supabaseConfig?.url && result?.supabaseConfig?.publishableKey
+            ? configureSupabaseClient(
+                result.supabaseConfig.url,
+                result.supabaseConfig.publishableKey,
+              )
+            : false;
+        if (configuredNow && !result?.user) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData?.session?.access_token) {
+            result = await api<any>("/api/public/me");
+          }
+        }
         if (result?.user) {
           if (result.user.authMethod === "local") setStandaloneMode(true);
           const nextUser = result.user as User;
           setMe(nextUser);
           setAuth("ready");
+          setAuthError(null);
           setPage((prev) => {
             const allowed = pages.filter((p) => canAccessPage(nextUser, p.key)).map((p) => p.key);
             if (
@@ -374,6 +386,9 @@ export function App() {
         if (isTransient && authRef.current === "ready") {
           setNetwork("connecting");
           return;
+        }
+        if (err?.code === "database_unavailable" && err?.message) {
+          setAuthError(String(err.message));
         }
         setMe(null);
         setAuth("signedout");
@@ -566,7 +581,24 @@ export function App() {
   }, [prefsReady, lang, dark, auth]);
 
   useEffect(() => {
-    void loadIdentity();
+    const bootIdentity = async () => {
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("oauth") === "google_complete") {
+          params.delete("oauth");
+          const remaining = params.toString();
+          const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+          window.history.replaceState({}, document.title, cleanUrl);
+          try {
+            await completeGoogleOAuthSession();
+          } catch (err: any) {
+            if (err?.message) setAuthError(String(err.message));
+          }
+        }
+      }
+      await loadIdentity();
+    };
+    void bootIdentity();
   }, [loadIdentity]);
 
   useEffect(() => {
@@ -1164,19 +1196,6 @@ export function App() {
     setBusy(true);
     setAuthError(null);
     try {
-      const host = window.location.hostname.toLowerCase();
-      if (host !== "localhost" && usesLovableOAuthBroker(host)) {
-        const result = await lovable.auth.signInWithOAuth("google", {
-          redirect_uri: window.location.origin,
-        });
-        if (result.error) throw result.error;
-        if (result.redirected) return;
-        playIntroSplash();
-        notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
-        await loadIdentity();
-        return;
-      }
-
       const oauthInit = await requestGoogleOAuthUrl();
 
       if (oauthInit.mode === "oauth_popup" && oauthInit.url) {
@@ -1195,6 +1214,7 @@ export function App() {
 
         await new Promise<void>((resolve, reject) => {
           let settled = false;
+          let exchangeStarted = false;
           const cleanup = () => {
             window.removeEventListener("message", onMessage);
             window.clearInterval(pollTimer);
@@ -1214,6 +1234,9 @@ export function App() {
           };
 
           const tryCompleteSession = async (silentIfMissing: boolean) => {
+            if (settled || exchangeStarted) return;
+            exchangeStarted = true;
+            window.clearInterval(pollTimer);
             try {
               await completeGoogleOAuthSession();
               finishOk();
@@ -1284,12 +1307,24 @@ export function App() {
         if (data?.url) {
           const popup = window.open(data.url, "playpause_google_oauth", "width=560,height=680");
           if (!popup) {
-            if (window.top === window.self) window.location.assign(data.url);
-            else
-              throw new Error(
-                "Pop-up window was blocked. Please allow pop-ups and click Google again.",
-              );
+            if (window.top === window.self) {
+              window.location.assign(data.url);
+              return;
+            }
+            throw new Error(
+              "Pop-up window was blocked. Please allow pop-ups and click Google again.",
+            );
           }
+          await new Promise<void>((resolve) => {
+            const startedAt = Date.now();
+            const timer = window.setInterval(async () => {
+              if (popup.closed || Date.now() - startedAt > 3 * 60 * 1000) {
+                window.clearInterval(timer);
+                resolve();
+              }
+            }, 500);
+          });
+          await loadIdentity();
         }
         return;
       }
@@ -1302,25 +1337,6 @@ export function App() {
       const msg = error instanceof Error ? error.message : text("error");
       setAuthError(msg);
       notify(msg, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const signInWithLovable = async () => {
-    setBusy(true);
-    setAuthError(null);
-    try {
-      const result = await lovable.auth.signInWithOAuth("lovable", {
-        redirect_uri: window.location.origin,
-      });
-      if (result.error) throw result.error;
-      if (result.redirected) return;
-      playIntroSplash();
-      notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
-      await loadIdentity();
-    } catch (error: unknown) {
-      setAuthError(error instanceof Error ? error.message : text("error"));
     } finally {
       setBusy(false);
     }
@@ -1604,7 +1620,6 @@ export function App() {
           onSignIn={signIn}
           onSignUp={signUp}
           onSignInWithGoogle={signInWithGoogle}
-          onSignInWithLovable={signInWithLovable}
           onLogout={logout}
           onIdentityLoaded={loadIdentity}
           notify={notify}
@@ -2087,7 +2102,14 @@ export function App() {
             className="pp-floating-dock"
             aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
           >
-          <PlayPauseAiWidget lang={lang} />
+          <PlayPauseAiWidget
+            lang={lang}
+            context={{
+              userName: me?.name,
+              userRole: me?.role,
+              currentPage: page,
+            }}
+          />
           <button
             type="button"
             className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}

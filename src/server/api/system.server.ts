@@ -16,6 +16,7 @@ import {
   writeAudit,
   type Role,
 } from "@/server/http.server";
+import { isGeminiConfigured } from "@/server/domain/playpauseAi.server";
 import type { ApiRoute } from "./router.server";
 
 // Keys whose values must never be recorded inside audit logs or telemetry payloads.
@@ -227,7 +228,7 @@ export const routes: ApiRoute[] = [
         }
       }
       const health = await checkDatabaseHealth(isManagement);
-      const aiConfigured = Boolean(process.env["GEMINI_API_KEY"]?.trim());
+      const aiConfigured = isGeminiConfigured();
       return json(
         {
           ...health,

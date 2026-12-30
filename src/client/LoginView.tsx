@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,12 +10,11 @@ import {
   Moon,
   Pause,
   Play,
-  Smartphone,
   Sun,
   User,
   UserPlus,
 } from "lucide-react";
-import { requestMobileOtp, requestPasswordReset, verifyMobileOtp } from "./authBridge.js";
+import { requestPasswordReset } from "./authBridge.js";
 import type { Language } from "./i18n.js";
 import type { NoticeType } from "./types.js";
 import { Alert } from "./components.js";
@@ -24,7 +22,7 @@ import { PWAInstallButton } from "./PWAInstallButton.js";
 import { LiquidLoginCanvas } from "./components/LiquidLoginCanvas.js";
 
 type LoginAuthState = "signedout" | "setup" | "unassigned";
-type CardSubMode = "login" | "forgot" | "mobile";
+type CardSubMode = "login" | "forgot";
 
 interface LoginViewProps {
   auth: LoginAuthState;
@@ -46,7 +44,6 @@ interface LoginViewProps {
   onSignIn: (event: FormEvent) => Promise<void>;
   onSignUp: (event: FormEvent) => Promise<void>;
   onSignInWithGoogle: () => Promise<void>;
-  onSignInWithLovable: () => Promise<void>;
   onLogout: () => Promise<void>;
   onIdentityLoaded: () => Promise<void>;
   notify: (message: string, type?: NoticeType) => void;
@@ -72,9 +69,7 @@ export function LoginView({
   onSignIn,
   onSignUp,
   onSignInWithGoogle,
-  onSignInWithLovable,
   onLogout,
-  onIdentityLoaded,
   notify,
 }: LoginViewProps) {
   const [subMode, setSubMode] = useState<CardSubMode>("login");
@@ -87,15 +82,6 @@ export function LoginView({
   const [resetEmail, setResetEmail] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const [resetNotice, setResetNotice] = useState<{
-    kind: "success" | "info" | "error";
-    message: string;
-  } | null>(null);
-
-  const [mobilePhone, setMobilePhone] = useState("");
-  const [mobileOtp, setMobileOtp] = useState("");
-  const [mobileStep, setMobileStep] = useState<"phone" | "otp">("phone");
-  const [mobileBusy, setMobileBusy] = useState(false);
-  const [mobileNotice, setMobileNotice] = useState<{
     kind: "success" | "info" | "error";
     message: string;
   } | null>(null);
@@ -118,19 +104,9 @@ export function LoginView({
     bumpPulse(0.7);
   };
 
-  const openMobileMode = () => {
-    setAuthError(null);
-    setMobileNotice(null);
-    setMobileStep("phone");
-    setMobileOtp("");
-    setSubMode("mobile");
-    bumpPulse(0.7);
-  };
-
   const backToLogin = () => {
     setAuthError(null);
     setResetNotice(null);
-    setMobileNotice(null);
     setSubMode("login");
   };
 
@@ -165,70 +141,6 @@ export function LoginView({
       setResetNotice({ kind: "error", message });
     } finally {
       setResetBusy(false);
-    }
-  };
-
-  const handleSendMobileOtp = async (event: FormEvent) => {
-    event.preventDefault();
-    bumpPulse(1.2);
-    const phone = mobilePhone.trim().replace(/[^\d+]/g, "");
-    if (phone.length < 8) {
-      setMobileNotice({
-        kind: "error",
-        message: isAr
-          ? "أدخل رقم هاتف صحيح مع كود الدولة (مثال: +201012345678)."
-          : "Enter a valid mobile number with country code (e.g. +201012345678).",
-      });
-      return;
-    }
-    setMobileBusy(true);
-    setMobileNotice(null);
-    try {
-      const res = await requestMobileOtp(phone);
-      setMobileStep("otp");
-      setMobileNotice({
-        kind: "success",
-        message: isAr
-          ? `تم إرسال كود التحقق إلى ${res.phone || phone}.`
-          : `Verification code sent to ${res.phone || phone}.`,
-      });
-    } catch (error: unknown) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : isAr
-            ? "تسجيل الدخول برقم الهاتف غير مُفعل حالياً."
-            : "Mobile verification is not configured on this workspace yet.";
-      setMobileNotice({ kind: "error", message });
-    } finally {
-      setMobileBusy(false);
-    }
-  };
-
-  const handleVerifyMobileOtp = async (event: FormEvent) => {
-    event.preventDefault();
-    bumpPulse(2.0);
-    const phone = mobilePhone.trim().replace(/[^\d+]/g, "");
-    const token = mobileOtp.trim();
-    if (!token) {
-      setMobileNotice({
-        kind: "error",
-        message: isAr ? "أدخل كود التحقق." : "Enter the 6-digit verification code.",
-      });
-      return;
-    }
-    setMobileBusy(true);
-    setMobileNotice(null);
-    try {
-      await verifyMobileOtp(phone, token);
-      notify(isAr ? "تم تسجيل الدخول بنجاح." : "Signed in securely.", "success");
-      await onIdentityLoaded();
-    } catch (error: unknown) {
-      const message =
-        error instanceof Error ? error.message : "Invalid or expired verification code.";
-      setMobileNotice({ kind: "error", message });
-    } finally {
-      setMobileBusy(false);
     }
   };
 
@@ -475,68 +387,6 @@ export function LoginView({
               </button>
             </form>
           </>
-        ) : subMode === "mobile" ? (
-          <>
-            <h1 style={{ margin: 0, fontSize: 26, fontWeight: 300 }}>
-              {isAr ? "الدخول برقم الهاتف" : "Mobile Sign In"}
-            </h1>
-            <p style={{ margin: 0, fontSize: 13, color: muted }}>
-              {mobileStep === "phone"
-                ? isAr ? "أدخل رقم هاتفك لاستلام كود التحقق" : "Enter your mobile number to receive a code"
-                : isAr ? "أدخل كود التحقق المكون من 6 أرقام" : "Enter the SMS verification code"}
-            </p>
-            {mobileStep === "phone" ? (
-              <form style={{ display: "grid", gap: 12 }} onSubmit={(event) => void handleSendMobileOtp(event)}>
-                <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "8px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
-                  <Smartphone size={16} style={{ opacity: 0.7 }} />
-                  <input
-                    dir="ltr"
-                    style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14 }}
-                    type="tel"
-                    autoComplete="tel"
-                    placeholder="+20 10 1234 5678"
-                    value={mobilePhone}
-                    onChange={(e) => setMobilePhone(e.target.value)}
-                    required
-                    maxLength={24}
-                  />
-                </label>
-                <button type="submit" disabled={mobileBusy} style={{ minHeight: 48, borderRadius: 16, border: 0, background: ink, color: bg, fontWeight: 700, cursor: "pointer" }}>
-                  {mobileBusy ? (isAr ? "جاري الإرسال..." : "Sending...") : (isAr ? "إرسال الكود" : "Send Code")}
-                </button>
-              </form>
-            ) : (
-              <form style={{ display: "grid", gap: 12 }} onSubmit={(event) => void handleVerifyMobileOtp(event)}>
-                <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "8px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
-                  <Lock size={16} style={{ opacity: 0.7 }} />
-                  <input
-                    dir="ltr"
-                    style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14 }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    placeholder="123456"
-                    value={mobileOtp}
-                    onChange={(e) => setMobileOtp(e.target.value)}
-                    required
-                    maxLength={12}
-                  />
-                </label>
-                <button type="submit" disabled={mobileBusy} style={{ minHeight: 48, borderRadius: 16, border: 0, background: ink, color: bg, fontWeight: 700, cursor: "pointer" }}>
-                  {mobileBusy ? (isAr ? "جاري التحقق..." : "Verifying...") : (isAr ? "تأكيد والدخول" : "Verify & Login")}
-                </button>
-              </form>
-            )}
-            {mobileNotice && <Alert kind={mobileNotice.kind}>{mobileNotice.message}</Alert>}
-            <button
-              type="button"
-              onClick={backToLogin}
-              style={{ border: 0, background: "transparent", color: ink, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13 }}
-            >
-              <ArrowLeft size={14} />
-              <span>{isAr ? "العودة لتسجيل الدخول" : "Back to Login"}</span>
-            </button>
-          </>
         ) : (
           <>
             <h1 style={{ margin: 0, fontSize: 32, fontWeight: 200, lineHeight: 1.2 }}>
@@ -631,95 +481,47 @@ export function LoginView({
 
             {authError && <Alert kind="error">{authError}</Alert>}
 
-            {/* OAuth & Mobile sign-in methods preserved 100% */}
-            <div style={{ display: "grid", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: muted }}>
-                <span style={{ flex: 1, height: 1, background: line }} />
-                <span>{isAr ? "أو المتابعة عبر" : "or continue with"}</span>
-                <span style={{ flex: 1, height: 1, background: line }} />
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
-                {import.meta.env.VITE_GOOGLE_OAUTH_ENABLED !== "false" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      bumpPulse(1.0);
-                      void onSignInWithGoogle();
-                    }}
-                    style={{
-                      display: "grid",
-                      justifyItems: "center",
-                      gap: 4,
-                      padding: "8px 4px",
-                      borderRadius: 14,
-                      border: `1px solid ${line}`,
-                      background: inputBg,
-                      color: ink,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
-                      <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
-                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
-                      <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
-                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
-                    </svg>
-                    <span>Google</span>
-                  </button>
-                )}
+            {import.meta.env.VITE_GOOGLE_OAUTH_ENABLED !== "false" && (
+              <div style={{ display: "grid", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: muted }}>
+                  <span style={{ flex: 1, height: 1, background: line }} />
+                  <span>{isAr ? "أو المتابعة عبر" : "or continue with"}</span>
+                  <span style={{ flex: 1, height: 1, background: line }} />
+                </div>
 
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
                     bumpPulse(1.0);
-                    void onSignInWithLovable();
+                    void onSignInWithGoogle();
                   }}
                   style={{
-                    display: "grid",
-                    justifyItems: "center",
-                    gap: 4,
-                    padding: "8px 4px",
+                    minHeight: 48,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 10,
+                    padding: "10px 14px",
                     borderRadius: 14,
                     border: `1px solid ${line}`,
                     background: inputBg,
                     color: ink,
-                    fontSize: 11,
+                    fontSize: 13,
                     fontWeight: 600,
-                    cursor: "pointer",
+                    cursor: busy ? "wait" : "pointer",
                   }}
                 >
-                  <LovableMark className="auth-lovable-mark" />
-                  <span>Lovable</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={openMobileMode}
-                  style={{
-                    display: "grid",
-                    justifyItems: "center",
-                    gap: 4,
-                    padding: "8px 4px",
-                    borderRadius: 14,
-                    border: `1px solid ${line}`,
-                    background: inputBg,
-                    color: ink,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  <Smartphone size={18} strokeWidth={2.1} />
-                  <span>{isAr ? "الهاتف" : "Mobile"}</span>
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+                  </svg>
+                  <span>{isAr ? "المتابعة بحساب Google" : "Continue with Google"}</span>
                 </button>
               </div>
-            </div>
+            )}
           </>
         )}
 

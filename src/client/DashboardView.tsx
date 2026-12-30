@@ -34,6 +34,7 @@ import {
   formatDate,
 } from "./components.js";
 import { ReportsView } from "./OperationalViews.js";
+import { computeDateRangePreset, validateDateRange } from "./reporting.js";
 import type { ViewProps } from "./types.js";
 import { canAccessPage } from "../shared/permissions.js";
 
@@ -151,7 +152,11 @@ function formatInsightCopy(insight: any, lang: "ar" | "en"): string {
 export function DashboardView(props: ViewProps & { onNavigate: (page: Target) => void }) {
   const { user, data, lang, text, refresh, network, notify, onlineStaff = [], onNavigate } = props;
   const [ackBusyId, setAckBusyId] = useState<string | null>(null);
-  const [period, setPeriod] = useState<"day" | "7d" | "30d">("7d");
+  const todayIso = data.bootstrap?.businessDate || new Date().toISOString().slice(0, 10);
+  const initial7d = useMemo(() => computeDateRangePreset("7d", todayIso), [todayIso]);
+  const [period, setPeriod] = useState<"day" | "7d" | "30d" | "custom">("7d");
+  const [customFrom, setCustomFrom] = useState<string>(initial7d.from);
+  const [customTo, setCustomTo] = useState<string>(initial7d.to);
   const [periodReport, setPeriodReport] = useState<any>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoverBarKey, setHoverBarKey] = useState<string | null>(null);
@@ -165,15 +170,19 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
   const currency =
     summary?.currency || data.report?.currency || data.bootstrap?.pricing?.currency || "EGP";
 
+  const activeRange = useMemo(() => {
+    if (period === "custom") return { from: customFrom, to: customTo };
+    if (period === "day") return computeDateRangePreset("today", todayIso);
+    return computeDateRangePreset(period, todayIso);
+  }, [period, customFrom, customTo, todayIso]);
+
   useEffect(() => {
+    const check = validateDateRange(activeRange.from, activeRange.to);
+    if (!check.valid) return;
     let cancelled = false;
-    const today = new Date();
-    const to = today.toISOString().slice(0, 10);
-    const start = new Date(today);
-    if (period === "7d") start.setDate(start.getDate() - 6);
-    else if (period === "30d") start.setDate(start.getDate() - 29);
-    const from = start.toISOString().slice(0, 10);
-    api<any>(`/api/public/reports/daily?${new URLSearchParams({ from, to })}`)
+    api<any>(
+      `/api/public/reports/daily?${new URLSearchParams({ from: activeRange.from, to: activeRange.to })}`,
+    )
       .then((res) => {
         if (!cancelled) setPeriodReport(res);
       })
@@ -183,7 +192,7 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
     return () => {
       cancelled = true;
     };
-  }, [period, data.report]);
+  }, [activeRange.from, activeRange.to, data.report]);
 
   const activePayments =
     periodReport?.payments || summary?.todayPayments || data.report?.payments || [];
@@ -633,7 +642,7 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
             : `Live operations overview for ${summary?.businessDate || data.report?.date || text("today")} · ${summary?.timezone || data.report?.timezone || "Africa/Cairo"}`
         }
         action={
-          <div className="inline-actions">
+          <div className="inline-actions dash-period-controls">
             <div
               className="dash-period-tabs"
               role="tablist"
@@ -660,7 +669,50 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
               >
                 {lang === "ar" ? "30 يوماً" : "30 Days"}
               </button>
+              <button
+                type="button"
+                className={`dash-period-btn${period === "custom" ? " active" : ""}`}
+                onClick={() => {
+                  if (period !== "custom") {
+                    setCustomFrom(activeRange.from);
+                    setCustomTo(activeRange.to);
+                    setPeriod("custom");
+                  }
+                }}
+              >
+                {lang === "ar" ? "مخصص" : "Custom"}
+              </button>
             </div>
+            {period === "custom" && (
+              <div
+                className="dash-custom-range"
+                aria-label={lang === "ar" ? "نطاق تاريخ مخصص" : "Custom date range"}
+              >
+                <input
+                  type="date"
+                  value={customFrom}
+                  max={customTo || undefined}
+                  aria-label={lang === "ar" ? "من تاريخ" : "From date"}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value;
+                    setCustomFrom(nextFrom);
+                    if (nextFrom && customTo && nextFrom > customTo) setCustomTo(nextFrom);
+                  }}
+                />
+                <span aria-hidden="true">—</span>
+                <input
+                  type="date"
+                  value={customTo}
+                  min={customFrom || undefined}
+                  aria-label={lang === "ar" ? "إلى تاريخ" : "To date"}
+                  onChange={(e) => {
+                    const nextTo = e.target.value;
+                    setCustomTo(nextTo);
+                    if (nextTo && customFrom && nextTo < customFrom) setCustomFrom(nextTo);
+                  }}
+                />
+              </div>
+            )}
             <Button kind="quiet" onClick={() => void refresh()}>
               <RefreshCw size={15} />
               {text("refresh")}
@@ -1085,9 +1137,11 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
                       ? lang === "ar"
                         ? "7 أيام"
                         : "7D"
-                      : lang === "ar"
-                        ? "30 يوماً"
-                        : "30D"}
+                      : period === "30d"
+                        ? lang === "ar"
+                          ? "30 يوماً"
+                          : "30D"
+                        : `${activeRange.from} — ${activeRange.to}`}
                 </Badge>
               </div>
             }

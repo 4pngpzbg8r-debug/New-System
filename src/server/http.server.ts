@@ -83,16 +83,102 @@ export function errorResponse(error: unknown): Response {
   );
 }
 
+type AuthorizedAppUserRow = {
+  id: string;
+  email: string | null;
+  username: string | null;
+  display_name: string;
+  active: boolean | null;
+  is_owner: boolean | null;
+  permissions_json: unknown;
+  user_role: string | null;
+  created_at?: string | null;
+};
+
+export async function resolveAuthorizedAppUser(authUser: {
+  id: string;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  app_metadata?: Record<string, unknown>;
+  user_metadata?: Record<string, unknown>;
+  identities?: Array<{ provider?: string }>;
+}): Promise<(AppUser & { created_at?: string | null }) | null> {
+  const selectSql =
+    "SELECT u.id, u.email, u.username, u.display_name, u.active, u.is_owner, u.permissions_json, u.created_at, r.role::text AS user_role" +
+    " FROM app_users u LEFT JOIN user_roles r ON r.user_id = u.id";
+
+  let found = await first<AuthorizedAppUserRow>(`${selectSql} WHERE u.id = ? LIMIT 1`, [
+    authUser.id,
+  ]);
+
+  const isVerifiedOAuth =
+    Boolean(authUser.email) &&
+    Boolean(authUser.email_confirmed_at) &&
+    (authUser.app_metadata?.["provider"] !== "email" ||
+      Boolean(authUser.identities?.some((item) => item?.provider && item.provider !== "email")));
+
+  if (!found && isVerifiedOAuth && authUser.email) {
+    const normalizedEmail = authUser.email.trim().toLowerCase();
+    found = await first<AuthorizedAppUserRow>(
+      `${selectSql} WHERE u.active = TRUE AND (lower(u.email) = ? OR lower(u.display_name) = ?) ORDER BY u.is_owner DESC LIMIT 1`,
+      [normalizedEmail, normalizedEmail],
+    );
+    if (!found) {
+      const candidates = await rows<AuthorizedAppUserRow>(
+        `${selectSql} WHERE u.active = TRUE ORDER BY u.is_owner DESC LIMIT 50`,
+      );
+      const admin = getSupabaseAdmin();
+      for (const candidate of candidates) {
+        const record = await admin.auth.admin.getUserById(candidate.id).catch(() => null);
+        const userRec = record?.data?.user;
+        if (!userRec) continue;
+        const emails = [
+          userRec.email,
+          userRec.user_metadata?.["email"],
+          userRec.user_metadata?.["google_email"],
+          userRec.user_metadata?.["full_name"],
+        ]
+          .map((val) => String(val || "").trim().toLowerCase())
+          .filter(Boolean);
+        if (emails.includes(normalizedEmail)) {
+          found = candidate;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!found || !found.active) return null;
+  const authoritativeRole = found.user_role as Role | null;
+  if (!authoritativeRole) return null;
+  const isOwner = Boolean(found.is_owner);
+  const customPermissions = parseCustomPermissions(found.permissions_json);
+  const permissions = resolveUserPermissions(authoritativeRole, isOwner, found.permissions_json);
+  return {
+    id: found.id,
+    email: found.email,
+    username: found.username,
+    display_name: found.display_name,
+    role: authoritativeRole,
+    active: true,
+    is_owner: isOwner,
+    permissions_json: found.permissions_json,
+    custom_permissions: customPermissions,
+    permissions,
+    created_at: found.created_at ?? null,
+  };
+}
+
 export async function requireUser(request: Request, roles?: Role[]): Promise<AppUser> {
   const header = request.headers.get("Authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token || token.length > 4096) throw new HttpError(401, "authentication_required");
   const admin = getSupabaseAdmin();
-  let data: { user: { id: string } | null } | null = null;
+  let authUser: Parameters<typeof resolveAuthorizedAppUser>[0] | null = null;
   let error: { status?: number; message?: string } | null = null;
   try {
     const res = await admin.auth.getUser(token);
-    data = res.data;
+    authUser = (res.data?.user as Parameters<typeof resolveAuthorizedAppUser>[0] | null) ?? null;
     error = res.error;
   } catch {
     throw new HttpError(
@@ -108,33 +194,11 @@ export async function requireUser(request: Request, roles?: Role[]): Promise<App
       "Authentication service is temporarily unavailable. Please retry.",
     );
   }
-  if (error || !data?.user) throw new HttpError(401, "authentication_required");
-  const found = await first<
-    AppUser & { active: boolean | null; is_owner: boolean | null; user_role: string | null }
-  >(
-    "SELECT u.id, u.email, u.username, u.display_name, u.active, u.is_owner, u.permissions_json, r.role::text AS user_role" +
-      " FROM app_users u LEFT JOIN user_roles r ON r.user_id = u.id WHERE u.id = ? LIMIT 1",
-    [data.user.id],
-  );
-  if (!found || !found.active) throw new HttpError(403, "account_not_authorized");
-  const authoritativeRole = found.user_role as Role | null;
-  if (!authoritativeRole) throw new HttpError(403, "account_not_authorized");
-  const isOwner = Boolean(found.is_owner);
-  const customPermissions = parseCustomPermissions(found.permissions_json);
-  const permissions = resolveUserPermissions(authoritativeRole, isOwner, found.permissions_json);
-  if (roles && !roles.includes(authoritativeRole)) throw new HttpError(403, "permission_denied");
-  return {
-    id: found.id,
-    email: found.email,
-    username: found.username,
-    display_name: found.display_name,
-    role: authoritativeRole,
-    active: true,
-    is_owner: isOwner,
-    permissions_json: found.permissions_json,
-    custom_permissions: customPermissions,
-    permissions,
-  };
+  if (error || !authUser) throw new HttpError(401, "authentication_required");
+  const resolved = await resolveAuthorizedAppUser(authUser);
+  if (!resolved) throw new HttpError(403, "account_not_authorized");
+  if (roles && !roles.includes(resolved.role)) throw new HttpError(403, "permission_denied");
+  return resolved;
 }
 
 export async function requirePermission(

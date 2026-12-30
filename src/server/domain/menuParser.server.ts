@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { GoogleGenAI } from "@google/genai";
 import * as XLSX from "xlsx";
+import { isGeminiConfigured } from "./playpauseAi.server";
 
 const execFileAsync = promisify(execFile);
 
@@ -1058,8 +1059,8 @@ async function extractMenuWithGemini(
   bytes: Uint8Array,
   currency: string,
 ): Promise<{ candidates: MenuCandidate[]; text: string } | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
+  if (!isGeminiConfigured()) return null;
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
 
   const maxDirectPdfBytes = 18 * 1024 * 1024;
   if (bytes.byteLength > maxDirectPdfBytes) {
@@ -1176,7 +1177,7 @@ export async function extractMenuDocument(
 
     if (needsVisionOcr && pageTexts.length <= 40) {
       // 1) Primary: AI Vision extraction (handles Canva/scanned/multi-column Arabic & English PDFs).
-      if (process.env.GEMINI_API_KEY?.trim()) {
+      if (isGeminiConfigured()) {
         try {
           const vision = await extractMenuWithGemini(bytes, currency);
           if (vision && vision.candidates.length > 0) {

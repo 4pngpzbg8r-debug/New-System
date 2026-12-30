@@ -3,6 +3,7 @@
 // Every process.env read stays inside a function body for lazy worker init.
 import crypto from "node:crypto";
 import { isDatabaseConfigured } from "./db.server";
+import { getSupabasePublishableKey, getSupabaseUrl } from "./supabase.server";
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 1000;
@@ -200,8 +201,16 @@ export function serializeCookie(
 }
 
 export function getAppUrl(): string {
-  const raw = process.env["APP_URL"]?.trim() || "http://localhost:3000";
-  return raw.replace(/\/+$/, "");
+  const raw = process.env["APP_URL"]?.trim();
+  if (raw && /^https?:\/\//i.test(raw)) {
+    try {
+      new URL(raw);
+      return raw.replace(/\/+$/, "");
+    } catch {
+      /* fallback below */
+    }
+  }
+  return "http://localhost:3000";
 }
 
 export function getExpectedOrigin(request?: Request): string {
@@ -376,6 +385,11 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
           if (msg.type === "OAUTH_AUTH_SUCCESS") {
             window.close();
           }
+        } else if (msg.type === "OAUTH_AUTH_SUCCESS") {
+          window.close();
+          window.setTimeout(function () {
+            window.location.href = "/?oauth=google_complete";
+          }, 300);
         } else {
           window.location.href = "/";
         }
@@ -390,11 +404,11 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
 // ---------------------------------------------------------------------------
 
 async function isSupabaseGoogleEnabled(): Promise<boolean> {
-  const url = process.env["SUPABASE_URL"]?.trim();
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim();
+  const url = getSupabaseUrl();
+  const key = getSupabasePublishableKey();
   if (!url || !key) return false;
   try {
-    const res = await fetch(`${url.replace(/\/+$/, "")}/auth/v1/settings`, {
+    const res = await fetch(`${url}/auth/v1/settings`, {
       headers: { apikey: key },
     });
     if (!res.ok) return false;
@@ -447,9 +461,15 @@ export async function handleGoogleOAuthUrlRequest(): Promise<Response> {
     return Response.json({ mode: "supabase" });
   }
 
+  const missingSecrets = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
+  if (!isDatabaseConfigured()) {
+    missingSecrets.push("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY");
+  }
+
   return Response.json({
     mode: "unconfigured",
     redirectUri,
+    missingSecrets,
     message:
       "Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in AI Studio Settings > Secrets, or sign in with your PLAYPAUSE username and password.",
   });
@@ -484,7 +504,7 @@ async function resolveAndMintSessionForGoogleEmail(
 
   // Real Supabase DB mode: Google OAuth authenticates identity only; access still
   // requires an active app_users record and authoritative user_roles assignment.
-  const { first } = await import("./db.server");
+  const { first, rows } = await import("./db.server");
   const { getSupabaseAdmin, createOpaqueKeyFetch } = await import("./supabase.server");
   const { createClient } = await import("@supabase/supabase-js");
 
@@ -501,11 +521,10 @@ async function resolveAndMintSessionForGoogleEmail(
     [normalized, normalized],
   );
 
-  // Also check if the owner's Supabase Auth metadata full_name matches the Google email
-  // (e.g., owner created with synthetic email waelyoussef@users.playpause.app and
-  // full_name = waelyoussef.com@gmail.com).
+  // Also check Supabase Auth metadata (e.g., owner created with synthetic email
+  // waelyoussef@users.playpause.app and user_metadata.full_name = waelyoussef.com@gmail.com).
   if (!matched) {
-    const owner = await first<{
+    const candidates = await rows<{
       id: string;
       email: string | null;
       active: boolean;
@@ -513,16 +532,25 @@ async function resolveAndMintSessionForGoogleEmail(
     }>(
       "SELECT u.id, u.email, u.active, r.role::text AS user_role" +
         " FROM app_users u INNER JOIN user_roles r ON r.user_id = u.id" +
-        " WHERE u.active = TRUE AND u.is_owner = TRUE LIMIT 1",
+        " WHERE u.active = TRUE ORDER BY u.is_owner DESC LIMIT 50",
     );
-    if (owner?.id) {
-      const admin = getSupabaseAdmin();
-      const authUser = await admin.auth.admin.getUserById(owner.id).catch(() => null);
-      const metaFullName = String(authUser?.data?.user?.user_metadata?.full_name || "")
-        .trim()
-        .toLowerCase();
-      if (metaFullName === normalized) {
-        matched = owner;
+    const admin = getSupabaseAdmin();
+    for (const candidate of candidates) {
+      const authUser = await admin.auth.admin.getUserById(candidate.id).catch(() => null);
+      const userRec = authUser?.data?.user;
+      if (!userRec) continue;
+      const meta = userRec.user_metadata as Record<string, unknown> | undefined;
+      const emails = [
+        userRec.email,
+        meta?.["full_name"],
+        meta?.["email"],
+        meta?.["google_email"],
+      ]
+        .map((v) => String(v || "").trim().toLowerCase())
+        .filter(Boolean);
+      if (emails.includes(normalized)) {
+        matched = candidate;
+        break;
       }
     }
   }
@@ -544,8 +572,12 @@ async function resolveAndMintSessionForGoogleEmail(
     return { ok: false, error: "Could not establish PLAYPAUSE session for this account." };
   }
 
-  const pubKey = process.env["SUPABASE_PUBLISHABLE_KEY"]!;
-  const pubClient = createClient(process.env["SUPABASE_URL"]!, pubKey, {
+  const supabaseUrl = getSupabaseUrl();
+  const pubKey = getSupabasePublishableKey();
+  if (!supabaseUrl || !pubKey) {
+    return { ok: false, error: "Supabase public authentication settings are missing on the server." };
+  }
+  const pubClient = createClient(supabaseUrl, pubKey, {
     global: { fetch: createOpaqueKeyFetch(pubKey) },
     auth: { persistSession: false, autoRefreshToken: false },
   });
