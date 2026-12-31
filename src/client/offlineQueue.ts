@@ -28,8 +28,15 @@ const queueListeners = new Set<QueueListener>();
 let flushInFlight: Promise<{ flushed: number; remaining: number; droppedConflicts: number }> | null =
   null;
 let sharedBroadcastChannel: BroadcastChannel | null = null;
+let remoteSyncBroadcaster: ((signal: SyncSignal) => void) | null = null;
 const tabId =
   globalThis.crypto?.randomUUID?.() || `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export function registerRemoteSyncBroadcaster(
+  broadcaster: ((signal: SyncSignal) => void) | null,
+): void {
+  remoteSyncBroadcaster = broadcaster;
+}
 
 function getBroadcastChannel(): BroadcastChannel | null {
   if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return null;
@@ -43,15 +50,23 @@ function getBroadcastChannel(): BroadcastChannel | null {
   return sharedBroadcastChannel;
 }
 
-/** Notify other open tabs on the same device immediately after a server mutation succeeds. */
+/** Notify other open tabs and connected devices immediately after a server mutation succeeds. */
 export function broadcastSyncSignal(reason = "mutation") {
+  const msg: SyncSignal = { source: tabId, reason, at: Date.now() };
   const ch = getBroadcastChannel();
-  if (!ch) return;
-  try {
-    const msg: SyncSignal = { source: tabId, reason, at: Date.now() };
-    ch.postMessage(msg);
-  } catch {
-    /* ignore closed channel errors */
+  if (ch) {
+    try {
+      ch.postMessage(msg);
+    } catch {
+      /* ignore closed channel errors */
+    }
+  }
+  if (remoteSyncBroadcaster) {
+    try {
+      remoteSyncBroadcaster(msg);
+    } catch {
+      /* ignore detached realtime broadcast errors */
+    }
   }
 }
 

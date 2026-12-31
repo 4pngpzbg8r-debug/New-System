@@ -147,34 +147,6 @@ export async function signInWithUsername(login: string, password: string) {
   return applyAuthTokens(tokens);
 }
 
-export type GoogleOAuthUrlResponse =
-  | { mode: "supabase"; redirectUri?: string }
-  | { mode: "oauth_popup"; url: string; redirectUri: string }
-  | {
-      mode: "unconfigured";
-      redirectUri?: string;
-      missingSecrets?: string[];
-      message?: string;
-    };
-
-export async function requestGoogleOAuthUrl(): Promise<GoogleOAuthUrlResponse> {
-  const response = await fetch("/api/public/auth/google/url", {
-    method: "GET",
-    credentials: "include",
-    cache: "no-store",
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload?.message || "Failed to initiate Google Sign-In.");
-  }
-  return payload as GoogleOAuthUrlResponse;
-}
-
-export async function completeGoogleOAuthSession(): Promise<"supabase" | "standalone"> {
-  const tokens = await postJson("/api/public/auth/google/session", {});
-  return applyAuthTokens(tokens);
-}
-
 export async function setupOwnerAccount(username: string, displayName: string, password: string) {
   await postJson("/api/public/auth/setup-owner", { username, displayName, password });
   await signInWithUsername(username, password);

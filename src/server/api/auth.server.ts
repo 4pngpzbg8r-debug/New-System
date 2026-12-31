@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { withTransaction } from "../db.server";
 import { readJson, requireUser, resolveAuthorizedAppUser, writeAudit } from "../http.server";
-import {
-  handleGoogleOAuthSessionExchange,
-  handleGoogleOAuthUrlRequest,
-} from "../oauth.server";
 import { getSupabasePublishableKey, getSupabaseUrl } from "../supabase.server";
 import type { ApiRoute } from "./router.server";
 
@@ -311,16 +307,6 @@ export const routes: ApiRoute[] = [
       await execute("UPDATE app_state SET setup_complete = TRUE WHERE id = 1");
       return Response.json({ ok: true }, { status: 201 });
     },
-  },
-  {
-    method: "GET",
-    pattern: "/api/auth/google/url",
-    handler: async () => handleGoogleOAuthUrlRequest(),
-  },
-  {
-    method: "POST",
-    pattern: "/api/auth/google/session",
-    handler: async ({ request }) => handleGoogleOAuthSessionExchange(request),
   },
   {
     method: "GET",

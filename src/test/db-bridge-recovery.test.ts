@@ -137,6 +137,49 @@ describe("Supabase RPC env loader and pp_exec_sql recovery", () => {
     });
   });
 
+  it("includes canonical Supabase project ref hint when a mismatched project returns PGRST202", async () => {
+    const { rows } = await import("../server/db.server");
+    process.chdir(tempDir); // No .env file here — simulates published runtime secrets mismatch.
+    process.env["SUPABASE_URL"] = "https://other-project.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_wrong_project";
+    process.env["PLAYPAUSE_DB_MODE"] = "rpc";
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          code: "PGRST202",
+          message: "Could not find the function public.pp_exec_sql(query) in the schema cache",
+        }),
+        { status: 404, headers: { "content-type": "application/json" } },
+      ),
+    ) as typeof fetch;
+
+    await expect(rows("SELECT 1 AS ok")).rejects.toMatchObject({
+      status: 503,
+      code: "database_unavailable",
+      message: expect.stringContaining("brkodpiammcjwqsmfmuf.supabase.co"),
+    });
+  });
+
+  it("supports SUPABASE_SECRET_KEY as an alias for SUPABASE_SERVICE_ROLE_KEY", async () => {
+    const { getSupabaseServiceRoleKey, isSupabaseConfigured } = await import(
+      "../server/supabase.server"
+    );
+    const { getDatabaseStatus } = await import("../server/db.server");
+    delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+    process.env["SUPABASE_URL"] = "https://brkodpiammcjwqsmfmuf.supabase.co";
+    process.env["SUPABASE_SECRET_KEY"] = "sb_secret_alias_test";
+    process.env["PLAYPAUSE_DB_MODE"] = "rpc";
+
+    expect(getSupabaseServiceRoleKey()).toBe("sb_secret_alias_test");
+    expect(isSupabaseConfigured()).toBe(true);
+    expect(getDatabaseStatus()).toMatchObject({
+      configured: true,
+      mode: "rpc",
+      hasServiceKey: true,
+    });
+  });
+
   it("recovers inside db bridge when PGRST202 hits at runtime and .env is healthy", async () => {
     const { rows } = await import("../server/db.server");
     writeFileSync(

@@ -367,10 +367,6 @@ export function PlayPauseAiWidget({
         return;
       }
 
-      if (result.provider === "google_cloud") {
-        logBackendStatus("info", "تم تشغيل رد Dr.Solly عبر المسار الاحتياطي Google Cloud.");
-      }
-
       setMissingKey(false);
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,

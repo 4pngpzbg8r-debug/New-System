@@ -42,7 +42,6 @@ interface LoginViewProps {
   setLocalPassword: (value: string) => void;
   signupSent: boolean;
   onSignIn: (event: FormEvent) => Promise<void>;
-  onSignInWithGoogle?: () => Promise<void>;
   onSignUp: (event: FormEvent) => Promise<void>;
   onLogout: () => Promise<void>;
   onIdentityLoaded: () => Promise<void>;
@@ -67,7 +66,6 @@ export function LoginView({
   setLocalPassword,
   signupSent,
   onSignIn,
-  onSignInWithGoogle,
   onSignUp,
   onLogout,
   notify,
@@ -482,69 +480,6 @@ export function LoginView({
                 <ArrowRight size={16} />
               </button>
             </form>
-
-            {onSignInWithGoogle && (
-              <>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    fontSize: 11,
-                    color: muted,
-                    margin: "2px 0",
-                  }}
-                >
-                  <span style={{ flex: 1, height: 1, background: line }} />
-                  <span>{isAr ? "أو" : "or"}</span>
-                  <span style={{ flex: 1, height: 1, background: line }} />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    bumpPulse(1.4);
-                    void onSignInWithGoogle();
-                  }}
-                  style={{
-                    minHeight: 48,
-                    borderRadius: 16,
-                    border: `1px solid ${line}`,
-                    background: inputBg,
-                    color: ink,
-                    fontWeight: 600,
-                    fontSize: 14,
-                    cursor: busy ? "wait" : "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 10,
-                    transition: "background 0.2s ease, transform 0.2s ease",
-                  }}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.14H1.03v3.14C3.04 21.17 7.19 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.03 14.03a7.17 7.17 0 0 1 0-4.06V6.83H1.03a12.01 12.01 0 0 0 0 10.34l4-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.83c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.04 2.83 1.03 6.83l4 3.14C6.01 7.02 8.76 4.83 12 4.83Z"
-                    />
-                  </svg>
-                  <span>{isAr ? "المتابعة باستخدام Google" : "Continue with Google"}</span>
-                </button>
-              </>
-            )}
 
             {authError && (
               <Alert kind="error" dir="auto">

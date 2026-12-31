@@ -9,6 +9,8 @@ const SUPABASE_BUNDLE_KEYS = new Set([
   "SUPABASE_PUBLISHABLE_KEY",
   "SUPABASE_ANON_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_SECRET_KEY",
+  "SUPABASE_JWKS_URL",
   "SUPABASE_DB_URL",
   "VITE_SUPABASE_URL",
   "VITE_SUPABASE_PROJECT_ID",
@@ -91,6 +93,45 @@ async function resetCachedSupabaseClients(): Promise<void> {
   resetSupabaseServerClientCache();
 }
 
+async function candidateBaseDirs(): Promise<string[]> {
+  const [{ dirname, resolve }, { fileURLToPath }] = await Promise.all([
+    import("node:path"),
+    import("node:url"),
+  ]);
+  const dirs = new Set<string>([process.cwd()]);
+  try {
+    let current = dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 4; i++) {
+      dirs.add(current);
+      const parent = resolve(current, "..");
+      if (parent === current) break;
+      current = parent;
+    }
+  } catch {
+    /* ignore in runtimes without file URLs */
+  }
+  return [...dirs];
+}
+
+export async function readExpectedSupabaseProjectId(): Promise<string | null> {
+  try {
+    const [{ existsSync, readFileSync }, { resolve }] = await Promise.all([
+      import("node:fs"),
+      import("node:path"),
+    ]);
+    for (const dir of await candidateBaseDirs()) {
+      const cfgPath = resolve(dir, "supabase", "config.toml");
+      if (!existsSync(cfgPath)) continue;
+      const content = readFileSync(cfgPath, "utf8");
+      const match = content.match(/^\s*project_id\s*=\s*"([a-z0-9-]+)"/im);
+      if (match?.[1]) return match[1].trim();
+    }
+  } catch {
+    /* ignore missing config */
+  }
+  return null;
+}
+
 async function readLocalEnvFile(): Promise<Record<string, string | undefined> | null> {
   try {
     const [{ existsSync, readFileSync }, { resolve }, { parseEnv }] = await Promise.all([
@@ -98,9 +139,12 @@ async function readLocalEnvFile(): Promise<Record<string, string | undefined> | 
       import("node:path"),
       import("node:util"),
     ]);
-    const envFile = resolve(process.cwd(), ".env");
-    if (!existsSync(envFile)) return null;
-    return parseEnv(readFileSync(envFile, "utf8"));
+    for (const dir of await candidateBaseDirs()) {
+      const envFile = resolve(dir, ".env");
+      if (!existsSync(envFile)) continue;
+      return parseEnv(readFileSync(envFile, "utf8"));
+    }
+    return null;
   } catch {
     return null;
   }
@@ -168,10 +212,12 @@ async function runEnsureLocalEnvLoaded(): Promise<void> {
   }
 
   const runtimeUrl = process.env["SUPABASE_URL"]?.trim();
-  const runtimeServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const runtimeServiceKey =
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || process.env["SUPABASE_SECRET_KEY"]?.trim();
   const runtimeHasCompleteSupabase = Boolean(runtimeUrl && runtimeServiceKey);
   const fileUrl = parsed["SUPABASE_URL"]?.trim();
-  const fileServiceKey = parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const fileServiceKey =
+    parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim();
   const fileHasCompleteSupabase = Boolean(fileUrl && fileServiceKey);
 
   let useFileSupabaseBundle = !runtimeHasCompleteSupabase && fileHasCompleteSupabase;
@@ -245,9 +291,11 @@ export async function tryRecoverLocalSupabaseEnv(
   if (!parsed) return false;
 
   const runtimeUrl = process.env["SUPABASE_URL"]?.trim();
-  const runtimeServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const runtimeServiceKey =
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || process.env["SUPABASE_SECRET_KEY"]?.trim();
   const fileUrl = parsed["SUPABASE_URL"]?.trim();
-  const fileServiceKey = parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const fileServiceKey =
+    parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim();
   if (!fileUrl || !fileServiceKey) return false;
   if (runtimeUrl === fileUrl && runtimeServiceKey === fileServiceKey) return false;
 

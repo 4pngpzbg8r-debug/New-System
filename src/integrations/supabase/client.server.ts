@@ -3,7 +3,11 @@
 // Use this for admin operations in server functions and server routes only.
 // For user-authenticated queries (with RLS), use the auth middleware instead.
 import { createClient } from "@supabase/supabase-js";
-import { createOpaqueKeyFetch, getSupabaseUrl } from "@/server/supabase.server";
+import {
+  createOpaqueKeyFetch,
+  getSupabaseServiceRoleKey,
+  getSupabaseUrl,
+} from "@/server/supabase.server";
 import type { Database } from "./types";
 
 function createMockSupabaseAdminClient() {
@@ -33,7 +37,7 @@ function createMockSupabaseAdminClient() {
 
 function createSupabaseAdminClient() {
   const SUPABASE_URL = getSupabaseUrl();
-  const SUPABASE_SERVICE_ROLE_KEY = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const SUPABASE_SERVICE_ROLE_KEY = getSupabaseServiceRoleKey();
 
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     console.warn("[AI Studio] Supabase server env vars not configured — using mock admin client.");

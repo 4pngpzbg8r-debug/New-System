@@ -840,6 +840,8 @@ grant all on all tables in schema public to service_role;
 grant all on all tables in schema public to postgres;
 grant all on all sequences in schema public to postgres, service_role;
 grant all on all functions in schema public to postgres;
+grant select on public.cafe_floor_layout_meta, public.pp_approval_requests, public.pp_kitchen_print_events to authenticated;
+revoke truncate, references, trigger on all tables in schema public from anon, authenticated;
 alter default privileges in schema public grant all on tables to postgres;
 alter default privileges in schema public grant all on sequences to postgres;
 
@@ -999,6 +1001,22 @@ begin
       to authenticated
       using (public.pp_has_any_role(array['management','cafe_cashier']));
   end if;
+
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pp_ai_conversations' and policyname = 'pp_ai_conversations_self_read') then
+    create policy pp_ai_conversations_self_read
+      on public.pp_ai_conversations
+      for select
+      to authenticated
+      using (user_id = auth.uid());
+  end if;
+
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pp_ai_preferences' and policyname = 'pp_ai_preferences_self_read') then
+    create policy pp_ai_preferences_self_read
+      on public.pp_ai_preferences
+      for select
+      to authenticated
+      using (user_id = auth.uid());
+  end if;
 end
 $$;
 
@@ -1006,6 +1024,10 @@ $$;
 
 alter table public.kids_tickets replica identity full;
 alter table public.cafe_orders replica identity full;
+alter table public.cafe_tables replica identity full;
+alter table public.shifts replica identity full;
+alter table public.payments replica identity full;
+alter table public.team_messages replica identity full;
 
 do $$
 declare

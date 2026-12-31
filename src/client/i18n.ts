@@ -374,8 +374,6 @@ const extraWords: Record<Language, Record<string, string>> = {
     forgotCopy: "أدخل بريدك الإلكتروني وسنرسل رابط إعادة تعيين كلمة المرور.",
     ownerSetupCopy:
       "أنشئ حساب المالك الأول باسم مستخدم وكلمة مرور تختارهما. استخدمهما بعد ذلك لتسجيل الدخول.",
-    googleOAuthUnavailable:
-      "تسجيل الدخول عبر Google غير مُعدّ لهذا النظام. استخدم اسم المستخدم وكلمة المرور.",
     management: "الإدارة",
     amount: "المبلغ",
     base: "السعر الأساسي",
@@ -531,8 +529,6 @@ const extraWords: Record<Language, Record<string, string>> = {
     forgotCopy: "Enter your email and we will send a password reset link.",
     ownerSetupCopy:
       "Create the first owner account with a username and password you choose. Use these credentials to sign in.",
-    googleOAuthUnavailable:
-      "Google sign-in is not configured. Use your PLAYPAUSE username and password.",
     management: "Management",
     amount: "Amount",
     base: "Base price",

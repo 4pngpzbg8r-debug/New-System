@@ -162,6 +162,11 @@ function buildRealSupabaseClient(url: string, publishableKey: string) {
       persistSession: true,
       autoRefreshToken: true,
     },
+    realtime: {
+      params: {
+        eventsPerSecond: 10,
+      },
+    },
   });
 }
 

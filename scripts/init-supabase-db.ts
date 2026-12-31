@@ -12,7 +12,11 @@
  */
 import { ensureLocalEnvLoaded } from "../src/server/env-loader.server";
 import { ensureSupabaseSchemaInitialized } from "../src/server/schema-init.server";
-import { getSupabaseAdmin, getSupabaseUrl } from "../src/server/supabase.server";
+import {
+  getSupabaseAdmin,
+  getSupabaseServiceRoleKey,
+  getSupabaseUrl,
+} from "../src/server/supabase.server";
 import { execute, first } from "../src/server/db.server";
 
 async function ensureAuthAccount(opts: {
@@ -124,7 +128,7 @@ async function main() {
   const ownerPassword = process.env["PLAYPAUSE_OWNER_PASSWORD"]?.trim();
   const adminPassword = process.env["PLAYPAUSE_ADMIN_PASSWORD"]?.trim();
 
-  if (ownerPassword && sbUrl && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
+  if (ownerPassword && sbUrl && getSupabaseServiceRoleKey()) {
     await ensureAuthAccount({
       username: process.env["PLAYPAUSE_OWNER_USERNAME"]?.trim() || "waelyoussef",
       displayName: process.env["PLAYPAUSE_OWNER_NAME"]?.trim() || "Wael Youssef",
@@ -135,7 +139,7 @@ async function main() {
     });
   }
 
-  if (adminPassword && sbUrl && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
+  if (adminPassword && sbUrl && getSupabaseServiceRoleKey()) {
     await ensureAuthAccount({
       username: process.env["PLAYPAUSE_ADMIN_USERNAME"]?.trim() || "waelyoussef",
       displayName: process.env["PLAYPAUSE_ADMIN_NAME"]?.trim() || "Wael Youssef",

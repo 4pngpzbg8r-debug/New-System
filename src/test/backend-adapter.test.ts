@@ -21,7 +21,7 @@ import {
   withBackendFallback,
 } from "../client/backendAdapter.js";
 
-describe("backendAdapter (Supabase primary, Google Cloud secondary fallback)", () => {
+describe("backendAdapter (single Supabase server)", () => {
   beforeEach(() => {
     mockInvoke.mockReset();
     mockIsConfigured.mockReturnValue(true);
@@ -48,7 +48,7 @@ describe("backendAdapter (Supabase primary, Google Cloud secondary fallback)", (
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("falls back to secondary Google Cloud endpoint only when Supabase hits failure or quota error", async () => {
+  it("retries via same-origin Supabase-backed server route when dr-solly hits failure or quota error", async () => {
     mockInvoke.mockResolvedValueOnce({
       data: null,
       error: {
@@ -72,7 +72,7 @@ describe("backendAdapter (Supabase primary, Google Cloud secondary fallback)", (
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(res.ok).toBe(true);
-    expect(res.provider).toBe("google_cloud");
+    expect(res.provider).toBe("supabase");
     expect(res.data?.reply).toBe("رد احتياطي من الخادم");
   });
 
@@ -159,6 +159,6 @@ describe("backendAdapter (Supabase primary, Google Cloud secondary fallback)", (
       },
       fallback: async () => "backup",
     });
-    expect(out).toEqual({ data: "backup", provider: "google_cloud" });
+    expect(out).toEqual({ data: "backup", provider: "supabase" });
   });
 });

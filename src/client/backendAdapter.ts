@@ -1,13 +1,9 @@
 /**
- * PLAYPAUSE OS — Backend Provider Adapter (Supabase Primary, Google Cloud Secondary)
+ * PLAYPAUSE OS — Backend Adapter (Single Server: Supabase)
  *
- * Architecture:
- * 1. Primary: Supabase (`supabase-js` client for Auth/DB/Storage + Edge Function `dr-solly`
- *    using `GEMINI_API_KEY` from Supabase Secrets).
- * 2. Secondary fallback: Google Cloud Run / server `/api/public/*` endpoints strictly when
- *    Supabase fails or hits a transient/quota error and a fallback endpoint is available.
- *    If Google Cloud is unreachable, out of quota, or lacks billing permissions, failures
- *    never crash or block the app.
+ * All Auth, Database, Storage, Realtime, and Edge Function (`dr-solly`) calls
+ * run strictly against the single configured Supabase project. No external
+ * secondary Google Cloud Run server is used.
  *
  * Dev/debug Arabic status logs only emit in dev mode or when
  * `localStorage.getItem("pp_debug_backend") === "true"`.
@@ -19,7 +15,7 @@ import {
   supabase,
 } from "@/integrations/supabase/client";
 
-export type BackendProvider = "supabase" | "google_cloud" | "none";
+export type BackendProvider = "supabase" | "none";
 
 export interface EdgeFunctionPayload {
   error?: string;
@@ -175,7 +171,8 @@ export function shouldFallbackToSecondary(error: unknown, status?: number): bool
 }
 
 /**
- * Generic Supabase-first provider adapter with optional secondary fallback.
+ * Executes an operation against the single Supabase backend, optionally falling
+ * back to a same-origin Supabase-backed server route when allowed.
  */
 export async function withBackendFallback<T>(options: {
   labelAr: string;
@@ -195,17 +192,17 @@ export async function withBackendFallback<T>(options: {
     }
     logBackendStatus(
       "warn",
-      `تعذّر الاتصال بخدمة Supabase (${options.labelAr}) — جاري التحويل للاحتياطي Google Cloud.`,
+      `تعذّر الاتصال المباشر بوظيفة Supabase (${options.labelAr}) — جاري إعادة المحاولة عبر خادم نفس التطبيق المتصل بنفس مشروع Supabase.`,
       primaryErr,
     );
     try {
       const data = await options.fallback();
-      logBackendStatus("info", `تم تنفيذ (${options.labelAr}) عبر المسار الاحتياطي بنجاح.`);
-      return { data, provider: "google_cloud" };
+      logBackendStatus("info", `تم تنفيذ (${options.labelAr}) عبر خادم Supabase الموحد بنجاح.`);
+      return { data, provider: "supabase" };
     } catch (fallbackErr) {
       logBackendStatus(
         "warn",
-        `المسار الاحتياطي Google Cloud غير متاح لـ (${options.labelAr}) — لم يتم إيقاف التطبيق.`,
+        `تعذّر إتمام (${options.labelAr}) عبر Supabase — لم يتم إيقاف التطبيق.`,
         fallbackErr,
       );
       throw primaryErr;
@@ -258,24 +255,13 @@ export async function parseEdgeFunctionError(
   return { message: fallbackMessage, isMissingKey: false };
 }
 
-function getSecondaryAiBaseUrl(): string {
-  try {
-    const raw = import.meta.env["VITE_FALLBACK_AI_URL"]?.trim();
-    if (raw && /^https?:\/\//i.test(raw)) {
-      return raw.replace(/\/+$/, "");
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
-
-async function callSecondaryDrSollyEndpoint<T extends EdgeFunctionPayload>(
+async function callSameOriginAiEndpoint<T extends EdgeFunctionPayload>(
   fallbackPath: string,
   payload: Record<string, unknown>,
 ): Promise<T | null> {
-  const baseUrl = getSecondaryAiBaseUrl();
-  const target = baseUrl ? `${baseUrl}${fallbackPath}` : fallbackPath;
+  if (!fallbackPath.startsWith("/") || fallbackPath.startsWith("//") || fallbackPath.includes("://")) {
+    return null;
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
 
   try {
@@ -287,16 +273,16 @@ async function callSecondaryDrSollyEndpoint<T extends EdgeFunctionPayload>(
   }
 
   try {
-    const res = await fetch(target, {
+    const res = await fetch(fallbackPath, {
       method: "POST",
       headers,
-      credentials: baseUrl ? "omit" : "include",
+      credentials: "include",
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
       logBackendStatus(
         "warn",
-        `المسار الاحتياطي Google Cloud للذكاء الاصطناعي أعاد خطأ (${res.status}).`,
+        `تعذّر تنفيذ طلب Dr.Solly عبر مسار الخادم الموحد (${res.status}).`,
       );
       return null;
     }
@@ -306,7 +292,7 @@ async function callSecondaryDrSollyEndpoint<T extends EdgeFunctionPayload>(
   } catch (err) {
     logBackendStatus(
       "warn",
-      "تعذّر الوصول إلى المسار الاحتياطي Google Cloud — النظام مستمر بشكل طبيعي.",
+      "تعذّر الوصول إلى مسار الذكاء الاصطناعي على الخادم الموحد — النظام مستمر بشكل طبيعي.",
       err,
     );
     return null;
@@ -314,9 +300,9 @@ async function callSecondaryDrSollyEndpoint<T extends EdgeFunctionPayload>(
 }
 
 /**
- * Invokes Dr.Solly with Supabase Edge Function `dr-solly` as PRIMARY,
- * and falls back to the Google Cloud / server endpoint ONLY if Supabase fails
- * or hits quota/availability errors.
+ * Invokes Dr.Solly via the single Supabase Edge Function `dr-solly`, with an
+ * optional same-origin `/api/public/ai/*` route served by the exact same
+ * Supabase-backed application server.
  */
 export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunctionPayload>(options: {
   body: Record<string, unknown>;
@@ -373,7 +359,7 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
   } else {
     logBackendStatus(
       "warn",
-      "اتصال Supabase غير مضبوط بعد — محاولة المسار الاحتياطي إن وُجد.",
+      "اتصال Supabase غير مضبوط بعد.",
     );
     primaryError = {
       message: options.fallbackErrorMessage,
@@ -382,29 +368,32 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
     };
   }
 
-  // Secondary fallback strictly when explicitly allowed and Supabase failed/quota-errored.
+  // Only retry via the same-origin route when explicitly allowed and Edge Function is unreachable/rate-limited.
   // Never mask missing GEMINI_API_KEY during a lightweight `status` probe.
-  const canTrySecondary =
+  const canTrySameOrigin =
     Boolean(options.allowSecondaryFallback && options.fallbackPath) &&
     !primaryError.isMissingKey &&
     shouldFallbackToSecondary(primaryError.message, primaryError.status);
 
-  if (canTrySecondary && options.fallbackPath) {
+  if (canTrySameOrigin && options.fallbackPath) {
     logBackendStatus(
       "warn",
-      "فشل استدعاء Supabase Edge Function (dr-solly) — جاري تجربة المسار الاحتياطي Google Cloud.",
+      "فشل استدعاء Supabase Edge Function (dr-solly) — جاري المحاولة عبر مسار الخادم الموحد.",
       primaryError.message,
     );
-    const secondaryData = await callSecondaryDrSollyEndpoint<T>(
+    const sameOriginData = await callSameOriginAiEndpoint<T>(
       options.fallbackPath,
       options.fallbackPayload ?? options.body,
     );
-    if (secondaryData && (secondaryData.reply || secondaryData.transcript || secondaryData.configured)) {
-      logBackendStatus("info", "تم استلام رد Dr.Solly من المسار الاحتياطي Google Cloud بنجاح.");
+    if (
+      sameOriginData &&
+      (sameOriginData.reply || sameOriginData.transcript || sameOriginData.configured)
+    ) {
+      logBackendStatus("info", "تم استلام رد Dr.Solly عبر مسار الخادم الموحد بنجاح.");
       return {
         ok: true,
-        provider: "google_cloud",
-        data: secondaryData,
+        provider: "supabase",
+        data: sameOriginData,
         errorMessage: null,
         isMissingKey: false,
         status: 200,

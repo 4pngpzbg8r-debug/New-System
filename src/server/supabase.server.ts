@@ -139,8 +139,16 @@ export function getSupabasePublishableKey(): string | undefined {
   );
 }
 
+export function getSupabaseServiceRoleKey(): string | undefined {
+  return (
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
+    process.env["SUPABASE_SECRET_KEY"]?.trim() ||
+    undefined
+  );
+}
+
 export function isSupabaseConfigured(): boolean {
-  return Boolean(getSupabaseUrl() && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
+  return Boolean(getSupabaseUrl() && getSupabaseServiceRoleKey());
 }
 
 export function resetSupabaseAdminCache(): void {
@@ -150,7 +158,7 @@ export function resetSupabaseAdminCache(): void {
 export function getSupabaseAdmin(): SupabaseClient {
   if (cached) return cached;
   const url = getSupabaseUrl();
-  const key = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const key = getSupabaseServiceRoleKey();
   if (!url || !key) {
     console.warn("[AI Studio] Supabase admin env vars not set — returning mock admin client.");
     return {

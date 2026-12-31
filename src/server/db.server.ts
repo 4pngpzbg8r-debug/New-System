@@ -9,7 +9,7 @@
 //   statement there commits on its own; uniqueness rules in the database still
 //   guard against duplicates.
 import postgres from "postgres";
-import { getSupabaseUrl } from "./supabase.server";
+import { getSupabaseServiceRoleKey, getSupabaseUrl } from "./supabase.server";
 
 declare global {
   var __playpauseSql: postgres.Sql | undefined;
@@ -42,14 +42,14 @@ export interface DatabaseStatus {
 export function getMissingDatabaseEnvKeys(): string[] {
   const missing: string[] = [];
   if (!getSupabaseUrl()) missing.push("SUPABASE_URL");
-  if (!process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) missing.push("SUPABASE_SERVICE_ROLE_KEY");
+  if (!getSupabaseServiceRoleKey()) missing.push("SUPABASE_SERVICE_ROLE_KEY");
   return missing;
 }
 
 export function getDatabaseStatus(): DatabaseStatus {
   const hasDirectUrl = isPostgresConnectionString(process.env["SUPABASE_DB_URL"]);
   const hasSupabaseUrl = Boolean(getSupabaseUrl());
-  const hasServiceKey = Boolean(process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
+  const hasServiceKey = Boolean(getSupabaseServiceRoleKey());
   const explicitMode = process.env["PLAYPAUSE_DB_MODE"] || null;
   const useDirect = explicitMode !== "rpc" && hasDirectUrl;
   const useRpc = hasSupabaseUrl && hasServiceKey;
@@ -214,7 +214,7 @@ function inline(query: string, values: unknown[]): string {
 }
 
 function hasRpcFallback(): boolean {
-  return Boolean(getSupabaseUrl() && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
+  return Boolean(getSupabaseUrl() && getSupabaseServiceRoleKey());
 }
 
 async function bridge<T>(
@@ -224,7 +224,7 @@ async function bridge<T>(
   allowSchemaAutoInit = true,
 ): Promise<T[]> {
   const currentUrl = getSupabaseUrl();
-  if (!currentUrl || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
+  if (!currentUrl || !getSupabaseServiceRoleKey()) {
     warnMockDb();
     return [];
   }
@@ -275,7 +275,7 @@ async function bridge<T>(
       }
     }
 
-    const { getSanitizedHost } = await import("./env-loader.server");
+    const { getSanitizedHost, readExpectedSupabaseProjectId } = await import("./env-loader.server");
     const host = getSanitizedHost(currentUrl);
 
     if (isInvalidKey) {
@@ -287,9 +287,14 @@ async function bridge<T>(
       );
     }
     if (isMissingSchema) {
+      const expectedRef = await readExpectedSupabaseProjectId();
+      const expectedHint =
+        expectedRef && !host.startsWith(`${expectedRef}.`)
+          ? ` Expected single Supabase project: ${expectedRef}.supabase.co — update SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, VITE_SUPABASE_URL, and VITE_SUPABASE_PUBLISHABLE_KEY in Settings → Secrets.`
+          : "";
       throw Object.assign(
         new Error(
-          `Database schema is not initialized on ${host} (missing pp_exec_sql, code=${errCode || "unknown"}). Align SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY with the initialized project or run supabase/migrations/20261231000000_playpause_init.sql (includes drizzle/migrations/0004_pp_exec_sql_server_bridge.sql).`,
+          `Database schema is not initialized on ${host} (missing pp_exec_sql, code=${errCode || "unknown"}).${expectedHint} Align SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY with the initialized project or run supabase/migrations/20261231000000_playpause_init.sql (includes drizzle/migrations/0004_pp_exec_sql_server_bridge.sql).`,
         ),
         { status: 503, code: "database_unavailable" },
       );
