@@ -29,6 +29,8 @@ import { saveLocalMedia } from "@/server/api/storage.server";
 import { json, readJson } from "@/server/http.server";
 import {
   STANDALONE_SESSION_COOKIE,
+  handleGoogleOAuthSessionExchange,
+  handleGoogleOAuthUrlRequest,
   hashPassword,
   isAllowedRequestOrigin,
   parseCookies,
@@ -1150,6 +1152,14 @@ export async function handleMockApiRequest(
     return json({ ok: true }, 201);
   }
 
+  if (method === "GET" && path === "/api/auth/google/url") {
+    return handleGoogleOAuthUrlRequest();
+  }
+
+  if (method === "POST" && path === "/api/auth/google/session") {
+    return handleGoogleOAuthSessionExchange(request);
+  }
+
   if (method === "POST" && path === "/api/auth/login") {
     const body = await readJson(request);
     const login = String(body?.login || "")
@@ -1163,7 +1173,8 @@ export async function handleMockApiRequest(
         (u.username.toLowerCase() === login ||
           u.username.toLowerCase() === compactLogin ||
           u.email.toLowerCase() === login ||
-          u.display_name.toLowerCase() === login),
+          u.display_name.toLowerCase() === login ||
+          u.display_name.replace(/\s+/g, "").toLowerCase() === compactLogin),
     );
     const user = candidates.find((u) => verifyPassword(password, u.passwordHash));
     if (!user)

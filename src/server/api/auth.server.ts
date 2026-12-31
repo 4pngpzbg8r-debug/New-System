@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { withTransaction } from "../db.server";
 import { readJson, requireUser, resolveAuthorizedAppUser, writeAudit } from "../http.server";
+import {
+  handleGoogleOAuthSessionExchange,
+  handleGoogleOAuthUrlRequest,
+} from "../oauth.server";
 import { getSupabasePublishableKey, getSupabaseUrl } from "../supabase.server";
 import type { ApiRoute } from "./router.server";
 
@@ -27,6 +31,7 @@ const ownerSchema = z
     username: usernameRule,
     displayName: z.string().trim().min(1).max(191),
     password: z.string().min(8).max(128),
+    email: z.string().trim().email().max(254).optional(),
   })
   .strict();
 export const syntheticEmail = (username: string) => `${username.toLowerCase()}@users.playpause.app`;
@@ -88,7 +93,7 @@ export const routes: ApiRoute[] = [
       const { login, password } = parsed.data;
       const normalized = login.trim().toLowerCase();
       const compact = normalized.replace(/\s+/g, "");
-      const { first, rows } = await import("../db.server");
+      const { rows } = await import("../db.server");
 
       const candidateEmails: string[] = [];
       const addCandidate = (value: string | null | undefined) => {
@@ -100,32 +105,43 @@ export const routes: ApiRoute[] = [
 
       const matches = await rows<{ email: string | null }>(
         "SELECT email FROM app_users WHERE active = TRUE AND (" +
-          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(display_name) = ? OR lower(replace(display_name, ' ', '')) = ?" +
+          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(split_part(COALESCE(email, ''), '@', 1)) = ? OR lower(display_name) = ? OR lower(replace(display_name, ' ', '')) = ?" +
           ") ORDER BY is_owner DESC",
-        [normalized, compact, normalized, normalized, compact],
+        [normalized, compact, normalized, compact, normalized, compact],
       );
       for (const row of matches) {
         if (row.email) addCandidate(row.email);
       }
 
-      // If the user typed their linked contact/Google email (stored in owner auth
+      // If the user typed their linked contact/Google email (stored in management/owner auth
       // metadata while app_users uses a synthetic login email), resolve it too.
       if (normalized.includes("@")) {
-        const owner = await first<{ id: string; email: string | null }>(
-          "SELECT id, email FROM app_users WHERE active = TRUE AND is_owner = TRUE LIMIT 1",
+        const managers = await rows<{ id: string; email: string | null }>(
+          "SELECT u.id, u.email FROM app_users u INNER JOIN user_roles r ON r.user_id = u.id WHERE u.active = TRUE AND (u.is_owner = TRUE OR r.role = 'management') ORDER BY u.is_owner DESC LIMIT 20",
         );
-        if (owner?.id && owner.email) {
-          try {
-            const { getSupabaseAdmin } = await import("../supabase.server");
-            const ownerAuth = await getSupabaseAdmin().auth.admin.getUserById(owner.id);
-            const meta = ownerAuth.data?.user?.user_metadata as Record<string, unknown> | undefined;
-            const linked = [meta?.["full_name"], meta?.["email"], meta?.["google_email"]]
+        try {
+          const { getSupabaseAdmin } = await import("../supabase.server");
+          const admin = getSupabaseAdmin();
+          for (const mgr of managers) {
+            if (!mgr?.id) continue;
+            const authRec = await admin.auth.admin.getUserById(mgr.id).catch(() => null);
+            const userObj = authRec?.data?.user;
+            if (!userObj) continue;
+            const meta = userObj.user_metadata as Record<string, unknown> | undefined;
+            const linked = [
+              userObj.email,
+              meta?.["full_name"],
+              meta?.["email"],
+              meta?.["google_email"],
+            ]
               .map((v) => String(v || "").trim().toLowerCase())
               .filter(Boolean);
-            if (linked.includes(normalized)) addCandidate(owner.email);
-          } catch {
-            /* ignore metadata lookup errors */
+            if (linked.includes(normalized)) {
+              addCandidate(userObj.email || mgr.email);
+            }
           }
+        } catch {
+          /* ignore metadata lookup errors */
         }
         addCandidate(normalized);
       }
@@ -262,12 +278,18 @@ export const routes: ApiRoute[] = [
           { error: "setup_closed", message: "The owner account already exists." },
           { status: 409 },
         );
+      const ownerEmail = parsed.data.email?.toLowerCase();
+      const authEmail = ownerEmail || syntheticEmail(parsed.data.username);
       const { getSupabaseAdmin } = await import("../supabase.server");
       const created = await getSupabaseAdmin().auth.admin.createUser({
-        email: syntheticEmail(parsed.data.username),
+        email: authEmail,
         password: parsed.data.password,
         email_confirm: true,
-        user_metadata: { full_name: parsed.data.displayName },
+        user_metadata: {
+          full_name: parsed.data.displayName,
+          username: parsed.data.username,
+          ...(ownerEmail ? { google_email: ownerEmail } : {}),
+        },
       });
       if (created.error || !created.data.user)
         return Response.json(
@@ -278,11 +300,27 @@ export const routes: ApiRoute[] = [
           { status: 400 },
         );
       await execute(
-        "UPDATE app_users SET username = ?, display_name = ?, updated_at = clock_timestamp() WHERE id = ?",
-        [parsed.data.username, parsed.data.displayName, created.data.user.id],
+        "INSERT INTO app_users (id, email, username, display_name, role, active, is_owner) VALUES (?, ?, ?, ?, 'management', TRUE, TRUE) " +
+          "ON CONFLICT (id) DO UPDATE SET username = excluded.username, display_name = excluded.display_name, role = 'management', active = TRUE, is_owner = TRUE, updated_at = clock_timestamp()",
+        [created.data.user.id, authEmail, parsed.data.username, parsed.data.displayName],
       );
+      await execute(
+        "INSERT INTO user_roles (user_id, role) VALUES (?, 'management'::pp_role) ON CONFLICT (user_id, role) DO NOTHING",
+        [created.data.user.id],
+      );
+      await execute("UPDATE app_state SET setup_complete = TRUE WHERE id = 1");
       return Response.json({ ok: true }, { status: 201 });
     },
+  },
+  {
+    method: "GET",
+    pattern: "/api/auth/google/url",
+    handler: async () => handleGoogleOAuthUrlRequest(),
+  },
+  {
+    method: "POST",
+    pattern: "/api/auth/google/session",
+    handler: async ({ request }) => handleGoogleOAuthSessionExchange(request),
   },
   {
     method: "GET",

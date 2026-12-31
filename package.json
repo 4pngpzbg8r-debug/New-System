@@ -12,7 +12,8 @@
     "preview": "node .output/server/index.mjs",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:init": "tsx scripts/init-supabase-db.ts"
   },
   "overrides": {
     "rolldown": "1.2.1"

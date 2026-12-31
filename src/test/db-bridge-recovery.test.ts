@@ -174,4 +174,64 @@ describe("Supabase RPC env loader and pp_exec_sql recovery", () => {
     expect(result).toEqual([{ ok: 1 }]);
     expect(process.env["SUPABASE_URL"]).toBe("https://recovered.supabase.co");
   });
+
+  it("loads consolidated idempotent Supabase SQL containing pp_exec_sql and authoritative user_roles", async () => {
+    const { loadConsolidatedMigrationSql } = await import("../server/schema-init.server");
+    const sqlText = await loadConsolidatedMigrationSql();
+    expect(sqlText.toLowerCase()).toContain("create or replace function public.pp_exec_sql");
+    expect(sqlText.toLowerCase()).toContain("revoke all on function public.pp_exec_sql");
+    expect(sqlText.toLowerCase()).toContain("create table if not exists public.app_users");
+    expect(sqlText.toLowerCase()).toContain("create table if not exists public.user_roles");
+    expect(sqlText.toLowerCase()).toContain("create or replace function public.pp_is_active_user");
+    expect(sqlText.toLowerCase()).toContain("create or replace function public.pp_has_any_role");
+  });
+
+  it("falls back to HTTPS RPC bridge when direct postgres connection fails with CONNECT_TIMEOUT", async () => {
+    vi.resetModules();
+    const timeoutErr = Object.assign(new Error("connect CONNECT_TIMEOUT"), {
+      code: "CONNECT_TIMEOUT",
+    });
+    const fakeSql = Object.assign(
+      () => {
+        throw timeoutErr;
+      },
+      {
+        unsafe: vi.fn(async () => {
+          throw timeoutErr;
+        }),
+        begin: vi.fn(async () => {
+          throw timeoutErr;
+        }),
+      },
+    );
+    vi.doMock("postgres", () => ({
+      default: vi.fn(() => fakeSql),
+    }));
+
+    try {
+      process.env["SUPABASE_DB_URL"] = "postgresql://postgres:pass@db.example.supabase.co:5432/postgres";
+      process.env["PLAYPAUSE_DB_MODE"] = "direct";
+      process.env["SUPABASE_URL"] = "https://fallback.supabase.co";
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_fallback";
+
+      globalThis.fetch = vi.fn(async () =>
+        new Response(JSON.stringify([{ ok: 1 }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ) as typeof fetch;
+
+      const db = await import("../server/db.server");
+      const queryResult = await db.rows<{ ok: number }>("SELECT 1 AS ok");
+      expect(queryResult).toEqual([{ ok: 1 }]);
+
+      const txResult = await db.withTransaction(async (tx) => tx.first<{ ok: number }>("SELECT 1 AS ok"));
+      expect(txResult).toEqual({ ok: 1 });
+    } finally {
+      vi.doUnmock("postgres");
+      vi.resetModules();
+      delete (globalThis as Record<string, unknown>).__playpauseSql;
+      delete (globalThis as Record<string, unknown>).__playpauseDirectFallbackWarned;
+    }
+  });
 });

@@ -437,7 +437,7 @@ export async function handleGoogleOAuthUrlRequest(): Promise<Response> {
 
   // Primary: Supabase Auth Google OAuth (avoids Google Cloud OAuth/Run quota coupling)
   if (isDatabaseConfigured() && (await isSupabaseGoogleEnabled())) {
-    return Response.json({ mode: "supabase" });
+    return Response.json({ mode: "supabase", redirectUri });
   }
 
   // Secondary fallback: Google Cloud OAuth popup flow when configured
@@ -536,8 +536,10 @@ async function resolveAndMintSessionForGoogleEmail(
     [normalized, normalized],
   );
 
+  let authEmailForLink: string | null = matched?.email ?? null;
+
   // Also check Supabase Auth metadata (e.g., owner created with synthetic email
-  // waelyoussef@users.playpause.app and user_metadata.full_name = waelyoussef.com@gmail.com).
+  // waelyoussef@users.playpause.app and user_metadata.google_email = waelyoussef.com@gmail.com).
   if (!matched) {
     const candidates = await rows<{
       id: string;
@@ -565,12 +567,14 @@ async function resolveAndMintSessionForGoogleEmail(
         .filter(Boolean);
       if (emails.includes(normalized)) {
         matched = candidate;
+        authEmailForLink = userRec.email || candidate.email;
         break;
       }
     }
   }
 
-  if (!matched || !matched.email || !matched.user_role) {
+  const linkEmail = authEmailForLink || matched?.email;
+  if (!matched || !linkEmail || !matched.user_role) {
     return {
       ok: false,
       error: `Google account (${normalized}) is not assigned to an active PLAYPAUSE staff profile.`,
@@ -580,7 +584,7 @@ async function resolveAndMintSessionForGoogleEmail(
   const admin = getSupabaseAdmin();
   const linkRes = await admin.auth.admin.generateLink({
     type: "magiclink",
-    email: matched.email,
+    email: linkEmail,
   });
   const tokenHash = linkRes.data?.properties?.hashed_token;
   if (linkRes.error || !tokenHash) {

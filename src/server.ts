@@ -70,6 +70,13 @@ const app = {
     try {
       await ensureLocalEnvLoaded();
       const pathname = new URL(request.url).pathname;
+      if (
+        request.method.toUpperCase() === "GET" &&
+        (pathname === "/auth/callback" || pathname === "/auth/callback/")
+      ) {
+        const { handleGoogleOAuthCallback } = await import("./server/oauth.server");
+        return await handleGoogleOAuthCallback(request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(response, request);

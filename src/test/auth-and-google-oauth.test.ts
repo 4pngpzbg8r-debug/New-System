@@ -60,23 +60,25 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     expect(await getAccessToken()).toBe(token);
   });
 
-  it("authenticates standalone owner by username or email and sets HttpOnly session cookie", async () => {
-    const res = await handleMockApiRequest(
-      "POST",
-      "/api/auth/login",
-      new Request("http://localhost:3000/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ login: "waelyoussef.com@gmail.com", password: "TestPassword123" }),
-      }),
-    );
-    expect(res.status).toBe(200);
-    const payload = await res.json();
-    expect(payload.mode).toBe("standalone");
-    expect(payload.access_token).toMatch(/^pp1\./);
-    expect(res.headers.get("Set-Cookie")).toContain("playpause_session=");
-    expect(res.headers.get("Set-Cookie")).toContain("HttpOnly");
-    expect(res.headers.get("Set-Cookie")).toContain("SameSite=None");
+  it("authenticates standalone owner by username, spaced display name, or email and sets HttpOnly session cookie", async () => {
+    for (const loginVariant of ["waelyoussef.com@gmail.com", "WaelYoussef", "Wael Youssef"]) {
+      const res = await handleMockApiRequest(
+        "POST",
+        "/api/auth/login",
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ login: loginVariant, password: "TestPassword123" }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const payload = await res.json();
+      expect(payload.mode).toBe("standalone");
+      expect(payload.access_token).toMatch(/^pp1\./);
+      expect(res.headers.get("Set-Cookie")).toContain("playpause_session=");
+      expect(res.headers.get("Set-Cookie")).toContain("HttpOnly");
+      expect(res.headers.get("Set-Cookie")).toContain("SameSite=None");
+    }
 
     const badRes = await handleMockApiRequest(
       "POST",

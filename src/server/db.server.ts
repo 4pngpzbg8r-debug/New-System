@@ -14,6 +14,7 @@ import { getSupabaseUrl } from "./supabase.server";
 declare global {
   var __playpauseSql: postgres.Sql | undefined;
   var __playpauseDbWarned: boolean | undefined;
+  var __playpauseDirectFallbackWarned: boolean | undefined;
 }
 
 export function isPostgresConnectionString(value: string | undefined): boolean {
@@ -212,10 +213,15 @@ function inline(query: string, values: unknown[]): string {
   return query.replace(/\?/g, () => literal(values[index++]));
 }
 
+function hasRpcFallback(): boolean {
+  return Boolean(getSupabaseUrl() && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim());
+}
+
 async function bridge<T>(
   query: string,
   values: unknown[],
   allowEnvRecovery = true,
+  allowSchemaAutoInit = true,
 ): Promise<T[]> {
   const currentUrl = getSupabaseUrl();
   if (!currentUrl || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
@@ -247,7 +253,25 @@ async function bridge<T>(
         isInvalidKey ? "invalid_key" : "no_schema",
       );
       if (recovered) {
-        return bridge<T>(query, values, false);
+        return bridge<T>(query, values, false, allowSchemaAutoInit);
+      }
+    }
+
+    if (
+      allowSchemaAutoInit &&
+      isMissingSchema &&
+      isPostgresConnectionString(process.env["SUPABASE_DB_URL"])
+    ) {
+      const { ensureSupabaseSchemaInitialized } = await import("./schema-init.server");
+      const initialized = await ensureSupabaseSchemaInitialized(process.env["SUPABASE_DB_URL"]!);
+      if (initialized) {
+        try {
+          return await bridge<T>(query, values, false, false);
+        } catch {
+          // Give PostgREST schema cache a brief moment to process NOTIFY pgrst, 'reload schema'
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          return await bridge<T>(query, values, false, false);
+        }
       }
     }
 
@@ -265,7 +289,7 @@ async function bridge<T>(
     if (isMissingSchema) {
       throw Object.assign(
         new Error(
-          `Database schema is not initialized on ${host} (missing pp_exec_sql, code=${errCode || "unknown"}). Align SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY with the initialized project or run drizzle/migrations/0004_pp_exec_sql_server_bridge.sql.`,
+          `Database schema is not initialized on ${host} (missing pp_exec_sql, code=${errCode || "unknown"}). Align SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY with the initialized project or run supabase/migrations/20261231000000_playpause_init.sql (includes drizzle/migrations/0004_pp_exec_sql_server_bridge.sql).`,
         ),
         { status: 503, code: "database_unavailable" },
       );
@@ -289,12 +313,11 @@ async function bridge<T>(
   return (Array.isArray(data) ? data : []) as T[];
 }
 
-function mapDirectDbError(err: unknown): unknown {
-  const errObj = err as { code?: string; message?: string; status?: number } | null;
-  if (errObj?.status) return err;
+function isDirectConnectionError(err: unknown): boolean {
+  const errObj = err as { code?: string; message?: string } | null;
   const code = String(errObj?.code || "").toUpperCase();
   const message = String(errObj?.message || "");
-  if (
+  return (
     code === "CONNECT_TIMEOUT" ||
     code === "ECONNREFUSED" ||
     code === "ECONNRESET" ||
@@ -303,7 +326,13 @@ function mapDirectDbError(err: unknown): unknown {
     code === "EAI_AGAIN" ||
     code === "EPIPE" ||
     /CONNECT_TIMEOUT|ECONNREFUSED|ETIMEDOUT|ENOTFOUND/i.test(message)
-  ) {
+  );
+}
+
+function mapDirectDbError(err: unknown): unknown {
+  const errObj = err as { status?: number } | null;
+  if (errObj?.status) return err;
+  if (isDirectConnectionError(err)) {
     return Object.assign(
       new Error("Direct database connection timed out or is unreachable. Check SUPABASE_DB_URL or use RPC mode."),
       { status: 503, code: "database_unavailable", cause: err },
@@ -318,14 +347,25 @@ async function run<T>(query: string, values: unknown[]): Promise<T[]> {
     return [];
   }
   try {
-    if (directUrl())
-      return (await connection().unsafe(toPositional(query), values as any[])) as unknown as T[];
+    if (directUrl()) {
+      try {
+        return (await connection().unsafe(toPositional(query), values as any[])) as unknown as T[];
+      } catch (directErr) {
+        if (isDirectConnectionError(directErr) && hasRpcFallback()) {
+          if (!globalThis.__playpauseDirectFallbackWarned) {
+            globalThis.__playpauseDirectFallbackWarned = true;
+            console.warn(
+              "[playpause-db] Direct PostgreSQL connection failed; falling back to Supabase HTTPS RPC bridge.",
+            );
+          }
+          return await bridge<T>(query, values);
+        }
+        throw directErr;
+      }
+    }
     return await bridge<T>(query, values);
   } catch (err) {
-    if (
-      !directUrl() &&
-      (!getSupabaseUrl() || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim())
-    ) {
+    if (!directUrl() && !hasRpcFallback()) {
       warnMockDb();
       return [];
     }
@@ -362,6 +402,19 @@ export async function execute(query: string, values: unknown[] = []): Promise<vo
   await run(query, values);
 }
 
+function createBridgeTx(): TxConnection {
+  return {
+    rows: <R extends SqlRow>(q: string, v: unknown[] = []) => bridge<R>(q, v),
+    first: async <R extends SqlRow = SqlRow>(
+      q: string,
+      v: unknown[] = [],
+    ): Promise<R | undefined> => (await bridge<R>(q, v))[0],
+    execute: async (q: string, v: unknown[] = []) => {
+      await bridge(q, v);
+    },
+  };
+}
+
 export async function withTransaction<T>(work: (tx: TxConnection) => Promise<T>): Promise<T> {
   if (!isDatabaseConfigured()) {
     warnMockDb();
@@ -373,17 +426,7 @@ export async function withTransaction<T>(work: (tx: TxConnection) => Promise<T>)
     return work(mockTx);
   }
   if (!directUrl()) {
-    const bound: TxConnection = {
-      rows: <R extends SqlRow>(q: string, v: unknown[] = []) => bridge<R>(q, v),
-      first: async <R extends SqlRow = SqlRow>(
-        q: string,
-        v: unknown[] = [],
-      ): Promise<R | undefined> => (await bridge<R>(q, v))[0],
-      execute: async (q: string, v: unknown[] = []) => {
-        await bridge(q, v);
-      },
-    };
-    return work(bound);
+    return work(createBridgeTx());
   }
   try {
     return (await connection().begin(async (tx) => {
@@ -402,6 +445,15 @@ export async function withTransaction<T>(work: (tx: TxConnection) => Promise<T>)
       return work(bound);
     })) as T;
   } catch (err) {
+    if (isDirectConnectionError(err) && hasRpcFallback()) {
+      if (!globalThis.__playpauseDirectFallbackWarned) {
+        globalThis.__playpauseDirectFallbackWarned = true;
+        console.warn(
+          "[playpause-db] Direct PostgreSQL transaction connection failed; falling back to Supabase HTTPS RPC bridge.",
+        );
+      }
+      return work(createBridgeTx());
+    }
     throw mapDirectDbError(err);
   }
 }
