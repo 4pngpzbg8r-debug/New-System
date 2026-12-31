@@ -212,8 +212,13 @@ function inline(query: string, values: unknown[]): string {
   return query.replace(/\?/g, () => literal(values[index++]));
 }
 
-async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
-  if (!getSupabaseUrl() || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
+async function bridge<T>(
+  query: string,
+  values: unknown[],
+  allowEnvRecovery = true,
+): Promise<T[]> {
+  const currentUrl = getSupabaseUrl();
+  if (!currentUrl || !process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim()) {
     warnMockDb();
     return [];
   }
@@ -223,17 +228,36 @@ async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
   });
   if (error) {
     const rawMsg = String(error.message || "Database query failed");
+    const errCode = String(error.code || "").toUpperCase();
     const isInvalidKey = /invalid api key/i.test(rawMsg);
     const isMissingSchema =
-      error.code === "PGRST202" || /could not find the function public\.pp_exec_sql/i.test(rawMsg);
+      errCode === "PGRST202" ||
+      (errCode === "42883" && /pp_exec_sql/i.test(rawMsg)) ||
+      /could not find the function public\.pp_exec_sql/i.test(rawMsg) ||
+      /pp_exec_sql.*does not exist/i.test(rawMsg);
     const isHtmlOrUpstream =
       /<!doctype|<html/i.test(rawMsg) ||
       error.code === "upstream_unavailable" ||
       rawMsg.startsWith("Upstream service temporarily unavailable");
+
+    if (allowEnvRecovery && (isInvalidKey || isMissingSchema)) {
+      const { tryRecoverLocalSupabaseEnv } = await import("./env-loader.server");
+      const recovered = await tryRecoverLocalSupabaseEnv(
+        currentUrl,
+        isInvalidKey ? "invalid_key" : "no_schema",
+      );
+      if (recovered) {
+        return bridge<T>(query, values, false);
+      }
+    }
+
+    const { getSanitizedHost } = await import("./env-loader.server");
+    const host = getSanitizedHost(currentUrl);
+
     if (isInvalidKey) {
       throw Object.assign(
         new Error(
-          "Database API key rejected (Invalid API key). Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Settings > Secrets match the same Supabase project.",
+          `Database API key rejected (Invalid API key) for ${host}. Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY match the same Supabase project.`,
         ),
         { status: 503, code: "database_unavailable" },
       );
@@ -241,7 +265,7 @@ async function bridge<T>(query: string, values: unknown[]): Promise<T[]> {
     if (isMissingSchema) {
       throw Object.assign(
         new Error(
-          "Database schema is not initialized on this Supabase project (missing pp_exec_sql). Check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+          `Database schema is not initialized on ${host} (missing pp_exec_sql, code=${errCode || "unknown"}). Align SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY with the initialized project or run drizzle/migrations/0004_pp_exec_sql_server_bridge.sql.`,
         ),
         { status: 503, code: "database_unavailable" },
       );

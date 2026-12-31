@@ -25,7 +25,13 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { isSupabaseClientConfigured, supabase } from "@/integrations/supabase/client";
+import {
+  dedupeRequest,
+  ensureSupabasePrimaryClient,
+  invokeDrSolly,
+  logBackendStatus,
+  type EdgeFunctionPayload,
+} from "../backendAdapter.js";
 import { brandAssets } from "../assets.js";
 import type { Language } from "../i18n.js";
 
@@ -63,18 +69,6 @@ interface DrSollyContext {
   currentPage?: string;
 }
 
-interface EdgeFunctionErrorPayload {
-  error?: string;
-  missingKey?: boolean;
-  configured?: boolean;
-  message?: string;
-}
-
-interface ParsedInvokeError {
-  message: string;
-  isMissingKey: boolean;
-}
-
 const AUTO_SPEAK_STORAGE_KEY = "pp_dr_solly_auto_speak";
 
 function readAutoSpeakPref(): boolean {
@@ -93,47 +87,6 @@ function writeAutoSpeakPref(value: boolean): void {
   } catch {
     // Ignore storage access errors
   }
-}
-
-function isMissingKeyPayload(payload: EdgeFunctionErrorPayload | null | undefined): boolean {
-  if (!payload || typeof payload !== "object") return false;
-  return payload.missingKey === true || payload.error === "missing_gemini_api_key";
-}
-
-async function parseEdgeFunctionError(
-  error: unknown,
-  fallbackMessage: string,
-): Promise<ParsedInvokeError> {
-  if (error && typeof error === "object") {
-    const maybeContext = (error as { context?: unknown }).context;
-    if (maybeContext && typeof (maybeContext as Response).json === "function") {
-      try {
-        const res = maybeContext as Response;
-        const cloned = typeof res.clone === "function" ? res.clone() : res;
-        const body = (await cloned.json()) as EdgeFunctionErrorPayload;
-        if (body && typeof body === "object") {
-          return {
-            message:
-              typeof body.message === "string" && body.message.trim()
-                ? body.message.trim()
-                : fallbackMessage,
-            isMissingKey: isMissingKeyPayload(body),
-          };
-        }
-      } catch {
-        // Non-JSON error response; fall through to error message
-      }
-    }
-    const rawMsg = (error as { message?: unknown }).message;
-    if (typeof rawMsg === "string" && rawMsg.trim()) {
-      const lower = rawMsg.toLowerCase();
-      if (lower.includes("failed to send a request") || lower.includes("fetch")) {
-        return { message: fallbackMessage, isMissingKey: false };
-      }
-      return { message: rawMsg.trim(), isMissingKey: false };
-    }
-  }
-  return { message: fallbackMessage, isMissingKey: false };
 }
 
 function pickArabicVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
@@ -200,30 +153,28 @@ export function PlayPauseAiWidget({
 
   useEffect(() => {
     if (!open || statusCheckedRef.current) return;
-    if (!isSupabaseClientConfigured() || !supabase.functions?.invoke) return;
+    if (!ensureSupabasePrimaryClient()) return;
     let cancelled = false;
     void (async () => {
       try {
-        const { data, error } = await supabase.functions.invoke<EdgeFunctionErrorPayload>(
-          "dr-solly",
-          { body: { action: "status" } },
+        const result = await dedupeRequest("dr-solly:status", () =>
+          invokeDrSolly<EdgeFunctionPayload>({
+            body: { action: "status" },
+            fallbackErrorMessage: "",
+            allowSecondaryFallback: false,
+          }),
         );
         if (cancelled) return;
-        if (error) {
-          const parsed = await parseEdgeFunctionError(error, "");
-          if (!cancelled) {
-            setMissingKey(parsed.isMissingKey);
-          }
-          return;
-        }
-        if (data && isMissingKeyPayload(data)) {
+        if (result.isMissingKey) {
           setMissingKey(true);
-        } else if (data?.configured === true) {
+        } else if (result.ok && result.data?.configured === true) {
           statusCheckedRef.current = true;
+          setMissingKey(false);
+        } else {
+          // Do not falsely flag GEMINI_API_KEY as missing on network/deploy errors
           setMissingKey(false);
         }
       } catch {
-        // Do not flag GEMINI_API_KEY as missing on transient network/deploy errors
         if (!cancelled) setMissingKey(false);
       }
     })();
@@ -349,23 +300,10 @@ export function PlayPauseAiWidget({
     }
   };
 
-  const ensureEdgeFunctionClient = (): boolean => {
-    if (!isSupabaseClientConfigured() || !supabase.functions?.invoke) {
-      setErrorMsg(
-        isAr
-          ? "اتصال Supabase غير مضبوط بعد لتشغيل Dr.Solly."
-          : "Supabase client is not configured for Dr.Solly yet.",
-      );
-      return false;
-    }
-    return true;
-  };
-
   const sendMessage = async (textToSend?: string, options?: { fromVoice?: boolean }) => {
     const clean = (textToSend ?? input).trim();
     if (!clean) return;
     if (processingRef.current && !options?.fromVoice) return;
-    if (!ensureEdgeFunctionClient()) return;
 
     setErrorMsg(null);
     setInput("");
@@ -380,58 +318,57 @@ export function PlayPauseAiWidget({
     setActivity("processing");
 
     const shouldSpeak = autoSpeakRef.current;
+    const contextPayload = {
+      lang,
+      assistantName: "Dr.Solly",
+      ...(context?.userName ? { userName: context.userName } : {}),
+      ...(context?.userRole ? { userRole: context.userRole } : {}),
+      ...(context?.currentPage ? { currentPage: context.currentPage } : {}),
+    };
+
     try {
-      const { data, error } = await supabase.functions.invoke<
-        { reply?: string } & EdgeFunctionErrorPayload
-      >("dr-solly", {
+      const result = await invokeDrSolly<EdgeFunctionPayload>({
         body: {
           prompt: clean,
           history: priorHistory,
-          context: {
-            lang,
-            assistantName: "Dr.Solly",
-            ...(context?.userName ? { userName: context.userName } : {}),
-            ...(context?.userRole ? { userRole: context.userRole } : {}),
-            ...(context?.currentPage ? { currentPage: context.currentPage } : {}),
-          },
+          context: contextPayload,
         },
+        fallbackPath: "/api/public/ai/chat",
+        fallbackPayload: {
+          message: clean,
+          speak: false,
+          history: priorHistory,
+        },
+        fallbackErrorMessage: isAr
+          ? "تعذر الاتصال بـ Dr.Solly حالياً. تأكد من نشر الدالة dr-solly على Supabase."
+          : "Could not reach Dr.Solly right now. Ensure the dr-solly function is deployed on Supabase.",
+        allowSecondaryFallback: true,
       });
 
-      if (error) {
-        const parsed = await parseEdgeFunctionError(
-          error,
-          isAr
-            ? "تعذر الاتصال بـ Dr.Solly حالياً. تأكد من نشر الدالة dr-solly على Supabase."
-            : "Could not reach Dr.Solly right now. Ensure the dr-solly function is deployed on Supabase.",
-        );
-        setMissingKey(parsed.isMissingKey);
-        setActivity("idle");
-        setErrorMsg(parsed.message);
-        return;
-      }
-
-      if (data && isMissingKeyPayload(data)) {
-        setMissingKey(true);
+      if (!result.ok) {
+        setMissingKey(result.isMissingKey);
         setActivity("idle");
         setErrorMsg(
-          data.message ||
-            (isAr
-              ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase."
-              : "GEMINI_API_KEY is not configured in Supabase Secrets."),
+          result.errorMessage ||
+            (isAr ? "تعذر الاتصال بـ Dr.Solly حالياً." : "Could not reach Dr.Solly right now."),
         );
         return;
       }
 
-      const replyText = typeof data?.reply === "string" ? data.reply.trim() : "";
+      const replyText = typeof result.data?.reply === "string" ? result.data.reply.trim() : "";
       if (!replyText) {
         setActivity("idle");
         setErrorMsg(
-          (typeof data?.message === "string" && data.message.trim()) ||
+          (typeof result.data?.message === "string" && result.data.message.trim()) ||
             (isAr
               ? "لم يصل رد واضح من Dr.Solly، حاول مرة أخرى."
               : "No clear reply received from Dr.Solly. Please try again."),
         );
         return;
+      }
+
+      if (result.provider === "google_cloud") {
+        logBackendStatus("info", "تم تشغيل رد Dr.Solly عبر المسار الاحتياطي Google Cloud.");
       }
 
       setMissingKey(false);
@@ -448,14 +385,11 @@ export function PlayPauseAiWidget({
       } else {
         setActivity("idle");
       }
-    } catch (err) {
+    } catch {
       setActivity("idle");
-      const parsed = await parseEdgeFunctionError(
-        err,
+      setErrorMsg(
         isAr ? "تعذر الاتصال بـ Dr.Solly حالياً." : "Could not reach Dr.Solly right now.",
       );
-      setMissingKey(parsed.isMissingKey);
-      setErrorMsg(parsed.message);
     } finally {
       processingRef.current = false;
     }
@@ -520,8 +454,6 @@ export function PlayPauseAiWidget({
       );
       return;
     }
-    if (!ensureEdgeFunctionClient()) return;
-
     stopAudio();
     setErrorMsg(null);
     let stream: MediaStream | null = null;
@@ -578,43 +510,34 @@ export function PlayPauseAiWidget({
             reader.readAsDataURL(blob);
           });
 
-          const { data, error } = await supabase.functions.invoke<
-            { transcript?: string } & EdgeFunctionErrorPayload
-          >("dr-solly", {
+          const result = await invokeDrSolly<EdgeFunctionPayload>({
             body: {
               action: "transcribe",
               audioBase64: base64,
               mimeType: resolvedMime,
             },
+            fallbackPath: "/api/public/ai/transcribe",
+            fallbackPayload: {
+              audioBase64: base64,
+              mimeType: resolvedMime,
+            },
+            fallbackErrorMessage: isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.",
+            allowSecondaryFallback: true,
           });
 
-          if (error) {
-            const parsed = await parseEdgeFunctionError(
-              error,
-              isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.",
-            );
-            setMissingKey(parsed.isMissingKey);
-            processingRef.current = false;
-            setActivity("idle");
-            setErrorMsg(parsed.message);
-            return;
-          }
-
-          if (data && isMissingKeyPayload(data)) {
-            setMissingKey(true);
+          if (!result.ok) {
+            setMissingKey(result.isMissingKey);
             processingRef.current = false;
             setActivity("idle");
             setErrorMsg(
-              data.message ||
-                (isAr
-                  ? "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase."
-                  : "GEMINI_API_KEY is not configured in Supabase Secrets."),
+              result.errorMessage || (isAr ? "فشل تحويل الصوت لنص." : "Transcription failed."),
             );
             return;
           }
 
           setMissingKey(false);
-          const transcript = typeof data?.transcript === "string" ? data.transcript.trim() : "";
+          const transcript =
+            typeof result.data?.transcript === "string" ? result.data.transcript.trim() : "";
           if (transcript) {
             await sendMessage(transcript, { fromVoice: true });
           } else {
@@ -624,15 +547,10 @@ export function PlayPauseAiWidget({
               isAr ? "مسمعتش صوت واضح، جرّب تاني يا باشا." : "No clear speech detected.",
             );
           }
-        } catch (err) {
+        } catch {
           processingRef.current = false;
           setActivity("idle");
-          const parsed = await parseEdgeFunctionError(
-            err,
-            isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.",
-          );
-          setMissingKey(parsed.isMissingKey);
-          setErrorMsg(parsed.message);
+          setErrorMsg(isAr ? "فشل تحويل الصوت لنص." : "Transcription failed.");
         }
       };
       recorderRef.current = recorder;

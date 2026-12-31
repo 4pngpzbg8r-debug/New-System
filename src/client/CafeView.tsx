@@ -44,6 +44,7 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
+import { playOrderSubmitSound, playTableSelectSound } from "./cafeSounds.js";
 import {
   brandAssets,
   isPaddedMenuPhoto,
@@ -931,6 +932,7 @@ export function CafeView(props: CafeViewProps) {
                 }),
               });
               if (saved?.order) {
+                playOrderSubmitSound();
                 setActiveTakeawayOrderId(saved.order.id);
                 setOrders((prev) => [
                   saved.order!,
@@ -1102,6 +1104,7 @@ export function CafeView(props: CafeViewProps) {
                 }),
               });
               preOrderNotesByTableRef.current.delete(tableId);
+              playOrderSubmitSound();
               if (saved?.order?.items?.[0]?.id) {
                 tempToRealLineIdRef.current.set(tempLineId, saved.order.items[0].id);
               }
@@ -1472,6 +1475,7 @@ export function CafeView(props: CafeViewProps) {
         : await executePayment();
 
       if (!result) return;
+      playOrderSubmitSound();
       notify(
         txt(lang, "Invoice settled and saved.", "تم تحصيل الفاتورة وحفظها على الخادم."),
         "success",
@@ -1751,6 +1755,7 @@ export function CafeView(props: CafeViewProps) {
   };
 
   const handleSelectFloorTable = useCallback((table: CafeTable) => {
+    playTableSelectSound();
     const idStr = table.backendId !== undefined ? String(table.backendId) : table.id;
     setSelectedTableId(idStr);
     setActiveTakeawayOrderId(null);

@@ -113,99 +113,118 @@ function isRepeatableBody(body: BodyInit | null | undefined): boolean {
   );
 }
 
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("://"))
     throw new Error("Only same-origin relative API paths are permitted.");
-  const headers = new Headers(options.headers || {});
-  if (
-    options.body &&
-    !(typeof FormData !== "undefined" && options.body instanceof FormData) &&
-    !headers.has("Content-Type")
-  )
-    headers.set("Content-Type", "application/json");
-
-  // Attach the signed-in session token so the backend can verify the caller.
-  try {
-    const { getAccessToken } = await import("./authBridge.js");
-    const token = await getAccessToken();
-    if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
-  } catch {
-    /* Requests stay unauthenticated when no session bridge is available. */
-  }
-
   const method = (options.method || "GET").toUpperCase();
-  const suppliedKey = headers.get("Idempotency-Key");
-  let storageKey: string | null = null;
-  if (
-    path.startsWith("/api/public/") &&
-    !["GET", "HEAD", "OPTIONS"].includes(method) &&
-    suppliedKey
-  ) {
-    storageKey = await operationFingerprint(
-      path,
-      method,
-      headers.get("Content-Type") || "",
-      options.body,
-    );
-    const prior = readPending(storageKey);
-    headers.set("Idempotency-Key", prior || suppliedKey);
-    if (!prior) writePending(storageKey, suppliedKey);
+  const canDedupe = method === "GET" && !options.signal && !options.body;
+  if (canDedupe) {
+    const existing = inFlightGetRequests.get(path) as Promise<T> | undefined;
+    if (existing) return existing;
   }
 
-  const request: RequestInit = {
-    ...options,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  };
-  let response: Response;
-  try {
-    response = await fetch(path, request);
-  } catch (error: any) {
-    if (error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("aborted")) {
-      throw new ApiError(499, "request_aborted", "Request was aborted.");
+  const runRequest = async (): Promise<T> => {
+    const headers = new Headers(options.headers || {});
+    if (
+      options.body &&
+      !(typeof FormData !== "undefined" && options.body instanceof FormData) &&
+      !headers.has("Content-Type")
+    )
+      headers.set("Content-Type", "application/json");
+
+    // Attach the signed-in session token so the backend can verify the caller.
+    try {
+      const { getAccessToken } = await import("./authBridge.js");
+      const token = await getAccessToken();
+      if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+    } catch {
+      /* Requests stay unauthenticated when no session bridge is available. */
     }
-    if (!storageKey || !isRepeatableBody(options.body) || !(error instanceof TypeError))
-      throw error;
-    // A network failure can arrive after the transaction committed; retry once with the same key.
-    response = await fetch(path, request);
-  }
 
-  if (response.status === 204) {
+    const suppliedKey = headers.get("Idempotency-Key");
+    let storageKey: string | null = null;
+    if (
+      path.startsWith("/api/public/") &&
+      !["GET", "HEAD", "OPTIONS"].includes(method) &&
+      suppliedKey
+    ) {
+      storageKey = await operationFingerprint(
+        path,
+        method,
+        headers.get("Content-Type") || "",
+        options.body,
+      );
+      const prior = readPending(storageKey);
+      headers.set("Idempotency-Key", prior || suppliedKey);
+      if (!prior) writePending(storageKey, suppliedKey);
+    }
+
+    const request: RequestInit = {
+      ...options,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    };
+    let response: Response;
+    try {
+      response = await fetch(path, request);
+    } catch (error: any) {
+      if (error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("aborted")) {
+        throw new ApiError(499, "request_aborted", "Request was aborted.");
+      }
+      if (!storageKey || !isRepeatableBody(options.body) || !(error instanceof TypeError))
+        throw error;
+      // A network failure can arrive after the transaction committed; retry once with the same key.
+      response = await fetch(path, request);
+    }
+
+    if (response.status === 204) {
+      if (storageKey) clearPending(storageKey);
+      return undefined as T;
+    }
+    const type = response.headers.get("Content-Type") || "";
+    const result = type.includes("json")
+      ? await response.json().catch(() => ({}))
+      : await response.text();
+    if (!response.ok) {
+      if (storageKey && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+        clearPending(storageKey);
+      }
+      throw new ApiError(
+        response.status,
+        result?.error || "request_failed",
+        result?.message || result?.details?.join?.(" ") || `Request failed (${response.status}).`,
+        typeof result === "object" && result !== null ? (result as Record<string, any>) : undefined,
+      );
+    }
     if (storageKey) clearPending(storageKey);
-    return undefined as T;
-  }
-  const type = response.headers.get("Content-Type") || "";
-  const result = type.includes("json")
-    ? await response.json().catch(() => ({}))
-    : await response.text();
-  if (!response.ok) {
-    if (storageKey && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-      clearPending(storageKey);
+    if (
+      typeof window !== "undefined" &&
+      path.startsWith("/api/public/") &&
+      !["GET", "HEAD", "OPTIONS"].includes(method) &&
+      !path.startsWith("/api/public/audit/event") &&
+      !path.startsWith("/api/public/ai/tts") &&
+      !path.startsWith("/api/public/ai/transcribe") &&
+      !path.startsWith("/api/public/auth/") &&
+      !path.startsWith("/api/public/logout")
+    ) {
+      void import("./offlineQueue.js")
+        .then(({ broadcastSyncSignal }) => broadcastSyncSignal(`${method}:${path}`))
+        .catch(() => {});
     }
-    throw new ApiError(
-      response.status,
-      result?.error || "request_failed",
-      result?.message || result?.details?.join?.(" ") || `Request failed (${response.status}).`,
-      typeof result === "object" && result !== null ? (result as Record<string, any>) : undefined,
-    );
+    return result as T;
+  };
+
+  const promise = runRequest();
+  if (canDedupe) {
+    inFlightGetRequests.set(path, promise);
+    void promise.finally(() => {
+      inFlightGetRequests.delete(path);
+    });
   }
-  if (storageKey) clearPending(storageKey);
-  if (
-    typeof window !== "undefined" &&
-    path.startsWith("/api/public/") &&
-    !["GET", "HEAD", "OPTIONS"].includes(method) &&
-    !path.startsWith("/api/public/audit/event") &&
-    !path.startsWith("/api/public/ai/tts") &&
-    !path.startsWith("/api/public/ai/transcribe") &&
-    !path.startsWith("/api/public/auth/") &&
-    !path.startsWith("/api/public/logout")
-  ) {
-    void import("./offlineQueue.js")
-      .then(({ broadcastSyncSignal }) => broadcastSyncSignal(`${method}:${path}`))
-      .catch(() => {});
-  }
-  return result as T;
+  return promise;
 }
 
 function currencyDigits(currency: string): number {

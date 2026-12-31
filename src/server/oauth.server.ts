@@ -413,17 +413,36 @@ async function isSupabaseGoogleEnabled(): Promise<boolean> {
     });
     if (!res.ok) return false;
     const settings = (await res.json()) as { external?: { google?: boolean } };
-    return Boolean(settings?.external?.google);
+    if (!settings?.external?.google) return false;
+
+    // Probe /auth/v1/authorize without following redirects so a misconfigured
+    // provider ("missing OAuth secret" / HTTP 400) is caught before opening a popup.
+    const authProbe = await fetch(`${url}/auth/v1/authorize?provider=google`, {
+      method: "GET",
+      redirect: "manual",
+      headers: { apikey: key },
+    });
+    if (authProbe.status >= 300 && authProbe.status < 400) {
+      const location = authProbe.headers.get("location") || "";
+      return location.includes("accounts.google.com");
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
 export async function handleGoogleOAuthUrlRequest(): Promise<Response> {
-  const clientId = process.env["GOOGLE_CLIENT_ID"]?.trim();
-  const clientSecret = process.env["GOOGLE_CLIENT_SECRET"]?.trim();
   const redirectUri = getGoogleRedirectUri();
 
+  // Primary: Supabase Auth Google OAuth (avoids Google Cloud OAuth/Run quota coupling)
+  if (isDatabaseConfigured() && (await isSupabaseGoogleEnabled())) {
+    return Response.json({ mode: "supabase" });
+  }
+
+  // Secondary fallback: Google Cloud OAuth popup flow when configured
+  const clientId = process.env["GOOGLE_CLIENT_ID"]?.trim();
+  const clientSecret = process.env["GOOGLE_CLIENT_SECRET"]?.trim();
   if (clientId && clientSecret) {
     const { state, nonce, codeChallenge } = createGoogleOAuthState();
     const params = new URLSearchParams({
@@ -457,10 +476,6 @@ export async function handleGoogleOAuthUrlRequest(): Promise<Response> {
     });
   }
 
-  if (isDatabaseConfigured() && (await isSupabaseGoogleEnabled())) {
-    return Response.json({ mode: "supabase" });
-  }
-
   const missingSecrets = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
   if (!isDatabaseConfigured()) {
     missingSecrets.push("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY");
@@ -471,7 +486,7 @@ export async function handleGoogleOAuthUrlRequest(): Promise<Response> {
     redirectUri,
     missingSecrets,
     message:
-      "Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in AI Studio Settings > Secrets, or sign in with your PLAYPAUSE username and password.",
+      "Google Sign-In requires a Google OAuth Client ID and Client Secret (missing OAuth secret). Add them in Supabase Dashboard -> Authentication -> Providers -> Google, or add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server Secrets. You can sign in right now with username and password.",
   });
 }
 

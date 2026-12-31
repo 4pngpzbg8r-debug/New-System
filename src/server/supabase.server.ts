@@ -127,10 +127,16 @@ export function getSupabaseUrl(): string | undefined {
 export function getSupabasePublishableKey(): string | undefined {
   const fromEnv =
     process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim();
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["SUPABASE_ANON_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_ANON_KEY"]?.trim();
   if (fromEnv) return fromEnv;
   const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-  return metaEnv?.["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() || undefined;
+  return (
+    metaEnv?.["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    metaEnv?.["VITE_SUPABASE_ANON_KEY"]?.trim() ||
+    undefined
+  );
 }
 
 export function isSupabaseConfigured(): boolean {

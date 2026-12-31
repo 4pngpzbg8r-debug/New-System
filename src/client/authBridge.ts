@@ -2,7 +2,14 @@
 // Supports both real Supabase JWT sessions and server-signed standalone sessions
 // (e.g. published containers running without Supabase server secrets).
 // Standalone bearer tokens are held strictly in JS memory (never localStorage/sessionStorage).
-import { supabase } from "@/integrations/supabase/client";
+import { isSupabaseClientConfigured, supabase } from "@/integrations/supabase/client";
+import {
+  dedupeRequest,
+  ensureSupabasePrimaryClient,
+  getOAuthRedirectUrl,
+  getSupabasePublicCredentials,
+  logBackendStatus,
+} from "./backendAdapter.js";
 
 let standaloneAccessToken: string | null = null;
 let standaloneModeActive = false;
@@ -114,15 +121,67 @@ export interface GoogleOAuthUrlResponse {
   message?: string;
 }
 
-export async function requestGoogleOAuthUrl(): Promise<GoogleOAuthUrlResponse> {
-  const response = await fetch("/api/public/auth/google/url", {
-    method: "GET",
-    credentials: "include",
-    cache: "no-store",
+async function isSupabaseGoogleProviderEnabled(): Promise<boolean> {
+  const creds = getSupabasePublicCredentials();
+  if (!creds) return false;
+  return dedupeRequest("supabase:auth:settings", async () => {
+    try {
+      const res = await fetch(`${creds.url}/auth/v1/settings`, {
+        headers: { apikey: creds.anonKey },
+      });
+      if (!res.ok) return false;
+      const settings = (await res.json()) as { external?: { google?: boolean } };
+      return Boolean(settings?.external?.google);
+    } catch {
+      return false;
+    }
   });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload?.message || "Could not start Google Sign-In.");
-  return payload as GoogleOAuthUrlResponse;
+}
+
+export async function requestGoogleOAuthUrl(): Promise<GoogleOAuthUrlResponse> {
+  ensureSupabasePrimaryClient();
+
+  // First check the server endpoint so it runs the Supabase /authorize probe
+  // ("missing OAuth secret") server-side without opening a popup on raw JSON 400 errors.
+  try {
+    const response = await fetch("/api/public/auth/google/url", {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+    });
+    const payload = (await response.json().catch(() => ({}))) as GoogleOAuthUrlResponse;
+    if (response.ok && payload?.mode) {
+      return payload;
+    }
+    const supabaseGoogleEnabled =
+      isSupabaseClientConfigured() && (await isSupabaseGoogleProviderEnabled());
+    if (supabaseGoogleEnabled) {
+      logBackendStatus("info", "جاري تسجيل الدخول بجوجل عبر Supabase Auth (المسار الأساسي).");
+      return { mode: "supabase", redirectUri: getOAuthRedirectUrl() };
+    }
+    return {
+      mode: "unconfigured",
+      message:
+        payload?.message ||
+        "تسجيل الدخول عبر Google غير مفعّل حالياً (missing OAuth secret). يرجى إضافة Google Client ID و Client Secret في Supabase Dashboard -> Authentication -> Providers -> Google أو تسجيل الدخول باسم المستخدم وكلمة المرور.",
+    };
+  } catch (err) {
+    const supabaseGoogleEnabled =
+      isSupabaseClientConfigured() && (await isSupabaseGoogleProviderEnabled());
+    if (supabaseGoogleEnabled) {
+      logBackendStatus(
+        "warn",
+        "خادم Google Cloud OAuth غير متاح — جاري المتابعة عبر Supabase Auth.",
+        err,
+      );
+      return { mode: "supabase", redirectUri: getOAuthRedirectUrl() };
+    }
+    return {
+      mode: "unconfigured",
+      message:
+        "تسجيل الدخول عبر Google غير مفعّل حالياً (missing OAuth secret). يرجى إضافة Google Client ID و Client Secret في Supabase Dashboard -> Authentication -> Providers -> Google أو تسجيل الدخول باسم المستخدم وكلمة المرور.",
+    };
+  }
 }
 
 export async function completeGoogleOAuthSession(): Promise<"supabase" | "standalone"> {
@@ -136,15 +195,17 @@ export async function setupOwnerAccount(username: string, displayName: string, p
 }
 
 export async function signUpAccount(email: string, password: string, fullName: string) {
+  ensureSupabasePrimaryClient();
   return supabase.auth.signUp({
     email,
     password,
-    options: { data: { full_name: fullName }, emailRedirectTo: window.location.origin },
+    options: { data: { full_name: fullName }, emailRedirectTo: getOAuthRedirectUrl() },
   });
 }
 
 export async function requestPasswordReset(email: string) {
-  return supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}` });
+  ensureSupabasePrimaryClient();
+  return supabase.auth.resetPasswordForEmail(email, { redirectTo: getOAuthRedirectUrl() });
 }
 
 export async function updatePassword(newPassword: string, currentPassword?: string) {

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
+import { ensureSupabasePrimaryClient, getOAuthRedirectUrl } from "./backendAdapter.js";
 import {
   AlertTriangle,
   Bell,
@@ -293,6 +294,11 @@ export function App() {
       splashTimersRef.current = [];
     };
   }, [playIntroSplash]);
+
+  // Ensure Supabase primary client is configured from env vars on mount
+  useEffect(() => {
+    ensureSupabasePrimaryClient();
+  }, []);
 
   // Hydration-safe date/time display updated every 15s on client mount
   useEffect(() => {
@@ -1299,7 +1305,7 @@ export function App() {
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
-            redirectTo: window.location.origin,
+            redirectTo: getOAuthRedirectUrl(),
             skipBrowserRedirect: true,
           },
         });
@@ -1331,7 +1337,9 @@ export function App() {
 
       throw new Error(
         oauthInit.message ||
-          "Google Sign-In is not configured yet. Please sign in with your username and password.",
+          (lang === "ar"
+            ? "تسجيل الدخول عبر Google غير مفعّل بعد (missing OAuth secret). يرجى إضافة Google Client ID و Client Secret في Supabase Dashboard -> Authentication -> Providers -> Google، أو استخدام اسم المستخدم وكلمة المرور."
+            : "Google Sign-In is not configured yet (missing OAuth secret). Add Google Client ID and Client Secret in Supabase Dashboard -> Authentication -> Providers -> Google, or sign in with your username and password."),
       );
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : text("error");

@@ -6,6 +6,7 @@ const mockInvoke = vi.fn();
 const mockIsConfigured = vi.fn(() => true);
 
 vi.mock("@/integrations/supabase/client", () => ({
+  configureSupabaseClient: vi.fn(() => false),
   isSupabaseClientConfigured: () => mockIsConfigured(),
   supabase: {
     functions: {

@@ -1,0 +1,272 @@
+// Runtime `.env` loading and Supabase RPC recovery helpers shared by the
+// server entry (`src/server.ts`) and database bridge (`src/server/db.server.ts`).
+// All Node built-ins and `process.env` reads stay inside functions so module
+// initialization never crashes worker/edge runtimes.
+
+const SUPABASE_BUNDLE_KEYS = new Set([
+  "SUPABASE_URL",
+  "SUPABASE_PROJECT_ID",
+  "SUPABASE_PUBLISHABLE_KEY",
+  "SUPABASE_ANON_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_DB_URL",
+  "VITE_SUPABASE_URL",
+  "VITE_SUPABASE_PROJECT_ID",
+  "VITE_SUPABASE_PUBLISHABLE_KEY",
+  "VITE_SUPABASE_ANON_KEY",
+]);
+
+const PROBE_TIMEOUT_MS = 6000;
+const TRANSIENT_RETRY_COOLDOWN_MS = 10_000;
+const RECOVERY_COOLDOWN_MS = 15_000;
+
+export type SupabaseRpcProbeResult = "ok" | "invalid_key" | "no_schema" | "unreachable";
+
+let localEnvLoaded = false;
+let localEnvRetryAfter = 0;
+let localEnvInFlight: Promise<void> | null = null;
+let lastRecoveryAttemptAt = 0;
+let lastRecoveryFailedUrl = "";
+
+export function isPostgresDsn(value: string | undefined): boolean {
+  const trimmed = value?.trim();
+  return Boolean(trimmed && /^postgres(ql)?:\/\//i.test(trimmed));
+}
+
+export function getSanitizedHost(url: string | undefined): string {
+  const trimmed = url?.trim();
+  if (!trimmed) return "unknown-host";
+  try {
+    return new URL(trimmed).hostname || "unknown-host";
+  } catch {
+    return "invalid-url";
+  }
+}
+
+export async function probeSupabaseRpc(
+  url: string,
+  serviceKey: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<SupabaseRpcProbeResult> {
+  try {
+    const headers = new Headers({
+      "content-type": "application/json",
+      apikey: serviceKey,
+    });
+    if (!serviceKey.startsWith("sb_secret_") && !serviceKey.startsWith("sb_publishable_")) {
+      headers.set("Authorization", `Bearer ${serviceKey}`);
+    }
+    const response = await fetch(`${url.replace(/\/+$/, "")}/rest/v1/rpc/pp_exec_sql`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query: "SELECT 1 AS ok" }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.ok) return "ok";
+    if (response.status === 401 || response.status === 403) return "invalid_key";
+
+    const bodyText = await response.text().catch(() => "");
+    if (/invalid api key/i.test(bodyText)) return "invalid_key";
+    if (
+      response.status === 404 ||
+      /PGRST202/i.test(bodyText) ||
+      /42883/i.test(bodyText) ||
+      /could not find the function public\.pp_exec_sql/i.test(bodyText) ||
+      /pp_exec_sql.*does not exist/i.test(bodyText)
+    ) {
+      return "no_schema";
+    }
+    return "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
+async function resetCachedSupabaseClients(): Promise<void> {
+  const [{ resetSupabaseAdminCache }, { resetSupabaseServerClientCache }] = await Promise.all([
+    import("./supabase.server"),
+    import("../integrations/supabase/client.server"),
+  ]);
+  resetSupabaseAdminCache();
+  resetSupabaseServerClientCache();
+}
+
+async function readLocalEnvFile(): Promise<Record<string, string | undefined> | null> {
+  try {
+    const [{ existsSync, readFileSync }, { resolve }, { parseEnv }] = await Promise.all([
+      import("node:fs"),
+      import("node:path"),
+      import("node:util"),
+    ]);
+    const envFile = resolve(process.cwd(), ".env");
+    if (!existsSync(envFile)) return null;
+    return parseEnv(readFileSync(envFile, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function applyParsedEnv(
+  parsed: Record<string, string | undefined>,
+  useFileSupabaseBundle: boolean,
+  runtimeHasCompleteSupabase: boolean,
+): Promise<boolean> {
+  let updated = false;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value === undefined) continue;
+    if (SUPABASE_BUNDLE_KEYS.has(key)) {
+      if (useFileSupabaseBundle || (!runtimeHasCompleteSupabase && !process.env[key]?.trim())) {
+        if (process.env[key] !== value) {
+          process.env[key] = value;
+          updated = true;
+        }
+      }
+    } else if (!process.env[key]?.trim()) {
+      process.env[key] = value;
+      updated = true;
+    }
+  }
+
+  if (useFileSupabaseBundle) {
+    if (!isPostgresDsn(parsed["SUPABASE_DB_URL"]) && process.env["SUPABASE_DB_URL"]) {
+      delete process.env["SUPABASE_DB_URL"];
+      updated = true;
+    }
+    if (parsed["PLAYPAUSE_DB_MODE"]?.trim()) {
+      const nextMode = parsed["PLAYPAUSE_DB_MODE"].trim();
+      if (process.env["PLAYPAUSE_DB_MODE"] !== nextMode) {
+        process.env["PLAYPAUSE_DB_MODE"] = nextMode;
+        updated = true;
+      }
+    }
+  } else if (process.env["SUPABASE_DB_URL"] && !isPostgresDsn(process.env["SUPABASE_DB_URL"])) {
+    // Ignore https:// URLs placed into SUPABASE_DB_URL so postgres.js never dials port 5432 on an HTTP host.
+    console.warn(
+      "[playpause-env] Ignoring non-PostgreSQL SUPABASE_DB_URL (expected postgres://...); using Supabase RPC mode.",
+    );
+    delete process.env["SUPABASE_DB_URL"];
+    updated = true;
+  }
+
+  if (updated) {
+    await resetCachedSupabaseClients();
+  }
+  return updated;
+}
+
+async function runEnsureLocalEnvLoaded(): Promise<void> {
+  const parsed = await readLocalEnvFile();
+  if (!parsed) {
+    if (process.env["SUPABASE_DB_URL"] && !isPostgresDsn(process.env["SUPABASE_DB_URL"])) {
+      console.warn(
+        "[playpause-env] Ignoring non-PostgreSQL SUPABASE_DB_URL (expected postgres://...); using Supabase RPC mode.",
+      );
+      delete process.env["SUPABASE_DB_URL"];
+    }
+    localEnvLoaded = true;
+    return;
+  }
+
+  const runtimeUrl = process.env["SUPABASE_URL"]?.trim();
+  const runtimeServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const runtimeHasCompleteSupabase = Boolean(runtimeUrl && runtimeServiceKey);
+  const fileUrl = parsed["SUPABASE_URL"]?.trim();
+  const fileServiceKey = parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const fileHasCompleteSupabase = Boolean(fileUrl && fileServiceKey);
+
+  let useFileSupabaseBundle = !runtimeHasCompleteSupabase && fileHasCompleteSupabase;
+  let shouldRetryLater = false;
+
+  if (
+    runtimeHasCompleteSupabase &&
+    fileHasCompleteSupabase &&
+    (runtimeUrl !== fileUrl || runtimeServiceKey !== fileServiceKey)
+  ) {
+    const runtimeHealth = await probeSupabaseRpc(runtimeUrl!, runtimeServiceKey!);
+    if (runtimeHealth === "invalid_key" || runtimeHealth === "no_schema" || runtimeHealth === "unreachable") {
+      const fileHealth = await probeSupabaseRpc(fileUrl!, fileServiceKey!);
+      if (fileHealth === "ok") {
+        useFileSupabaseBundle = true;
+        console.warn(
+          `[playpause-env] Runtime Supabase target (${getSanitizedHost(runtimeUrl)} -> ${runtimeHealth}) is not usable; falling back to local .env target (${getSanitizedHost(fileUrl)}).`,
+        );
+      } else if (runtimeHealth === "unreachable" || fileHealth === "unreachable") {
+        shouldRetryLater = true;
+      }
+    }
+  }
+
+  await applyParsedEnv(parsed, useFileSupabaseBundle, runtimeHasCompleteSupabase);
+
+  if (shouldRetryLater) {
+    localEnvRetryAfter = Date.now() + TRANSIENT_RETRY_COOLDOWN_MS;
+  } else {
+    localEnvLoaded = true;
+    localEnvRetryAfter = 0;
+  }
+}
+
+export async function ensureLocalEnvLoaded(): Promise<void> {
+  if (localEnvLoaded) return;
+  if (localEnvInFlight) {
+    await localEnvInFlight;
+    return;
+  }
+  if (localEnvRetryAfter > Date.now()) return;
+
+  localEnvInFlight = runEnsureLocalEnvLoaded()
+    .catch(() => {
+      // Rely on platform env if local .env loading fails unexpectedly.
+      localEnvRetryAfter = Date.now() + TRANSIENT_RETRY_COOLDOWN_MS;
+    })
+    .finally(() => {
+      localEnvInFlight = null;
+    });
+
+  await localEnvInFlight;
+}
+
+export async function tryRecoverLocalSupabaseEnv(
+  failedUrl: string | undefined,
+  reason: "invalid_key" | "no_schema",
+): Promise<boolean> {
+  const now = Date.now();
+  const normalizedFailedUrl = failedUrl?.trim() || "";
+  if (
+    lastRecoveryFailedUrl === normalizedFailedUrl &&
+    now - lastRecoveryAttemptAt < RECOVERY_COOLDOWN_MS
+  ) {
+    return false;
+  }
+  lastRecoveryAttemptAt = now;
+  lastRecoveryFailedUrl = normalizedFailedUrl;
+
+  const parsed = await readLocalEnvFile();
+  if (!parsed) return false;
+
+  const runtimeUrl = process.env["SUPABASE_URL"]?.trim();
+  const runtimeServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  const fileUrl = parsed["SUPABASE_URL"]?.trim();
+  const fileServiceKey = parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  if (!fileUrl || !fileServiceKey) return false;
+  if (runtimeUrl === fileUrl && runtimeServiceKey === fileServiceKey) return false;
+
+  const fileHealth = await probeSupabaseRpc(fileUrl, fileServiceKey);
+  if (fileHealth !== "ok") return false;
+
+  console.warn(
+    `[playpause-env] Runtime Supabase target (${getSanitizedHost(runtimeUrl)} -> ${reason}) failed; switched to local .env target (${getSanitizedHost(fileUrl)}).`,
+  );
+  await applyParsedEnv(parsed, true, Boolean(runtimeUrl && runtimeServiceKey));
+  localEnvLoaded = true;
+  localEnvRetryAfter = 0;
+  return true;
+}
+
+export function resetEnvLoaderStateForTests(): void {
+  localEnvLoaded = false;
+  localEnvRetryAfter = 0;
+  localEnvInFlight = null;
+  lastRecoveryAttemptAt = 0;
+  lastRecoveryFailedUrl = "";
+}
