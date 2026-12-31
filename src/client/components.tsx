@@ -111,13 +111,15 @@ export function EmptyState({ title, detail }: { title: string; detail?: string }
 export function Alert({
   children,
   kind = "info",
+  dir,
 }: {
   children: ReactNode;
   kind?: "info" | "warning" | "error" | "success";
+  dir?: "ltr" | "rtl" | "auto";
 }) {
   const Icon = kind === "error" ? AlertCircle : kind === "success" ? CheckCircle2 : CircleHelp;
   return (
-    <div className={`alert alert-${kind}`} role={kind === "error" ? "alert" : "status"}>
+    <div className={`alert alert-${kind}`} role={kind === "error" ? "alert" : "status"} dir={dir}>
       <Icon size={18} aria-hidden="true" />
       <span>{children}</span>
     </div>

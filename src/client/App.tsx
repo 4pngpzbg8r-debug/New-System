@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
-import { ensureSupabasePrimaryClient, getOAuthRedirectUrl } from "./backendAdapter.js";
+import { ensureSupabasePrimaryClient } from "./backendAdapter.js";
 import {
   AlertTriangle,
   Bell,
@@ -40,9 +40,7 @@ import {
 } from "lucide-react";
 import {
   clearCachedSupabaseToken,
-  completeGoogleOAuthSession,
   isStandaloneSession,
-  requestGoogleOAuthUrl,
   setStandaloneMode,
   signInWithUsername,
   setupOwnerAccount,
@@ -587,24 +585,7 @@ export function App() {
   }, [prefsReady, lang, dark, auth]);
 
   useEffect(() => {
-    const bootIdentity = async () => {
-      if (typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        if (params.get("oauth") === "google_complete") {
-          params.delete("oauth");
-          const remaining = params.toString();
-          const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
-          window.history.replaceState({}, document.title, cleanUrl);
-          try {
-            await completeGoogleOAuthSession();
-          } catch (err: any) {
-            if (err?.message) setAuthError(String(err.message));
-          }
-        }
-      }
-      await loadIdentity();
-    };
-    void bootIdentity();
+    void loadIdentity();
   }, [loadIdentity]);
 
   useEffect(() => {
@@ -1198,157 +1179,6 @@ export function App() {
     }
   };
 
-  const signInWithGoogle = async () => {
-    setBusy(true);
-    setAuthError(null);
-    try {
-      const oauthInit = await requestGoogleOAuthUrl();
-
-      if (oauthInit.mode === "oauth_popup" && oauthInit.url) {
-        const popup = window.open(
-          oauthInit.url,
-          "playpause_google_oauth",
-          "width=560,height=680,scrollbars=yes,resizable=yes",
-        );
-        if (!popup) {
-          throw new Error(
-            lang === "ar"
-              ? "تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مرة أخرى."
-              : "Pop-up window was blocked by your browser. Please allow pop-ups for this site and click Google again.",
-          );
-        }
-
-        await new Promise<void>((resolve, reject) => {
-          let settled = false;
-          let exchangeStarted = false;
-          const cleanup = () => {
-            window.removeEventListener("message", onMessage);
-            window.clearInterval(pollTimer);
-            window.clearTimeout(timeoutTimer);
-          };
-          const finishOk = () => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve();
-          };
-          const finishErr = (err: Error) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(err);
-          };
-
-          const tryCompleteSession = async (silentIfMissing: boolean) => {
-            if (settled || exchangeStarted) return;
-            exchangeStarted = true;
-            window.clearInterval(pollTimer);
-            try {
-              await completeGoogleOAuthSession();
-              finishOk();
-            } catch (err) {
-              if (silentIfMissing) {
-                finishErr(
-                  new Error(
-                    lang === "ar"
-                      ? "تم إغلاق نافذة تسجيل الدخول بجوجل قبل الإكمال."
-                      : "Google sign-in window was closed before completing.",
-                  ),
-                );
-              } else {
-                finishErr(err instanceof Error ? err : new Error("Google sign-in failed."));
-              }
-            }
-          };
-
-          const onMessage = (event: MessageEvent) => {
-            if (event.origin !== window.location.origin) return;
-            if (popup && event.source && event.source !== popup) return;
-            const payload = event.data as { type?: string; error?: string } | null;
-            if (payload?.type === "OAUTH_AUTH_SUCCESS") {
-              void tryCompleteSession(false);
-            } else if (payload?.type === "OAUTH_AUTH_ERROR") {
-              finishErr(new Error(payload.error || "Google sign-in failed."));
-            }
-          };
-
-          window.addEventListener("message", onMessage);
-
-          const pollTimer = window.setInterval(() => {
-            if (popup.closed) {
-              // If COOP severed window.opener, attempt handoff exchange once on close.
-              void tryCompleteSession(true);
-            }
-          }, 400);
-
-          const timeoutTimer = window.setTimeout(
-            () => {
-              finishErr(
-                new Error(
-                  lang === "ar"
-                    ? "انتهت مهلة تسجيل الدخول بجوجل. يرجى المحاولة مرة أخرى."
-                    : "Google sign-in timed out. Please try again.",
-                ),
-              );
-            },
-            5 * 60 * 1000,
-          );
-        });
-
-        playIntroSplash();
-        notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
-        await loadIdentity();
-        return;
-      }
-
-      if (oauthInit.mode === "supabase") {
-        const { data, error } = await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: {
-            redirectTo: getOAuthRedirectUrl(),
-            skipBrowserRedirect: true,
-          },
-        });
-        if (error) throw error;
-        if (data?.url) {
-          const popup = window.open(data.url, "playpause_google_oauth", "width=560,height=680");
-          if (!popup) {
-            if (window.top === window.self) {
-              window.location.assign(data.url);
-              return;
-            }
-            throw new Error(
-              "Pop-up window was blocked. Please allow pop-ups and click Google again.",
-            );
-          }
-          await new Promise<void>((resolve) => {
-            const startedAt = Date.now();
-            const timer = window.setInterval(async () => {
-              if (popup.closed || Date.now() - startedAt > 3 * 60 * 1000) {
-                window.clearInterval(timer);
-                resolve();
-              }
-            }, 500);
-          });
-          await loadIdentity();
-        }
-        return;
-      }
-
-      throw new Error(
-        oauthInit.message ||
-          (lang === "ar"
-            ? "تسجيل الدخول عبر Google غير مفعّل بعد (missing OAuth secret). يرجى إضافة Google Client ID و Client Secret في Supabase Dashboard -> Authentication -> Providers -> Google، أو استخدام اسم المستخدم وكلمة المرور."
-            : "Google Sign-In is not configured yet (missing OAuth secret). Add Google Client ID and Client Secret in Supabase Dashboard -> Authentication -> Providers -> Google, or sign in with your username and password."),
-      );
-    } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : text("error");
-      setAuthError(msg);
-      notify(msg, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const signUp = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1627,7 +1457,6 @@ export function App() {
           signupSent={signupSent}
           onSignIn={signIn}
           onSignUp={signUp}
-          onSignInWithGoogle={signInWithGoogle}
           onLogout={logout}
           onIdentityLoaded={loadIdentity}
           notify={notify}

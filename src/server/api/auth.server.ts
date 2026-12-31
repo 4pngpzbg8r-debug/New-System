@@ -73,22 +73,6 @@ function publicSupabaseRuntimeConfig(): { url: string; publishableKey: string } 
 
 export const routes: ApiRoute[] = [
   {
-    method: "GET",
-    pattern: "/api/auth/google/url",
-    handler: async () => {
-      const { handleGoogleOAuthUrlRequest } = await import("../oauth.server");
-      return handleGoogleOAuthUrlRequest();
-    },
-  },
-  {
-    method: "POST",
-    pattern: "/api/auth/google/session",
-    handler: async ({ request }) => {
-      const { handleGoogleOAuthSessionExchange } = await import("../oauth.server");
-      return handleGoogleOAuthSessionExchange(request);
-    },
-  },
-  {
     method: "POST",
     pattern: "/api/auth/login",
     handler: async ({ request }) => {

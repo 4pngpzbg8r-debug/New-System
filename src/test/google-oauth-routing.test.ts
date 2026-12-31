@@ -1,57 +1,30 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { routes as authRoutes } from "../server/api/auth.server.js";
+import { handleMockApiRequest } from "../server/api/mock.server.js";
 
-import { requestGoogleOAuthUrl } from "../client/authBridge.js";
-
-describe("Google OAuth routing (server-probed Supabase primary, fallback & safe errors)", () => {
-  it("returns the server-verified Google OAuth configuration (supabase, popup, or unconfigured)", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      Response.json({
-        mode: "supabase",
-      }),
-    );
-    try {
-      const result = await requestGoogleOAuthUrl();
-      expect(result.mode).toBe("supabase");
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/public/auth/google/url",
-        expect.objectContaining({ method: "GET", credentials: "include" }),
-      );
-    } finally {
-      fetchSpy.mockRestore();
-    }
+describe("Credential-only authentication (Google OAuth removed)", () => {
+  it("does not expose Google OAuth API routes in auth.server.ts", () => {
+    const patterns = authRoutes.map((r) => `${r.method} ${r.pattern}`);
+    expect(patterns).toContain("POST /api/auth/login");
+    expect(patterns).toContain("POST /api/auth/unlock");
+    expect(patterns).toContain("GET /api/me");
+    expect(patterns).not.toContain("GET /api/auth/google/url");
+    expect(patterns).not.toContain("POST /api/auth/google/session");
   });
 
-  it("returns unconfigured cleanly when server probe reports missing OAuth secret instead of opening a broken popup", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      Response.json({
-        mode: "unconfigured",
-        message: "Google Sign-In requires a Google OAuth Client ID and Client Secret.",
-      }),
+  it("returns 404 for removed Google OAuth endpoints in mock API handler", async () => {
+    const urlRes = await handleMockApiRequest(
+      "GET",
+      "/api/auth/google/url",
+      new Request("http://localhost:3000/api/auth/google/url"),
     );
-    try {
-      const result = await requestGoogleOAuthUrl();
-      expect(result.mode).toBe("unconfigured");
-      expect(result.message).toContain("Client Secret");
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
+    expect(urlRes.status).toBe(404);
 
-  it("returns oauth_popup fallback when configured on server", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      Response.json({
-        mode: "oauth_popup",
-        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
-        redirectUri: "https://example.run.app/auth/callback",
-      }),
+    const sessionRes = await handleMockApiRequest(
+      "POST",
+      "/api/auth/google/session",
+      new Request("http://localhost:3000/api/auth/google/session", { method: "POST" }),
     );
-    try {
-      const result = await requestGoogleOAuthUrl();
-      expect(result.mode).toBe("oauth_popup");
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    expect(sessionRes.status).toBe(404);
   });
 });

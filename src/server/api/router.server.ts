@@ -52,10 +52,6 @@ export async function handleApiRequest(
         const { handleMockApiRequest } = await import("./mock.server");
         return await handleMockApiRequest(method, path, request);
       }
-      if (method === "GET" && path === "/api/auth/google/url") {
-        const { handleGoogleOAuthUrlRequest } = await import("@/server/oauth.server");
-        return await handleGoogleOAuthUrlRequest();
-      }
       const missingConfig = getMissingDatabaseEnvKeys();
       const missingNote =
         missingConfig.length > 0

@@ -29,8 +29,6 @@ import { saveLocalMedia } from "@/server/api/storage.server";
 import { json, readJson } from "@/server/http.server";
 import {
   STANDALONE_SESSION_COOKIE,
-  handleGoogleOAuthSessionExchange,
-  handleGoogleOAuthUrlRequest,
   hashPassword,
   isAllowedRequestOrigin,
   parseCookies,
@@ -1112,13 +1110,6 @@ export async function handleMockApiRequest(
     return json({ authenticated: false });
   }
 
-  if (method === "GET" && path === "/api/auth/google/url") {
-    return handleGoogleOAuthUrlRequest();
-  }
-
-  if (method === "POST" && path === "/api/auth/google/session") {
-    return handleGoogleOAuthSessionExchange(request);
-  }
 
   if (method === "POST" && path === "/api/auth/setup-owner") {
     if (store.setupComplete || store.users.length > 0) {
