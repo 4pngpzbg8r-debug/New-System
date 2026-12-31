@@ -38,13 +38,49 @@ export function clearStandaloneSession() {
   fallbackSupabaseAccessToken = null;
 }
 
+export const AUTH_EXPIRED_EVENT = "playpause:auth-expired";
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+export function emitAuthExpired() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+  }
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  if (standaloneAccessToken) return null;
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (!error && data?.session?.access_token) {
+        fallbackSupabaseAccessToken = data.session.access_token;
+        return data.session.access_token;
+      }
+    } catch {
+      /* Ignore refresh errors; caller handles signed-out fallback. */
+    }
+    return null;
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
 export async function getAccessToken(): Promise<string | null> {
   if (standaloneAccessToken) return standaloneAccessToken;
   try {
     const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) {
-      fallbackSupabaseAccessToken = data.session.access_token;
-      return data.session.access_token;
+    const session = data.session;
+    if (session?.access_token) {
+      const expiresAtMs = session.expires_at ? session.expires_at * 1000 : 0;
+      if (expiresAtMs && expiresAtMs - Date.now() < 15_000) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) return refreshed;
+      }
+      fallbackSupabaseAccessToken = session.access_token;
+      return session.access_token;
     }
   } catch {
     /* Fall back to verified in-memory token below if storage is blocked */

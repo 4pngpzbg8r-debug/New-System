@@ -125,7 +125,15 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
     if (existing) return existing;
   }
 
-  const runRequest = async (): Promise<T> => {
+  const isAuthLifecyclePath =
+    path === "/api/public/me" ||
+    path.startsWith("/api/public/auth/") ||
+    path === "/api/public/logout";
+
+  const runRequest = async (
+    retriedAfterRefresh = false,
+    overrideToken?: string,
+  ): Promise<T> => {
     const headers = new Headers(options.headers || {});
     if (
       options.body &&
@@ -135,12 +143,21 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
       headers.set("Content-Type", "application/json");
 
     // Attach the signed-in session token so the backend can verify the caller.
-    try {
-      const { getAccessToken } = await import("./authBridge.js");
-      const token = await getAccessToken();
-      if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
-    } catch {
-      /* Requests stay unauthenticated when no session bridge is available. */
+    let attachedToken: string | null = null;
+    if (overrideToken) {
+      attachedToken = overrideToken;
+      headers.set("Authorization", `Bearer ${overrideToken}`);
+    } else {
+      try {
+        const { getAccessToken } = await import("./authBridge.js");
+        const token = await getAccessToken();
+        if (token && !headers.has("Authorization")) {
+          attachedToken = token;
+          headers.set("Authorization", `Bearer ${token}`);
+        }
+      } catch {
+        /* Requests stay unauthenticated when no session bridge is available. */
+      }
     }
 
     const suppliedKey = headers.get("Idempotency-Key");
@@ -189,6 +206,28 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
       ? await response.json().catch(() => ({}))
       : await response.text();
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        result?.error === "authentication_required" &&
+        path.startsWith("/api/public/") &&
+        !isAuthLifecyclePath
+      ) {
+        try {
+          const { clearCachedSupabaseToken, emitAuthExpired, refreshAccessToken } = await import(
+            "./authBridge.js"
+          );
+          if (!retriedAfterRefresh && isRepeatableBody(options.body)) {
+            const refreshed = await refreshAccessToken();
+            if (refreshed && refreshed !== attachedToken) {
+              return runRequest(true, refreshed);
+            }
+          }
+          clearCachedSupabaseToken();
+          emitAuthExpired();
+        } catch {
+          /* Fall through and surface the original ApiError. */
+        }
+      }
       if (storageKey && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
         clearPending(storageKey);
       }
@@ -220,9 +259,12 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const promise = runRequest();
   if (canDedupe) {
     inFlightGetRequests.set(path, promise);
-    void promise.finally(() => {
-      inFlightGetRequests.delete(path);
-    });
+    const cleanup = () => {
+      if (inFlightGetRequests.get(path) === promise) {
+        inFlightGetRequests.delete(path);
+      }
+    };
+    void promise.then(cleanup, cleanup);
   }
   return promise;
 }

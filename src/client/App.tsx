@@ -39,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  AUTH_EXPIRED_EVENT,
   clearCachedSupabaseToken,
   isStandaloneSession,
   setStandaloneMode,
@@ -587,6 +588,29 @@ export function App() {
   useEffect(() => {
     void loadIdentity();
   }, [loadIdentity]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleAuthExpired = () => {
+      if (authRef.current !== "ready") return;
+      clearCachedSupabaseToken();
+      lastSyncCursorRef.current = null;
+      setMe(null);
+      setData(emptyData);
+      setOnlineStaff([]);
+      setLocked(false);
+      setAuth("signedout");
+      setNetwork("offline");
+      notify(
+        lang === "ar"
+          ? "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."
+          : "Your session expired. Please sign in again.",
+        "warning",
+      );
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  }, [lang, notify]);
 
   useEffect(() => {
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
