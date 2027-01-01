@@ -25,8 +25,12 @@ export interface SyncSignal {
 
 type QueueListener = (count: number) => void;
 const queueListeners = new Set<QueueListener>();
-let flushInFlight: Promise<{ flushed: number; remaining: number; droppedConflicts: number }> | null =
-  null;
+let flushInFlight: Promise<{
+  flushed: number;
+  remaining: number;
+  droppedConflicts: number;
+  droppedLabels: string[];
+}> | null = null;
 let sharedBroadcastChannel: BroadcastChannel | null = null;
 let remoteSyncBroadcaster: ((signal: SyncSignal) => void) | null = null;
 const tabId =
@@ -172,13 +176,15 @@ export async function flushOfflineQueue(): Promise<{
   flushed: number;
   remaining: number;
   droppedConflicts: number;
+  droppedLabels: string[];
 }> {
   if (flushInFlight) return flushInFlight;
 
   flushInFlight = (async () => {
     const queue = readOfflineQueue();
-    if (!queue.length) return { flushed: 0, remaining: 0, droppedConflicts: 0 };
+    if (!queue.length) return { flushed: 0, remaining: 0, droppedConflicts: 0, droppedLabels: [] };
     const remaining: QueuedOperation[] = [];
+    const droppedLabels: string[] = [];
     let flushed = 0;
     let droppedConflicts = 0;
 
@@ -206,12 +212,13 @@ export async function flushOfflineQueue(): Promise<{
         }
         // Validation or version conflicts drop safely rather than blocking subsequent operations.
         droppedConflicts++;
+        if (op.label) droppedLabels.push(op.label);
       }
     }
 
     writeOfflineQueue(remaining);
     if (flushed > 0) broadcastSyncSignal("offline_queue_flushed");
-    return { flushed, remaining: remaining.length, droppedConflicts };
+    return { flushed, remaining: remaining.length, droppedConflicts, droppedLabels };
   })().finally(() => {
     flushInFlight = null;
   });

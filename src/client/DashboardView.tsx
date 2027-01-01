@@ -23,6 +23,7 @@ import {
   WalletCards,
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey } from "./api.js";
+import { consumePendingAiActions, type AiClientActionPayload } from "./backendAdapter.js";
 import { shortcutAssets } from "./assets.js";
 import {
   Badge,
@@ -160,6 +161,30 @@ export function DashboardView(props: ViewProps & { onNavigate: (page: Target) =>
   const [periodReport, setPeriodReport] = useState<any>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoverBarKey, setHoverBarKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const applyRange = (action: AiClientActionPayload) => {
+      if (action.type !== "navigate") return;
+      if (action.reportFrom || action.reportTo) {
+        setPeriod("custom");
+        if (action.reportFrom) setCustomFrom(action.reportFrom);
+        if (action.reportTo) setCustomTo(action.reportTo);
+      }
+    };
+    const queued = consumePendingAiActions(
+      (a) => a.type === "navigate" && Boolean(a.reportFrom || a.reportTo),
+    );
+    for (const q of queued) applyRange(q);
+
+    const onAiAction = (event: Event) => {
+      const detail = (event as CustomEvent<AiClientActionPayload>).detail;
+      if (!detail || detail.type !== "navigate") return;
+      if (!detail.reportFrom && !detail.reportTo) return;
+      applyRange(detail);
+    };
+    window.addEventListener("pp:ai-action", onAiAction);
+    return () => window.removeEventListener("pp:ai-action", onAiAction);
+  }, []);
 
   const visibleShortcuts = useMemo(
     () => quickShortcuts.filter((item) => canAccessPage(user, item.page)),

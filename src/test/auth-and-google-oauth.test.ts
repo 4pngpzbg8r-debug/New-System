@@ -60,6 +60,18 @@ describe("Standalone Published Auth & Google OAuth 2.0", () => {
     expect(await getAccessToken()).toBe(token);
   });
 
+  it("retains server-issued Supabase JWT in memory even if browser session persistence is blocked", async () => {
+    const fakeJwt = "headerPayloadPart.bodyPayloadPart.signaturePart";
+    const mode = await applyAuthTokens({
+      access_token: fakeJwt,
+      refresh_token: "refresh-tok-abc",
+      mode: "supabase",
+    });
+    expect(mode).toBe("supabase");
+    expect(isStandaloneSession()).toBe(false);
+    expect(await getAccessToken()).toBe(fakeJwt);
+  });
+
   it("authenticates standalone owner by username, spaced display name, or email and sets HttpOnly session cookie", async () => {
     for (const loginVariant of ["waelyoussef.com@gmail.com", "WaelYoussef", "Wael Youssef"]) {
       const res = await handleMockApiRequest(

@@ -1,19 +1,12 @@
 /**
- * Dr.Solly — Supabase Edge Function (`dr-solly`)
+ * Daktara (دكترة) — Supabase Edge Function (`dr-solly`)
  *
+ * Slug remains `dr-solly` so live Supabase deployments stay compatible.
  * Setup & Deployment:
  * 1. Add `GEMINI_API_KEY` in:
  *    Supabase Dashboard -> Edge Functions -> Secrets
- *    (Name: GEMINI_API_KEY, Value: your Gemini API key)
  * 2. Deploy the function:
  *    npx supabase functions deploy dr-solly --no-verify-jwt
- *
- * Contract:
- * - OPTIONS: CORS preflight
- * - POST `{ action: "status" }`: checks whether `GEMINI_API_KEY` is configured (no Gemini call)
- * - POST `{ action: "transcribe", audioBase64, mimeType? }`: transcribes Egyptian Arabic/English audio
- * - POST `{ prompt, history?, context? }`: sends prompt + conversation history to Gemini 2.5 Flash
- *   and returns `{ reply }`
  */
 
 declare const Deno: {
@@ -23,6 +16,7 @@ declare const Deno: {
 
 const GEMINI_MODEL = "gemini-2.5-flash";
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_TTS_MODELS = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
 
 const PLACEHOLDER_KEYS = new Set([
   "GEMINI_API_KEY",
@@ -35,7 +29,7 @@ const MAX_PROMPT_LENGTH = 4000;
 const MAX_HISTORY_ITEMS = 12;
 const MAX_HISTORY_ITEM_LENGTH = 2000;
 const MAX_AUDIO_BASE64_LENGTH = 12_000_000;
-const MAX_CONTEXT_JSON_LENGTH = 4000;
+const MAX_CONTEXT_JSON_LENGTH = 12000;
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -87,7 +81,13 @@ function sanitizeContext(context: unknown): string {
   return "";
 }
 
-function buildSystemInstruction(context: unknown): string {
+type VoiceProfile = "male" | "female";
+
+function resolveVoiceProfile(raw: unknown): VoiceProfile {
+  return String(raw || "").trim().toLowerCase() === "female" ? "female" : "male";
+}
+
+function buildSystemInstruction(context: unknown, voiceProfile: VoiceProfile = "male"): string {
   const cairoToday = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Cairo",
     year: "numeric",
@@ -95,20 +95,23 @@ function buildSystemInstruction(context: unknown): string {
     day: "2-digit",
   }).format(new Date());
 
+  const personaLine =
+    voiceProfile === "female"
+      ? "إنتي دكترة (Daktara) — المساعدة الصوتية الذكية وزمايل الشغل الجدعة في نظام PLAYPAUSE OS. شخصيتك: بنت مصرية من القاهرة ذكية، دمها خفيف، متحمسة، ودودة جداً، وبتلقطها وهي طايرة."
+      : "إنت دكترة (Daktara — اسم دلع مصري من دكاترة/أطباء) — المساعد الصوتي الذكي وزمايل الشغل الجدع في نظام PLAYPAUSE OS. شخصيتك: شاب مصري من القاهرة ذكي، دمه خفيف، متحمس، ودود جداً، وبيلقطها وهي طايرة.";
+
   const parts = [
-    "إنت Dr.Solly — المساعد الصوتي الذكي وزميل العمليات الأساسي لنظام PLAYPAUSE OS.",
-    "شخصيتك: راجل مصري ذكي، دمه خفيف، ودود، هادي، وبتفهم في إدارة الكافيه والكيدز أريا كويس أوي زي شريك ثقة.",
-    "اتكلم دائماً باللهجة المصرية العامية الطبيعية من القاهرة (زي: صباح الفل، تمام يا باشا، أيوه فهمتك، حلو أوي كده، خلينا نشوفها سوا). ممنوع الفصحى الرسمية أو اللهجات الخليجية أو الشامية أو الأسلوب الآلي.",
-    "لو المستخدم كتب بالإنجليزية رد عليه بأسلوب ودود وطبيعي ومختصر بالإنجليزية، ولو كتب بالعربي أو بالمصري رد بالعامية المصرية الأصيلة.",
-    "استخدم حس فكاهة خفيف ولطيف لما الموقف يسمح، لكن خليك عملي ودقيق وقت الأرقام أو القرارات التشغيلية.",
-    "ممنوع تماماً تأليف أو تخمين أي أرقام مبيعات أو عملاء أو ورديات أو مخزون مش موجودة في السياق اللي قدامك. لو مفيش بيانات حقيقية مرفقة للسؤال، قول بوضوح إنك محتاج تراجعها من شاشة النظام المختصة أو اطلب من المستخدم يزوّدك بالأرقام.",
+    personaLine,
+    "اتكلم دائماً بالعامية المصرية الطبيعية من القاهرة (زي: أهلاً يا ريس، من عيوني الاتنين، ثانية واحدة، مية مية، بص يا سيدي، الدنيا زي الفل). ممنوع الفصحى الرسمية أو اللهجات التانية أو الكلام البطيء الآلي.",
+    "لو المستخدم كتب بالإنجليزية، رد عليه بنفس الحماس والود بالإنجليزية بشكل طبيعي ومختصر.",
+    "لو البيانات الحقيقية مرفقة في السياق اللي قدامك، جاوب منها بدقة فورية. ممنوع تألف أرقام مش موجودة في السياق.",
     `التاريخ اليوم بتوقيت القاهرة (Africa/Cairo): ${cairoToday}. العملة: EGP.`,
-    "اجعل ردك مختصراً، واضحاً، طبيعياً، ومناسباً للقراءة والنطق الصوتي.",
+    "خلي ردودك مختصرة، سريعة الإيقاع، وطبيعية جداً لما تتقرأ بصوت عالي.",
   ];
 
   const contextText = sanitizeContext(context);
   if (contextText) {
-    parts.push(`سياق الجلسة الحالية (للمساعدة فقط بدون اختلاق أرقام): ${contextText}`);
+    parts.push(`بيانات وسياق الجلسة الحالية: ${contextText}`);
   }
 
   return parts.join("\n");
@@ -162,6 +165,123 @@ function extractGeminiText(payload: unknown): string {
     .trim();
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function wrapPcmBytesAsWav(pcm: Uint8Array, sampleRate = 24000): string {
+  if (
+    pcm.length >= 12 &&
+    pcm[0] === 0x52 &&
+    pcm[1] === 0x49 &&
+    pcm[2] === 0x46 &&
+    pcm[3] === 0x46
+  ) {
+    return bytesToBase64(pcm);
+  }
+  const wav = new Uint8Array(44 + pcm.length);
+  const view = new DataView(wav.buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) wav[offset + i] = s.charCodeAt(i);
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + pcm.length, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, pcm.length, true);
+  wav.set(pcm, 44);
+  return bytesToBase64(wav);
+}
+
+async function synthesizeSpeechWav(
+  apiKey: string,
+  text: string,
+  voiceProfile: VoiceProfile = "male",
+): Promise<{ audioBase64: string; audioMimeType: string } | null> {
+  const clean = text.replace(/[*_`#]+/g, "").trim().slice(0, 1200);
+  if (!clean) return null;
+  const voiceName = voiceProfile === "female" ? "Kore" : "Puck";
+  const promptInstruction =
+    voiceProfile === "female"
+      ? `Read aloud enthusiastically and naturally as a friendly, lively Egyptian woman from Cairo named Daktara (دكترة) at a brisk conversational tempo (never slow or robotic): ${clean}`
+      : `Read aloud enthusiastically and naturally as a friendly, lively Egyptian guy from Cairo named Daktara (دكترة) at a brisk conversational tempo (never slow or robotic): ${clean}`;
+  for (const model of GEMINI_TTS_MODELS) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: promptInstruction,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+            },
+          },
+        }),
+      });
+      if (!res.ok) continue;
+      const payload = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }>;
+          };
+        }>;
+      };
+      const parts = payload?.candidates?.[0]?.content?.parts || [];
+      const inline = parts.find((p) => p.inlineData?.data)?.inlineData;
+      if (!inline?.data) continue;
+      const rawBytes = base64ToBytes(inline.data);
+      const mime = (inline.mimeType || "").toLowerCase();
+      if (!mime || mime.includes("l16") || mime.includes("pcm") || mime.includes("wav")) {
+        const rateMatch = /rate=(\d+)/i.exec(mime);
+        const rate = rateMatch?.[1] ? Number(rateMatch[1]) : 24000;
+        return {
+          audioBase64: wrapPcmBytesAsWav(rawBytes, Number.isFinite(rate) && rate > 0 ? rate : 24000),
+          audioMimeType: "audio/wav",
+        };
+      }
+      return {
+        audioBase64: inline.data,
+        audioMimeType: inline.mimeType || "audio/wav",
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 async function mapGeminiErrorResponse(res: Response): Promise<Response> {
   const status = res.status;
   let detail = "";
@@ -183,7 +303,7 @@ async function mapGeminiErrorResponse(res: Response): Promise<Response> {
       {
         error: "invalid_gemini_api_key",
         message:
-          "مفتاح GEMINI_API_KEY الموجود في Supabase Secrets غير صالح أو لا يملك صلاحية الوصول إلى Gemini. يرجى تحديث المفتاح والمحاولة مرة أخرى.",
+          "مفتاح GEMINI_API_KEY الموجود في Supabase Secrets غير صالح أو لا يملك صلاحية الوصول إلى Gemini.",
       },
       502,
     );
@@ -193,7 +313,7 @@ async function mapGeminiErrorResponse(res: Response): Promise<Response> {
     return jsonResponse(
       {
         error: "gemini_rate_limited",
-        message: "خدمة Dr.Solly وصلت للحد المؤقت لطلبات Gemini. استنى لحظات وجرّب تاني.",
+        message: "دكترة عليه ضغط لحظي دلوقتي، استنى ثواني وجرّب تاني يا ريس.",
       },
       429,
     );
@@ -203,8 +323,8 @@ async function mapGeminiErrorResponse(res: Response): Promise<Response> {
     {
       error: "gemini_request_failed",
       message: detail
-        ? `تعذر الحصول على رد من خدمة Dr.Solly حالياً (${status}). يرجى المحاولة بعد قليل.`
-        : "تعذر الحصول على رد من خدمة Dr.Solly حالياً. يرجى المحاولة مرة أخرى.",
+        ? `تعذر الحصول على رد من دكترة حالياً (${status}). يرجى المحاولة بعد قليل.`
+        : "تعذر الحصول على رد من دكترة حالياً. يرجى المحاولة مرة أخرى.",
     },
     status >= 400 && status < 600 ? 502 : 500,
   );
@@ -229,7 +349,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse(
       {
         error: "method_not_allowed",
-        message: "الطريقة غير مدعومة. استخدم POST للتحدث مع Dr.Solly.",
+        message: "الطريقة غير مدعومة. استخدم POST للتحدث مع دكترة.",
       },
       405,
     );
@@ -242,7 +362,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse(
         {
           error: "invalid_json",
-          message: "صيغة الطلب غير صحيحة. يرجى إرسال كائن JSON صالح.",
+          message: "صيغة الطلب غير صحيحة.",
         },
         400,
       );
@@ -252,7 +372,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse(
       {
         error: "invalid_json",
-        message: "تعذر قراءة بيانات الطلب. يرجى المحاولة مرة أخرى.",
+        message: "تعذر قراءة بيانات الطلب.",
       },
       400,
     );
@@ -260,18 +380,43 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const apiKey = getConfiguredGeminiKey();
   const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "chat";
+  const voiceProfile = resolveVoiceProfile(body.voiceProfile);
 
-  // Lightweight secret-presence check without making a Gemini API call
   if (action === "status") {
     if (!apiKey) return missingKeyResponse();
-    return jsonResponse({ configured: true, missingKey: false });
+    return jsonResponse({
+      configured: true,
+      missingKey: false,
+      assistantName: "Daktara",
+      assistantNameAr: "دكترة",
+    });
   }
 
   if (!apiKey) {
     return missingKeyResponse();
   }
 
-  // Optional audio transcription using the same Gemini 2.5 Flash endpoint
+  if (action === "tts") {
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text) {
+      return jsonResponse({ error: "empty_text", message: "مفيش نص لتحويله لصوت." }, 400);
+    }
+    const tts = await synthesizeSpeechWav(apiKey, text, voiceProfile);
+    if (!tts) {
+      return jsonResponse(
+        { error: "tts_failed", message: "تعذر توليد صوت دكترة حالياً." },
+        502,
+      );
+    }
+    return jsonResponse({
+      assistantName: "Daktara",
+      assistantNameAr: "دكترة",
+      voiceProfile,
+      audioBase64: tts.audioBase64,
+      audioMimeType: tts.audioMimeType,
+    });
+  }
+
   if (action === "transcribe") {
     const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
     const rawMime = typeof body.mimeType === "string" ? body.mimeType.trim() : "audio/webm";
@@ -294,7 +439,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             role: "user",
             parts: [
               {
-                text: "فرّغ الكلام الموجود في التسجيل الصوتي ده بدقة باللغة الأصلية (غالباً عامية مصرية أو إنجليزية). اكتب النص المسموع فقط بدون أي مقدمات أو تعليقات.",
+                text: "فرّغ الكلام الموجود في التسجيل الصوتي ده بدقة باللغة الأصلية (غالباً عامية مصرية أو إنجليزية). اكتب النص المسموع فقط بدون أي مقدمات.",
               },
               {
                 inline_data: {
@@ -328,7 +473,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // Default chat flow: { prompt, history?, context? } -> { reply }
   const rawPrompt =
     typeof body.prompt === "string"
       ? body.prompt
@@ -341,7 +485,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse(
       {
         error: "empty_prompt",
-        message: "اكتب أو قول رسالتك الأول يا باشا عشان أقدر أساعدك.",
+        message: "اكتب أو قول رسالتك الأول يا ريس عشان أقدر أساعدك.",
       },
       400,
     );
@@ -360,11 +504,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const geminiRes = await callGemini(apiKey, {
       system_instruction: {
-        parts: [{ text: buildSystemInstruction(body.context) }],
+        parts: [{ text: buildSystemInstruction(body.context, voiceProfile) }],
       },
       contents: buildGeminiContents(prompt, body.history),
       generationConfig: {
-        temperature: 0.7,
+        temperature: 0.75,
         maxOutputTokens: 1024,
       },
     });
@@ -379,18 +523,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse(
         {
           error: "empty_gemini_reply",
-          message: "معلش يا باشا، الرد رجع فاضي من الخدمة. جرّب تسألني تاني بصياغة أوضح.",
+          message: "معلش يا ريس، الرد رجع فاضي. جرّب تسألني تاني بصياغة أوضح.",
         },
         502,
       );
     }
 
-    return jsonResponse({ reply });
+    const speak = body.speak === true;
+    const tts = speak ? await synthesizeSpeechWav(apiKey, reply, voiceProfile) : null;
+
+    return jsonResponse({
+      assistantName: "Daktara",
+      assistantNameAr: "دكترة",
+      voiceProfile,
+      reply,
+      audioBase64: tts?.audioBase64 ?? null,
+      audioMimeType: tts?.audioMimeType ?? null,
+    });
   } catch {
     return jsonResponse(
       {
-        error: "dr_solly_unreachable",
-        message: "تعذر الاتصال بخدمة Gemini حالياً. تأكد من الاتصال وجرّب تاني.",
+        error: "daktara_unreachable",
+        message: "تعذر الاتصال بخدمة دكترة حالياً. تأكد من الاتصال وجرّب تاني.",
       },
       502,
     );

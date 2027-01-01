@@ -1,4 +1,4 @@
-const CACHE_NAME = "playpause-os-shell-v4";
+const CACHE_NAME = "playpause-os-shell-v5";
 const CORE_ASSETS = ["/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

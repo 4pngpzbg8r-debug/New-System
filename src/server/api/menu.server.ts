@@ -912,6 +912,7 @@ register.post("/api/menu/imports", manager, async (req, res, next) => {
       pageCount: extracted?.pageCount || 0,
       candidateCount: textCandidates.length,
       pricedCandidates: textCandidates.filter((x) => x.priceMinor !== null).length,
+      missingPriceCount: textCandidates.filter((x) => x.priceMinor === null).length,
       uncertainCandidates: staged.filter(
         (x) =>
           !x.extracted.existingItem && (x.warnings.length > 0 || x.extracted.priceMinor === null),
@@ -921,7 +922,7 @@ register.post("/api/menu/imports", manager, async (req, res, next) => {
       ocrUsed: Boolean(extracted?.ocrUsed),
       ocrAvailable: Boolean(extracted?.ocrAvailable),
       textExtractor: extracted?.textExtractor || null,
-      parser: file.spreadsheet ? "spreadsheet-structured-v2" : "pdf-ocr-column-v2",
+      parser: file.spreadsheet ? "spreadsheet-structured-v3" : "pdf-ocr-column-v3",
       parseError: parseError ? parseError?.message || "File could not be safely parsed" : null,
     };
     const result = await withTransaction(async (connection) => {
@@ -1306,6 +1307,8 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
       confirmDeactivations: z.boolean().default(false),
       autoApproveValid: z.boolean().default(false),
       ignoreIncomplete: z.boolean().default(false),
+      importMode: z.enum(["add_new", "update_matching", "replace_all"]).default("update_matching"),
+      confirmReplaceAll: z.boolean().default(false),
     })
     .strict()
     .safeParse(req.body);
@@ -1320,7 +1323,16 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
       .json({ error: error.code || "idempotency_key_required" });
   }
   const actor = userOf(req);
+  const { importMode, confirmReplaceAll } = body.data;
   try {
+    if (importMode === "replace_all" && !confirmReplaceAll) {
+      throw Object.assign(
+        new Error(
+          "Replacing all active menu items requires explicit confirmation (confirmReplaceAll).",
+        ),
+        { status: 409, code: "replace_all_confirmation_required" },
+      );
+    }
     const result = await withTransaction(async (connection) => {
       await lockAppState(connection);
       const duplicate = await findIdempotent<any>(connection, key, actor.id, "menu.import.confirm");
@@ -1353,18 +1365,23 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
         for (const row of items) {
           const data = fromJson<any>(row.extracted_json, {});
           const validName = typeof data.name === "string" && data.name.trim().length > 0;
+          const validPrice =
+            typeof data.priceMinor === "number" &&
+            Number.isSafeInteger(data.priceMinor) &&
+            data.priceMinor >= 0;
           if (data.existingItem) {
             row.action = "ignore";
             row.reviewed_by = actor.id;
             data.warningsAcknowledged = true;
-          } else if (validName) {
-            if (typeof data.priceMinor !== "number" || !Number.isSafeInteger(data.priceMinor) || data.priceMinor < 0) {
-              data.priceMinor = 5000;
-            }
+          } else if (validName && validPrice) {
             if (!data.category || !String(data.category).trim()) {
-              data.category = "Beverages & Desserts";
+              data.category = "Uncategorized";
             }
-            row.action = row.match_menu_item_id ? "update" : "add";
+            if (importMode === "add_new" && row.match_menu_item_id) {
+              row.action = "ignore";
+            } else {
+              row.action = row.match_menu_item_id ? "update" : "add";
+            }
             row.reviewed_by = actor.id;
             data.warningsAcknowledged = true;
           } else if (body.data.ignoreIncomplete) {
@@ -1379,22 +1396,26 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
           }
           row.extracted_json = JSON.stringify(data);
         }
+      } else if (importMode === "add_new") {
+        for (const row of items) {
+          if (row.action === "update" || row.action === "deactivate") {
+            row.action = "ignore";
+          }
+        }
       }
       const incomplete = items.filter((x) => x.action === "review" || !x.reviewed_by);
-      if (incomplete.length && !body.data.ignoreIncomplete) {
+      if (incomplete.length) {
+        if (!body.data.ignoreIncomplete) {
+          throw Object.assign(
+            new Error(
+              `${incomplete.length} extracted menu item(s) still require manual price/review before publishing.`,
+            ),
+            { status: 409, code: "unreviewed_import_items" },
+          );
+        }
         for (const row of incomplete) {
-          const data = fromJson<any>(row.extracted_json, {});
-          if (data.name) {
-            if (typeof data.priceMinor !== "number" || data.priceMinor < 0) data.priceMinor = 5000;
-            if (!data.category) data.category = "Café Specialties";
-            row.action = row.match_menu_item_id ? "update" : "add";
-            row.reviewed_by = actor.id;
-            data.warningsAcknowledged = true;
-            row.extracted_json = JSON.stringify(data);
-          } else {
-            row.action = "ignore";
-            row.reviewed_by = actor.id;
-          }
+          row.action = "ignore";
+          row.reviewed_by = actor.id;
         }
       }
       for (const row of items) {
@@ -1402,7 +1423,9 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
         data.warningsAcknowledged = true;
         row.extracted_json = JSON.stringify(data);
       }
-      const deactivations = body.data.autoApproveValid ? [] : items.filter((x) => x.action === "deactivate");
+      const deactivations = body.data.autoApproveValid
+        ? []
+        : items.filter((x) => x.action === "deactivate");
       if (deactivations.length && !body.data.confirmDeactivations)
         throw Object.assign(
           new Error(
@@ -1410,6 +1433,7 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
           ),
           { status: 409, code: "deactivation_confirmation_required" },
         );
+      const touchedItemIds = new Set<string>();
       const counts = { added: 0, updated: 0, deactivated: 0, ignored: 0 };
       for (const row of items) {
         const data = fromJson<any>(row.extracted_json, {});
@@ -1488,6 +1512,7 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
               actor.id,
             ],
           );
+          touchedItemIds.add(id);
           counts.added++;
         } else {
           const beforeRows = await connection.rows(
@@ -1528,7 +1553,31 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
             },
             { name: data.name, priceMinor: data.priceMinor, currency: data.currency, importId },
           );
+          touchedItemIds.add(String(row.match_menu_item_id));
           counts.updated++;
+        }
+      }
+      if (importMode === "replace_all" && confirmReplaceAll && touchedItemIds.size > 0) {
+        const activeRows = await connection.rows(
+          "SELECT id,name FROM menu_items WHERE active=TRUE FOR UPDATE",
+        );
+        for (const existingItem of activeRows as any[]) {
+          const existingId = String(existingItem.id);
+          if (touchedItemIds.has(existingId)) continue;
+          await connection.execute(
+            "UPDATE menu_items SET active=FALSE,updated_by=?,version=version+1 WHERE id=?",
+            [actor.id, existingId],
+          );
+          await writeAudit(
+            connection,
+            actor.id,
+            "menu.item_deactivated_from_replace",
+            "menu_item",
+            existingId,
+            { active: true, name: existingItem.name },
+            { active: false, importId, importMode },
+          );
+          counts.deactivated++;
         }
       }
       const currencyRows = await connection.rows(
@@ -1544,6 +1593,7 @@ register.post("/api/menu/imports/:id/confirm", manager, async (req, res, next) =
       const summary = {
         ...fromJson<any>(importRow.summary_json, {}),
         ...counts,
+        importMode,
         appliedAt: new Date().toISOString(),
         appliedBy: actor.id,
       };

@@ -17,13 +17,47 @@ import {
 
 export type BackendProvider = "supabase" | "none";
 
+export type AiClientActionPayload =
+  | {
+      type: "navigate";
+      page: string;
+      reportFrom?: string;
+      reportTo?: string;
+      reportDivision?: string;
+    }
+  | { type: "print_ticket"; ticketId: string }
+  | { type: "print_invoice"; orderId: string };
+
 export interface EdgeFunctionPayload {
   error?: string;
   missingKey?: boolean;
   configured?: boolean;
+  assistantName?: string;
+  assistantNameAr?: string;
+  voiceProfile?: "male" | "female";
+  autoSpeak?: boolean;
   message?: string;
   reply?: string;
   transcript?: string;
+  audioBase64?: string | null;
+  audioMimeType?: string | null;
+  clientActions?: AiClientActionPayload[];
+  toolResults?: Array<{
+    name: string;
+    status: "success" | "awaiting_confirmation" | "denied" | "failed";
+    summary: string;
+    data?: unknown;
+  }>;
+  pendingConfirmation?: {
+    token: string;
+    toolName: string;
+    titleAr: string;
+    titleEn: string;
+    descriptionAr: string;
+    descriptionEn: string;
+    expiresAt: string;
+  } | null;
+  status?: string;
 }
 
 export interface DrSollyInvokeResult<T = EdgeFunctionPayload> {
@@ -217,50 +251,74 @@ export function isMissingKeyPayload(
   return payload.missingKey === true || payload.error === "missing_gemini_api_key";
 }
 
-export async function parseEdgeFunctionError(
+export function parseEdgeFunctionError(
   error: unknown,
   fallbackMessage: string,
-): Promise<{ message: string; isMissingKey: boolean; status?: number; code?: string }> {
-  if (error && typeof error === "object") {
-    const maybeContext = (error as { context?: unknown }).context;
-    if (maybeContext && typeof (maybeContext as Response).json === "function") {
-      try {
-        const res = maybeContext as Response;
-        const cloned = typeof res.clone === "function" ? res.clone() : res;
-        const body = (await cloned.json()) as EdgeFunctionPayload;
-        if (body && typeof body === "object") {
-          return {
-            message:
-              typeof body.message === "string" && body.message.trim()
-                ? body.message.trim()
-                : fallbackMessage,
-            isMissingKey: isMissingKeyPayload(body),
-            status: res.status,
-            code: typeof body.error === "string" ? body.error : undefined,
-          };
+): Promise<{
+  message: string;
+  isMissingKey: boolean;
+  status?: number;
+  code?: string;
+  recoverable?: boolean;
+}> {
+  return (async () => {
+    const rawRecoverable = shouldFallbackToSecondary(error);
+    if (error && typeof error === "object") {
+      const maybeContext = (error as { context?: unknown }).context;
+      if (maybeContext && typeof (maybeContext as Response).json === "function") {
+        try {
+          const res = maybeContext as Response;
+          const cloned = typeof res.clone === "function" ? res.clone() : res;
+          const body = (await cloned.json()) as EdgeFunctionPayload;
+          if (body && typeof body === "object") {
+            const bodyMsg = typeof body.message === "string" ? body.message.trim() : "";
+            const isFunctionNotFound =
+              res.status === 404 ||
+              /requested function was not found/i.test(bodyMsg) ||
+              body.error === "NOT_FOUND";
+            return {
+              message: isFunctionNotFound
+                ? fallbackMessage
+                : bodyMsg || fallbackMessage,
+              isMissingKey: isMissingKeyPayload(body),
+              status: res.status,
+              code: typeof body.error === "string" ? body.error : undefined,
+              recoverable:
+                rawRecoverable || shouldFallbackToSecondary(bodyMsg || body.error, res.status),
+            };
+          }
+        } catch {
+          // Non-JSON error response; fall through
         }
-      } catch {
-        // Non-JSON error response; fall through
+      }
+      const rawMsg = (error as { message?: unknown }).message;
+      if (typeof rawMsg === "string" && rawMsg.trim()) {
+        const lower = rawMsg.toLowerCase();
+        if (
+          lower.includes("failed to send a request") ||
+          lower.includes("fetch") ||
+          lower.includes("requested function was not found") ||
+          lower.includes("non-2xx status code")
+        ) {
+          return { message: fallbackMessage, isMissingKey: false, recoverable: true };
+        }
+        return {
+          message: rawMsg.trim(),
+          isMissingKey: false,
+          recoverable: shouldFallbackToSecondary(rawMsg),
+        };
       }
     }
-    const rawMsg = (error as { message?: unknown }).message;
-    if (typeof rawMsg === "string" && rawMsg.trim()) {
-      const lower = rawMsg.toLowerCase();
-      if (lower.includes("failed to send a request") || lower.includes("fetch")) {
-        return { message: fallbackMessage, isMissingKey: false };
-      }
-      return { message: rawMsg.trim(), isMissingKey: false };
-    }
-  }
-  return { message: fallbackMessage, isMissingKey: false };
+    return { message: fallbackMessage, isMissingKey: false, recoverable: rawRecoverable };
+  })();
 }
 
-async function callSameOriginAiEndpoint<T extends EdgeFunctionPayload>(
+export async function callSameOriginAiEndpoint<T extends EdgeFunctionPayload>(
   fallbackPath: string,
   payload: Record<string, unknown>,
-): Promise<T | null> {
+): Promise<{ ok: boolean; data: T | null; status?: number; errorMessage?: string; isMissingKey?: boolean }> {
   if (!fallbackPath.startsWith("/") || fallbackPath.startsWith("//") || fallbackPath.includes("://")) {
-    return null;
+    return { ok: false, data: null };
   }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
 
@@ -279,30 +337,41 @@ async function callSameOriginAiEndpoint<T extends EdgeFunctionPayload>(
       credentials: "include",
       body: JSON.stringify(payload),
     });
+    const json = (await res.json().catch(() => null)) as T | null;
     if (!res.ok) {
       logBackendStatus(
         "warn",
-        `تعذّر تنفيذ طلب Dr.Solly عبر مسار الخادم الموحد (${res.status}).`,
+        `تعذّر تنفيذ طلب دكترة عبر مسار الخادم الموحد (${res.status}).`,
       );
-      return null;
+      return {
+        ok: false,
+        data: null,
+        status: res.status,
+        errorMessage:
+          json && typeof json.message === "string" && json.message.trim()
+            ? json.message.trim()
+            : undefined,
+        isMissingKey:
+          Boolean(json?.error === "gemini_not_configured" || json?.error === "gemini_key_invalid") ||
+          isMissingKeyPayload(json),
+      };
     }
-    const json = (await res.json()) as T;
-    if (!json || typeof json !== "object") return null;
-    return json;
+    if (!json || typeof json !== "object") return { ok: false, data: null, status: res.status };
+    return { ok: true, data: json, status: res.status };
   } catch (err) {
     logBackendStatus(
       "warn",
       "تعذّر الوصول إلى مسار الذكاء الاصطناعي على الخادم الموحد — النظام مستمر بشكل طبيعي.",
       err,
     );
-    return null;
+    return { ok: false, data: null };
   }
 }
 
 /**
- * Invokes Dr.Solly via the single Supabase Edge Function `dr-solly`, with an
- * optional same-origin `/api/public/ai/*` route served by the exact same
- * Supabase-backed application server.
+ * Invokes Daktara (دكترة) via the Supabase Edge Function (`dr-solly`), with an
+ * automatic fallback to the same-origin `/api/public/ai/*` endpoint on the
+ * unified server whenever the Edge Function is unreachable or returns 404.
  */
 export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunctionPayload>(options: {
   body: Record<string, unknown>;
@@ -313,7 +382,12 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
 }): Promise<DrSollyInvokeResult<T>> {
   ensureSupabasePrimaryClient();
 
-  let primaryError: { message: string; isMissingKey: boolean; status?: number } | null = null;
+  let primaryError: {
+    message: string;
+    isMissingKey: boolean;
+    status?: number;
+    recoverable?: boolean;
+  } | null = null;
 
   if (isSupabaseClientConfigured() && supabase.functions?.invoke) {
     try {
@@ -329,6 +403,7 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
               "مفتاح GEMINI_API_KEY غير مضبوط في Secrets على Supabase.",
             isMissingKey: true,
             status: 503,
+            recoverable: false,
           };
         } else {
           return {
@@ -346,6 +421,7 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
           message: parsed.message,
           isMissingKey: parsed.isMissingKey,
           status: parsed.status,
+          recoverable: parsed.recoverable,
         };
       }
     } catch (err) {
@@ -354,6 +430,7 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
         message: parsed.message,
         isMissingKey: parsed.isMissingKey,
         status: parsed.status,
+        recoverable: parsed.recoverable,
       };
     }
   } else {
@@ -365,31 +442,37 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
       message: options.fallbackErrorMessage,
       isMissingKey: false,
       status: 503,
+      recoverable: true,
     };
   }
 
-  // Only retry via the same-origin route when explicitly allowed and Edge Function is unreachable/rate-limited.
-  // Never mask missing GEMINI_API_KEY during a lightweight `status` probe.
+  // Fallback to same-origin /api/public/ai/* when Edge Function is unavailable/not found.
   const canTrySameOrigin =
     Boolean(options.allowSecondaryFallback && options.fallbackPath) &&
     !primaryError.isMissingKey &&
-    shouldFallbackToSecondary(primaryError.message, primaryError.status);
+    (primaryError.recoverable === true ||
+      shouldFallbackToSecondary(primaryError.message, primaryError.status));
 
   if (canTrySameOrigin && options.fallbackPath) {
     logBackendStatus(
       "warn",
-      "فشل استدعاء Supabase Edge Function (dr-solly) — جاري المحاولة عبر مسار الخادم الموحد.",
+      "تعذّر الاتصال المباشر بوظيفة Edge (dr-solly) — جاري المحاولة عبر مسار الخادم الموحد.",
       primaryError.message,
     );
-    const sameOriginData = await callSameOriginAiEndpoint<T>(
+    const sameOriginRes = await callSameOriginAiEndpoint<T>(
       options.fallbackPath,
       options.fallbackPayload ?? options.body,
     );
+    const sameOriginData = sameOriginRes.data;
     if (
+      sameOriginRes.ok &&
       sameOriginData &&
-      (sameOriginData.reply || sameOriginData.transcript || sameOriginData.configured)
+      (sameOriginData.reply ||
+        sameOriginData.transcript ||
+        sameOriginData.configured ||
+        sameOriginData.audioBase64)
     ) {
-      logBackendStatus("info", "تم استلام رد Dr.Solly عبر مسار الخادم الموحد بنجاح.");
+      logBackendStatus("info", "تم استلام رد دكترة عبر مسار الخادم الموحد بنجاح.");
       return {
         ok: true,
         provider: "supabase",
@@ -397,6 +480,16 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
         errorMessage: null,
         isMissingKey: false,
         status: 200,
+      };
+    }
+    if (sameOriginRes.errorMessage) {
+      return {
+        ok: false,
+        provider: "none",
+        data: null,
+        errorMessage: sameOriginRes.errorMessage,
+        isMissingKey: Boolean(sameOriginRes.isMissingKey),
+        status: sameOriginRes.status,
       };
     }
   }
@@ -410,3 +503,40 @@ export async function invokeDrSolly<T extends EdgeFunctionPayload = EdgeFunction
     status: primaryError.status,
   };
 }
+
+const PENDING_AI_ACTION_TTL_MS = 8000;
+const pendingAiActions: Array<{ action: AiClientActionPayload; expiresAt: number }> = [];
+
+export function publishAiClientAction(action: AiClientActionPayload): void {
+  const now = Date.now();
+  // Prune expired items
+  for (let i = pendingAiActions.length - 1; i >= 0; i--) {
+    if (pendingAiActions[i]!.expiresAt <= now) pendingAiActions.splice(i, 1);
+  }
+  pendingAiActions.push({ action, expiresAt: now + PENDING_AI_ACTION_TTL_MS });
+  if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+    window.dispatchEvent(new CustomEvent<AiClientActionPayload>("pp:ai-action", { detail: action }));
+  }
+}
+
+export function consumePendingAiActions(
+  predicate: (action: AiClientActionPayload) => boolean,
+): AiClientActionPayload[] {
+  const now = Date.now();
+  const matched: AiClientActionPayload[] = [];
+  for (let i = pendingAiActions.length - 1; i >= 0; i--) {
+    const entry = pendingAiActions[i]!;
+    if (entry.expiresAt <= now) {
+      pendingAiActions.splice(i, 1);
+      continue;
+    }
+    if (predicate(entry.action)) {
+      matched.unshift(entry.action);
+      pendingAiActions.splice(i, 1);
+    }
+  }
+  return matched;
+}
+
+export const invokeDaktora = invokeDrSolly;
+export const invokeDaktara = invokeDrSolly;

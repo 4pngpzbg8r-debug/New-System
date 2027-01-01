@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { json, readJson, requireUser } from "@/server/http.server";
 import {
-  DR_SOLLY_NAME,
+  DAKTARA_NAME,
+  DAKTARA_NAME_AR,
   executeAiTool,
   formatAiProviderError,
   getUserAiHistory,
   getUserAiPreferences,
   getVoiceProfiles,
   isGeminiConfigured,
+  resolveVoiceProfile,
   runPlayPauseAiChat,
   saveUserAiPreferences,
   synthesizeEgyptianSpeech,
@@ -16,9 +18,13 @@ import {
 } from "@/server/domain/playpauseAi.server";
 import type { ApiRoute } from "./router.server";
 
+const voiceProfileEnum = z.enum(["male", "female"]);
+
 const chatSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   speak: z.boolean().optional().default(true),
+  voiceProfile: voiceProfileEnum.optional(),
+  currentPage: z.string().trim().max(40).optional(),
   history: z
     .array(
       z.object({
@@ -42,10 +48,12 @@ const transcribeSchema = z.object({
 
 const ttsSchema = z.object({
   text: z.string().trim().min(1).max(1200),
+  voiceProfile: voiceProfileEnum.optional(),
 });
 
 const prefsSchema = z.object({
-  autoSpeak: z.boolean().default(true),
+  voiceProfile: voiceProfileEnum.optional(),
+  autoSpeak: z.boolean().optional(),
 });
 
 export const routes: ApiRoute[] = [
@@ -56,8 +64,9 @@ export const routes: ApiRoute[] = [
       const actor = await requireUser(request);
       const prefs = await getUserAiPreferences(actor.id);
       return json({
-        assistantName: DR_SOLLY_NAME,
-        voiceProfile: "male",
+        assistantName: DAKTARA_NAME,
+        assistantNameAr: DAKTARA_NAME_AR,
+        voiceProfile: prefs.voiceProfile,
         autoSpeak: prefs.autoSpeak,
         voices: getVoiceProfiles(),
         configured: isGeminiConfigured(),
@@ -72,8 +81,21 @@ export const routes: ApiRoute[] = [
       const raw = await readJson(request);
       const parsed = prefsSchema.safeParse(raw);
       if (!parsed.success) return json({ error: "invalid_preferences" }, 400);
-      await saveUserAiPreferences(actor.id, { voiceProfile: "male", autoSpeak: parsed.data.autoSpeak });
-      return json({ saved: true, assistantName: DR_SOLLY_NAME, voiceProfile: "male", autoSpeak: parsed.data.autoSpeak });
+      const current = await getUserAiPreferences(actor.id);
+      const nextVoiceProfile = resolveVoiceProfile(parsed.data.voiceProfile ?? current.voiceProfile);
+      const nextAutoSpeak =
+        typeof parsed.data.autoSpeak === "boolean" ? parsed.data.autoSpeak : current.autoSpeak;
+      await saveUserAiPreferences(actor.id, {
+        voiceProfile: nextVoiceProfile,
+        autoSpeak: nextAutoSpeak,
+      });
+      return json({
+        saved: true,
+        assistantName: DAKTARA_NAME,
+        assistantNameAr: DAKTARA_NAME_AR,
+        voiceProfile: nextVoiceProfile,
+        autoSpeak: nextAutoSpeak,
+      });
     },
   },
   {
@@ -96,19 +118,25 @@ export const routes: ApiRoute[] = [
         return json({ error: "invalid_ai_message", details: parsed.error.issues.map((i) => i.message) }, 400);
       }
       const savedPrefs = await getUserAiPreferences(actor.id);
+      const voiceProfile = resolveVoiceProfile(parsed.data.voiceProfile ?? savedPrefs.voiceProfile);
       try {
         const result = await runPlayPauseAiChat({
           actor,
           message: parsed.data.message,
-          voiceProfile: "male",
+          voiceProfile,
           speak: parsed.data.speak && savedPrefs.autoSpeak !== false,
+          currentPage: parsed.data.currentPage,
           history: parsed.data.history,
         });
-        return json({ ...result, assistantName: DR_SOLLY_NAME });
+        return json({
+          ...result,
+          assistantName: DAKTARA_NAME,
+          assistantNameAr: DAKTARA_NAME_AR,
+        });
       } catch (err) {
         const formatted = formatAiProviderError(
           err,
-          "Dr.Solly غير متاح مؤقتاً، بس كل وظائف النظام شغالة عادي.",
+          "دكترة غير متاح لحظياً، بس كل وظائف النظام شغالة عادي.",
         );
         return json({ error: formatted.code, message: formatted.message }, formatted.status);
       }
@@ -125,20 +153,21 @@ export const routes: ApiRoute[] = [
       const verified = verifyConfirmationToken(parsed.data.token, actor.id);
       if (!verified) {
         return json(
-          { error: "confirmation_expired", message: "صلاحية طلب التأكيد انتهت، أعد إرسال الأمر." },
+          { error: "confirmation_expired", message: "صلاحية طلب التأكيد انتهت، ابعت الأمر من تاني يا ريس." },
           409,
         );
       }
       if (parsed.data.decision === "cancel") {
         return json({
           status: "cancelled",
-          reply: "تمام يا باشا، لغينا العملية ومفيش أي حاجة اتغيرت.",
+          reply: "مية مية، لغينا العملية ومفيش أي حاجة اتغيرت.",
         });
       }
       const execOut = await executeAiTool(actor, verified.toolName, verified.args, true);
       return json({
         status: execOut.result.status,
         result: execOut.result,
+        clientActions: execOut.clientAction ? [execOut.clientAction] : [],
         reply: execOut.result.summary,
       });
     },
@@ -167,20 +196,23 @@ export const routes: ApiRoute[] = [
     method: "POST",
     pattern: "/api/ai/tts",
     handler: async ({ request }) => {
-      await requireUser(request);
+      const actor = await requireUser(request);
       const raw = await readJson(request);
       const parsed = ttsSchema.safeParse(raw);
       if (!parsed.success) return json({ error: "invalid_tts_payload" }, 400);
+      const savedPrefs = await getUserAiPreferences(actor.id);
+      const voiceProfile = resolveVoiceProfile(parsed.data.voiceProfile ?? savedPrefs.voiceProfile);
       try {
-        const audio = await synthesizeEgyptianSpeech(parsed.data.text, "male");
+        const audio = await synthesizeEgyptianSpeech(parsed.data.text, voiceProfile);
         return json({
-          assistantName: DR_SOLLY_NAME,
+          assistantName: DAKTARA_NAME,
+          assistantNameAr: DAKTARA_NAME_AR,
           audioBase64: audio.data,
           audioMimeType: audio.mimeType,
-          voiceProfile: "male",
+          voiceProfile,
         });
       } catch (err) {
-        const formatted = formatAiProviderError(err, "تعذر توليد صوت Dr.Solly حالياً.");
+        const formatted = formatAiProviderError(err, "تعذر توليد صوت دكترة حالياً.");
         return json({ error: formatted.code, message: formatted.message }, formatted.status);
       }
     },

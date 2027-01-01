@@ -17,6 +17,7 @@ import {
   dedupeRequest,
   getOAuthRedirectUrl,
   invokeDrSolly,
+  parseEdgeFunctionError,
   shouldFallbackToSecondary,
   withBackendFallback,
 } from "../client/backendAdapter.js";
@@ -48,13 +49,13 @@ describe("backendAdapter (single Supabase server)", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("retries via same-origin Supabase-backed server route when dr-solly hits failure or quota error", async () => {
+  it("retries via same-origin Supabase-backed server route when dr-solly hits failure or 404 not-found error", async () => {
     mockInvoke.mockResolvedValueOnce({
       data: null,
       error: {
         context: new Response(
-          JSON.stringify({ error: "gemini_rate_limited", message: "تم الوصول للحد المؤقت" }),
-          { status: 429, headers: { "Content-Type": "application/json" } },
+          JSON.stringify({ error: "NOT_FOUND", message: "Requested function was not found" }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
         ),
       },
     });
@@ -66,7 +67,7 @@ describe("backendAdapter (single Supabase server)", () => {
       body: { prompt: "مبيعات اليوم؟" },
       fallbackPath: "/api/public/ai/chat",
       fallbackPayload: { message: "مبيعات اليوم؟", speak: false },
-      fallbackErrorMessage: "خطأ",
+      fallbackErrorMessage: "دكترة غير متاح لحظياً",
       allowSecondaryFallback: true,
     });
 
@@ -76,7 +77,28 @@ describe("backendAdapter (single Supabase server)", () => {
     expect(res.data?.reply).toBe("رد احتياطي من الخادم");
   });
 
-  it("fails gracefully without blocking when both Supabase and Google Cloud fallback fail", async () => {
+  it("normalizes Requested function was not found and 404 Edge errors into friendly user messages", async () => {
+    const parsedFromContext = await parseEdgeFunctionError(
+      {
+        context: new Response(
+          JSON.stringify({ code: "NOT_FOUND", message: "Requested function was not found" }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        ),
+      },
+      "دكترة غير متاح لحظياً، بس كل شاشات النظام شغالة تمام.",
+    );
+    expect(parsedFromContext.message).toBe(
+      "دكترة غير متاح لحظياً، بس كل شاشات النظام شغالة تمام.",
+    );
+
+    const parsedFromMessage = await parseEdgeFunctionError(
+      new Error("Requested function was not found"),
+      "دكترة غير متاح لحظياً",
+    );
+    expect(parsedFromMessage.message).toBe("دكترة غير متاح لحظياً");
+  });
+
+  it("fails gracefully without blocking when both Edge and same-origin fallback fail", async () => {
     mockInvoke.mockResolvedValueOnce({
       data: null,
       error: new Error("Failed to send a request to the Edge Function"),
@@ -88,14 +110,14 @@ describe("backendAdapter (single Supabase server)", () => {
     const res = await invokeDrSolly({
       body: { prompt: "اختبار" },
       fallbackPath: "/api/public/ai/chat",
-      fallbackErrorMessage: "تعذر الاتصال بـ Dr.Solly حالياً.",
+      fallbackErrorMessage: "تعذر الاتصال بـ دكترة حالياً.",
       allowSecondaryFallback: true,
     });
 
     expect(res.ok).toBe(false);
     expect(res.provider).toBe("none");
     expect(res.isMissingKey).toBe(false);
-    expect(res.errorMessage).toBe("تعذر الاتصال بـ Dr.Solly حالياً.");
+    expect(res.errorMessage).toBe("Billing required");
   });
 
   it("does not mask missing GEMINI_API_KEY reported by dr-solly Edge Function", async () => {

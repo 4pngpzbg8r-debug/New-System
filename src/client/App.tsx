@@ -9,7 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
-import { ensureSupabasePrimaryClient } from "./backendAdapter.js";
+import {
+  ensureSupabasePrimaryClient,
+  publishAiClientAction,
+  type AiClientActionPayload,
+} from "./backendAdapter.js";
 import {
   AlertTriangle,
   Bell,
@@ -194,6 +198,8 @@ const roleHome: Record<Role, Page> = {
 };
 const statusText: Record<NetworkState, string> = {
   connecting: "connecting",
+  reconnecting: "reconnecting",
+  syncing: "syncing",
   online: "online",
   offline: "offline",
   error: "error",
@@ -230,8 +236,8 @@ export function App() {
   const [localPassword, setLocalPassword] = useState("");
   const [lang, setLang] = useState<Language>("ar");
   const theme = "claymorphism" as const;
-  // Login page defaults to Dark theme; intro animation & workspace system default to Light theme.
-  const [loginDark, setLoginDark] = useState(true);
+  // Intro animation, login page, and workspace system default to Light theme.
+  const [loginDark, setLoginDark] = useState(false);
   const [dark, setDark] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const [page, setPage] = useState<Page>("dashboard");
@@ -645,7 +651,7 @@ export function App() {
       }
     });
     return () => authSub.subscription.unsubscribe();
-  }, [loadIdentity]);
+  }, [loadIdentity, supabaseConfigEpoch]);
 
   // Track queued offline operations reactively and auto-flush whenever online
   useEffect(() => subscribeOfflineQueue(setPendingSyncCount), []);
@@ -657,6 +663,7 @@ export function App() {
       if (!me) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       if (readOfflineQueue().length > 0) {
+        setNetwork("syncing");
         const res = await flushOfflineQueue();
         if (res.flushed > 0) {
           notify(
@@ -667,10 +674,19 @@ export function App() {
           );
           void refresh();
         }
+        if (res.droppedConflicts > 0) {
+          const sample = res.droppedLabels.slice(0, 2).join(" · ");
+          notify(
+            lang === "ar"
+              ? `تعذر تطبيق ${res.droppedConflicts} تعديل محلي بسبب تعارض على الخادم${sample ? ` (${sample})` : ""}.`
+              : `${res.droppedConflicts} offline queued update(s) failed due to server conflict${sample ? ` (${sample})` : ""}.`,
+            "warning",
+          );
+        }
       }
     };
     const handleOnline = () => {
-      setNetwork("connecting");
+      setNetwork("reconnecting");
       void syncQueue().then(() => {
         void refresh();
         forceReconnectRef.current?.();
@@ -925,6 +941,11 @@ export function App() {
             )
             .on(
               "postgres_changes",
+              { event: "*", schema: "public", table: "membership_plans" },
+              (p: any) => handleBusinessEvent("membership", p),
+            )
+            .on(
+              "postgres_changes",
               { event: "*", schema: "public", table: "customers" },
               (p: any) => handleBusinessEvent("customer", p),
             )
@@ -972,7 +993,7 @@ export function App() {
                 if (typeof navigator !== "undefined" && !navigator.onLine) {
                   setNetwork("offline");
                 } else {
-                  // Fall back smoothly to continuous HTTP cursor sync rather than showing a false server error.
+                  setNetwork("reconnecting");
                   void latestRef.current.refresh();
                 }
                 if (reconnectTimer.current === null && !disposed) {
@@ -1224,6 +1245,15 @@ export function App() {
     try {
       await signInWithUsername(cleanedLogin, localPassword);
       setLocalPassword("");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("pp:login-warp"));
+        const reduced =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (!reduced) {
+          await new Promise((resolve) => window.setTimeout(resolve, 680));
+        }
+      }
       playIntroSplash();
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
       await loadIdentity();
@@ -1239,14 +1269,26 @@ export function App() {
   const signUp = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
+    setAuthError(null);
     try {
       await setupOwnerAccount(loginEmail.trim().toLowerCase(), ownerName.trim(), localPassword);
       setLocalPassword("");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("pp:login-warp"));
+        const reduced =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (!reduced) {
+          await new Promise((resolve) => window.setTimeout(resolve, 680));
+        }
+      }
       playIntroSplash();
       notify(lang === "ar" ? "تم إنشاء الحساب." : "Account created.", "success");
       await loadIdentity();
     } catch (error: any) {
-      notify(error.message || text("error"), "error");
+      const msg = error?.message || text("error");
+      setAuthError(msg);
+      notify(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -1805,11 +1847,23 @@ export function App() {
                   type="button"
                   className={`topbar-status-net ${networkKind}`}
                   onClick={() => {
-                    setNetwork("connecting");
-                    void flushOfflineQueue().finally(() => {
-                      void refresh();
-                      forceReconnectRef.current?.();
-                    });
+                    setNetwork("reconnecting");
+                    void flushOfflineQueue()
+                      .then((res) => {
+                        if (res.droppedConflicts > 0) {
+                          const sample = res.droppedLabels.slice(0, 2).join(" · ");
+                          notify(
+                            lang === "ar"
+                              ? `تعذر تطبيق ${res.droppedConflicts} تعديل محلي بسبب تعارض على الخادم${sample ? ` (${sample})` : ""}.`
+                              : `${res.droppedConflicts} offline queued update(s) failed due to server conflict${sample ? ` (${sample})` : ""}.`,
+                            "warning",
+                          );
+                        }
+                      })
+                      .finally(() => {
+                        void refresh();
+                        forceReconnectRef.current?.();
+                      });
                   }}
                   title={
                     lang === "ar"
@@ -1990,11 +2044,10 @@ export function App() {
           </div>
         </main>
 
-        {page !== "cafe" && (
-          <div
-            className="pp-floating-dock"
-            aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
-          >
+        <div
+          className={`pp-floating-dock${page === "cafe" ? " is-cafe-page" : ""}`}
+          aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
+        >
           <PlayPauseAiWidget
             lang={lang}
             context={{
@@ -2002,61 +2055,92 @@ export function App() {
               userRole: me?.role,
               currentPage: page,
             }}
+            onActionExecuted={() => void refresh()}
+            onClientActions={(actions: AiClientActionPayload[]) => {
+              for (const action of actions) {
+                if (action.type === "navigate") {
+                  const target = (
+                    action.page === "reports" && canAccessPage(me, "dashboard")
+                      ? "dashboard"
+                      : action.page
+                  ) as Page;
+                  if (canAccessPage(me, target)) {
+                    navTo(target);
+                  }
+                  if (action.reportFrom || action.reportTo || action.reportDivision) {
+                    publishAiClientAction(action);
+                  }
+                } else if (action.type === "print_ticket") {
+                  if (page !== "kids" && canAccessPage(me, "kids")) {
+                    navTo("kids");
+                  }
+                  publishAiClientAction(action);
+                } else if (action.type === "print_invoice") {
+                  if (page !== "cafe" && canAccessPage(me, "cafe")) {
+                    navTo("cafe");
+                  }
+                  publishAiClientAction(action);
+                }
+              }
+            }}
           />
-          <button
-            type="button"
-            className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}
-            onClick={() => setLauncherOpen((open) => !open)}
-            aria-label={text("shortcutLauncher")}
-            title={text("shortcutLauncher")}
-            aria-expanded={launcherOpen}
-            aria-haspopup="dialog"
-          >
-            <svg
-              className="floating-home-svg"
-              viewBox="0 0 80 80"
-              fill="none"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <defs>
-                <linearGradient
-                  id="pp-home-bar-grad"
-                  x1="9"
-                  y1="6"
-                  x2="9"
-                  y2="74"
-                  gradientUnits="userSpaceOnUse"
+          {page !== "cafe" && (
+            <>
+              <button
+                type="button"
+                className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}
+                onClick={() => setLauncherOpen((open) => !open)}
+                aria-label={text("shortcutLauncher")}
+                title={text("shortcutLauncher")}
+                aria-expanded={launcherOpen}
+                aria-haspopup="dialog"
+              >
+                <svg
+                  className="floating-home-svg"
+                  viewBox="0 0 80 80"
+                  fill="none"
+                  aria-hidden="true"
+                  focusable="false"
                 >
-                  <stop offset="0%" stopColor="#1C92FF" />
-                  <stop offset="55%" stopColor="#0C75FF" />
-                  <stop offset="100%" stopColor="#085CE0" />
-                </linearGradient>
-                <linearGradient
-                  id="pp-home-play-grad"
-                  x1="25"
-                  y1="8"
-                  x2="73"
-                  y2="66"
-                  gradientUnits="userSpaceOnUse"
-                >
-                  <stop offset="0%" stopColor="#FF9624" />
-                  <stop offset="55%" stopColor="#FF7A00" />
-                  <stop offset="100%" stopColor="#EC6000" />
-                </linearGradient>
-              </defs>
-              {/* Left vertical rounded blue Pause bar */}
-              <rect x="4" y="6" width="11" height="68" rx="5.5" fill="url(#pp-home-bar-grad)" />
-              {/* Right rounded orange Play triangle */}
-              <path
-                d="M23 15.2C23 8.1 30.8 3.7 36.9 7.4L71.2 31.8C76.7 35.7 76.7 44.3 71.2 48.2L36.9 72.6C30.8 76.3 23 71.9 23 64.8V15.2Z"
-                fill="url(#pp-home-play-grad)"
-              />
-            </svg>
-          </button>
-          <MessengerWidget {...props} />
+                  <defs>
+                    <linearGradient
+                      id="pp-home-bar-grad"
+                      x1="9"
+                      y1="6"
+                      x2="9"
+                      y2="74"
+                      gradientUnits="userSpaceOnUse"
+                    >
+                      <stop offset="0%" stopColor="#1C92FF" />
+                      <stop offset="55%" stopColor="#0C75FF" />
+                      <stop offset="100%" stopColor="#085CE0" />
+                    </linearGradient>
+                    <linearGradient
+                      id="pp-home-play-grad"
+                      x1="25"
+                      y1="8"
+                      x2="73"
+                      y2="66"
+                      gradientUnits="userSpaceOnUse"
+                    >
+                      <stop offset="0%" stopColor="#FF9624" />
+                      <stop offset="55%" stopColor="#FF7A00" />
+                      <stop offset="100%" stopColor="#EC6000" />
+                    </linearGradient>
+                  </defs>
+                  {/* Left vertical rounded blue Pause bar */}
+                  <rect x="4" y="6" width="11" height="68" rx="5.5" fill="url(#pp-home-bar-grad)" />
+                  {/* Right rounded orange Play triangle */}
+                  <path
+                    d="M23 15.2C23 8.1 30.8 3.7 36.9 7.4L71.2 31.8C76.7 35.7 76.7 44.3 71.2 48.2L36.9 72.6C30.8 76.3 23 71.9 23 64.8V15.2Z"
+                    fill="url(#pp-home-play-grad)"
+                  />
+                </svg>
+              </button>
+              <MessengerWidget {...props} />
+            </>
+          )}
         </div>
-        )}
 
         {launcherOpen ? (
           <div

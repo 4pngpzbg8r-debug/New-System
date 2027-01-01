@@ -22,6 +22,7 @@ const loginSchema = z
   .object({ login: z.string().trim().min(1).max(191), password: z.string().min(1).max(128) })
   .strict();
 const unlockSchema = z.object({ password: z.string().min(1).max(128) }).strict();
+const refreshSchema = z.object({ refresh_token: z.string().min(10).max(512) }).strict();
 const ownerSchema = z
   .object({
     username: usernameRule,
@@ -118,9 +119,15 @@ export const routes: ApiRoute[] = [
         try {
           const { getSupabaseAdmin } = await import("../supabase.server");
           const admin = getSupabaseAdmin();
-          for (const mgr of managers) {
-            if (!mgr?.id) continue;
-            const authRec = await admin.auth.admin.getUserById(mgr.id).catch(() => null);
+          const managerRecords = await Promise.all(
+            managers
+              .filter((mgr) => Boolean(mgr?.id))
+              .map(async (mgr) => ({
+                mgr,
+                authRec: await admin.auth.admin.getUserById(mgr.id).catch(() => null),
+              })),
+          );
+          for (const { mgr, authRec } of managerRecords) {
             const userObj = authRec?.data?.user;
             if (!userObj) continue;
             const meta = userObj.user_metadata as Record<string, unknown> | undefined;
@@ -145,6 +152,7 @@ export const routes: ApiRoute[] = [
       if (candidateEmails.length === 0) return denied();
 
       const client = await publicAuthClient();
+      const supabaseConfig = publicSupabaseRuntimeConfig();
       let transientError: { status: number; code: string; message: string } | null = null;
       for (const email of candidateEmails) {
         try {
@@ -154,6 +162,7 @@ export const routes: ApiRoute[] = [
               access_token: data.session.access_token,
               refresh_token: data.session.refresh_token,
               mode: "supabase",
+              ...(supabaseConfig ? { supabaseConfig } : {}),
             });
           }
           const errStatus = Number((error as { status?: number } | null)?.status || 0);
@@ -189,6 +198,43 @@ export const routes: ApiRoute[] = [
         );
       }
       return denied();
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/api/auth/refresh",
+    handler: async ({ request }) => {
+      const parsed = refreshSchema.safeParse(await readJson(request));
+      if (!parsed.success) {
+        return Response.json(
+          { error: "invalid_refresh_token", message: "Refresh token is required." },
+          { status: 400 },
+        );
+      }
+      try {
+        const client = await publicAuthClient();
+        const { data, error } = await client.auth.refreshSession({
+          refresh_token: parsed.data.refresh_token,
+        });
+        if (error || !data?.session?.access_token) {
+          return Response.json(
+            { error: "authentication_required", message: "Session could not be refreshed." },
+            { status: 401 },
+          );
+        }
+        return Response.json({
+          access_token: data.session.access_token,
+          refresh_token: data.session.refresh_token,
+        });
+      } catch {
+        return Response.json(
+          {
+            error: "auth_unavailable",
+            message: "Authentication service is temporarily unavailable. Please retry.",
+          },
+          { status: 503 },
+        );
+      }
     },
   },
   {

@@ -2,7 +2,7 @@
 // Supports both real Supabase JWT sessions and server-signed standalone sessions
 // (e.g. published containers running without Supabase server secrets).
 // Standalone bearer tokens are held strictly in JS memory (never localStorage/sessionStorage).
-import { supabase } from "@/integrations/supabase/client";
+import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
 import {
   ensureSupabasePrimaryClient,
   getOAuthRedirectUrl,
@@ -11,9 +11,11 @@ import {
 let standaloneAccessToken: string | null = null;
 let standaloneModeActive = false;
 let fallbackSupabaseAccessToken: string | null = null;
+let fallbackSupabaseRefreshToken: string | null = null;
 
 export function clearCachedSupabaseToken() {
   fallbackSupabaseAccessToken = null;
+  fallbackSupabaseRefreshToken = null;
 }
 
 export function isSupabaseJwt(token: string | null | undefined): boolean {
@@ -36,6 +38,7 @@ export function clearStandaloneSession() {
   standaloneAccessToken = null;
   standaloneModeActive = false;
   fallbackSupabaseAccessToken = null;
+  fallbackSupabaseRefreshToken = null;
 }
 
 export const AUTH_EXPIRED_EVENT = "playpause:auth-expired";
@@ -56,10 +59,39 @@ export async function refreshAccessToken(): Promise<string | null> {
       const { data, error } = await supabase.auth.refreshSession();
       if (!error && data?.session?.access_token) {
         fallbackSupabaseAccessToken = data.session.access_token;
+        fallbackSupabaseRefreshToken = data.session.refresh_token || fallbackSupabaseRefreshToken;
         return data.session.access_token;
       }
     } catch {
-      /* Ignore refresh errors; caller handles signed-out fallback. */
+      /* Fall back to same-origin refresh proxy below when iframe/browser refresh fails. */
+    }
+    if (fallbackSupabaseRefreshToken) {
+      try {
+        const res = await fetch("/api/public/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ refresh_token: fallbackSupabaseRefreshToken }),
+        });
+        if (res.ok) {
+          const payload = (await res.json().catch(() => null)) as
+            | { access_token?: string; refresh_token?: string }
+            | null;
+          if (payload?.access_token) {
+            fallbackSupabaseAccessToken = payload.access_token;
+            fallbackSupabaseRefreshToken = payload.refresh_token || fallbackSupabaseRefreshToken;
+            void supabase.auth
+              .setSession({
+                access_token: payload.access_token,
+                refresh_token: payload.refresh_token || fallbackSupabaseRefreshToken,
+              })
+              .catch(() => {});
+            return payload.access_token;
+          }
+        }
+      } catch {
+        /* Caller handles signed-out fallback. */
+      }
     }
     return null;
   })().finally(() => {
@@ -80,10 +112,11 @@ export async function getAccessToken(): Promise<string | null> {
         if (refreshed) return refreshed;
       }
       fallbackSupabaseAccessToken = session.access_token;
+      if (session.refresh_token) fallbackSupabaseRefreshToken = session.refresh_token;
       return session.access_token;
     }
   } catch {
-    /* Fall back to verified in-memory token below if storage is blocked */
+    /* Fall back to verified in-memory token below if storage/locks are blocked */
   }
   return fallbackSupabaseAccessToken;
 }
@@ -110,10 +143,22 @@ async function postJson(path: string, body: unknown) {
   return payload;
 }
 
+function isTokenRejectionError(message: string): boolean {
+  const msg = message.toLowerCase();
+  return (
+    msg.includes("invalid jwt") ||
+    msg.includes("malformed") ||
+    msg.includes("token has expired") ||
+    msg.includes("invalid refresh token") ||
+    msg.includes("bad_jwt")
+  );
+}
+
 export async function applyAuthTokens(tokens: {
   access_token: string;
   refresh_token: string;
   mode?: string;
+  supabaseConfig?: { url?: string; publishableKey?: string };
 }): Promise<"supabase" | "standalone"> {
   if (!tokens?.access_token) {
     throw new Error("Authentication response did not include a session token.");
@@ -125,18 +170,31 @@ export async function applyAuthTokens(tokens: {
   }
   standaloneAccessToken = null;
   standaloneModeActive = false;
+  if (tokens.supabaseConfig?.url && tokens.supabaseConfig?.publishableKey) {
+    configureSupabaseClient(tokens.supabaseConfig.url, tokens.supabaseConfig.publishableKey);
+  } else {
+    ensureSupabasePrimaryClient();
+  }
   fallbackSupabaseAccessToken = tokens.access_token;
-  const { error } = await supabase.auth.setSession({
-    access_token: tokens.access_token,
-    refresh_token: tokens.refresh_token,
-  });
-  if (error) {
-    // Keep the server-verified token only if storage threw, otherwise surface the error
-    const msg = String(error.message || "").toLowerCase();
-    if (!msg.includes("storage") && !msg.includes("quota")) {
+  fallbackSupabaseRefreshToken = tokens.refresh_token || null;
+  try {
+    const { error } = await supabase.auth.setSession({
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+    });
+    if (error && isTokenRejectionError(String(error.message || ""))) {
       fallbackSupabaseAccessToken = null;
+      fallbackSupabaseRefreshToken = null;
       throw new Error(error.message);
     }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err || "");
+    if (isTokenRejectionError(message)) {
+      fallbackSupabaseAccessToken = null;
+      fallbackSupabaseRefreshToken = null;
+      throw err instanceof Error ? err : new Error(message);
+    }
+    // Keep server-issued access/refresh tokens in memory when iframe storage, Web Locks, or browser network hydration fails.
   }
   return "supabase";
 }

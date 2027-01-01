@@ -2,7 +2,7 @@ import type { Language } from "./i18n.js";
 import type { CustomPermissionsMap, PermissionKey } from "../shared/permissions.js";
 
 export type Role = "management" | "kids_cashier" | "cafe_cashier";
-export type NetworkState = "connecting" | "online" | "offline" | "error";
+export type NetworkState = "connecting" | "reconnecting" | "syncing" | "online" | "offline" | "error";
 export type NoticeType = "success" | "error" | "info" | "warning";
 
 export interface User {
@@ -15,7 +15,7 @@ export interface User {
   permissions?: PermissionKey[];
   customPermissions?: CustomPermissionsMap | null;
   hasLocalPassword?: boolean;
-  authMethod?: "local" | "manus";
+  authMethod?: "local" | "email" | "supabase";
   createdAt?: string;
 }
 

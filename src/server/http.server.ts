@@ -128,8 +128,13 @@ export async function resolveAuthorizedAppUser(authUser: {
         `${selectSql} WHERE u.active = TRUE ORDER BY u.is_owner DESC LIMIT 50`,
       );
       const admin = getSupabaseAdmin();
-      for (const candidate of candidates) {
-        const record = await admin.auth.admin.getUserById(candidate.id).catch(() => null);
+      const candidateUsers = await Promise.all(
+        candidates.map(async (candidate) => ({
+          candidate,
+          record: await admin.auth.admin.getUserById(candidate.id).catch(() => null),
+        })),
+      );
+      for (const { candidate, record } of candidateUsers) {
         const userRec = record?.data?.user;
         if (!userRec) continue;
         const emails = [
@@ -169,32 +174,80 @@ export async function resolveAuthorizedAppUser(authUser: {
   };
 }
 
+type VerifiedJwtCacheEntry = {
+  authUser: Parameters<typeof resolveAuthorizedAppUser>[0];
+  expiresAt: number;
+};
+const verifiedJwtCache = new Map<string, VerifiedJwtCacheEntry>();
+const VERIFIED_JWT_TTL_MS = 10_000;
+const VERIFIED_JWT_CACHE_MAX = 256;
+
+function readJwtExpMs(token: string): number | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[1]) return null;
+    const decoded = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof decoded.exp === "number" && Number.isFinite(decoded.exp)
+      ? decoded.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function requireUser(request: Request, roles?: Role[]): Promise<AppUser> {
   const header = request.headers.get("Authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token || token.length > 4096) throw new HttpError(401, "authentication_required");
-  const admin = getSupabaseAdmin();
-  let authUser: Parameters<typeof resolveAuthorizedAppUser>[0] | null = null;
-  let error: { status?: number; message?: string } | null = null;
-  try {
-    const res = await admin.auth.getUser(token);
-    authUser = (res.data?.user as Parameters<typeof resolveAuthorizedAppUser>[0] | null) ?? null;
-    error = res.error;
-  } catch {
-    throw new HttpError(
-      503,
-      "auth_unavailable",
-      "Authentication service is temporarily unavailable. Please retry.",
-    );
+
+  const tokenHash = sha256Hex(token);
+  const now = Date.now();
+  const cachedEntry = verifiedJwtCache.get(tokenHash);
+  let authUser: Parameters<typeof resolveAuthorizedAppUser>[0] | null =
+    cachedEntry && cachedEntry.expiresAt > now ? cachedEntry.authUser : null;
+  if (cachedEntry && cachedEntry.expiresAt <= now) {
+    verifiedJwtCache.delete(tokenHash);
   }
-  if (error && Number(error.status || 0) >= 500) {
-    throw new HttpError(
-      503,
-      "auth_unavailable",
-      "Authentication service is temporarily unavailable. Please retry.",
+
+  if (!authUser) {
+    const admin = getSupabaseAdmin();
+    let error: { status?: number; message?: string } | null = null;
+    try {
+      const res = await admin.auth.getUser(token);
+      authUser = (res.data?.user as Parameters<typeof resolveAuthorizedAppUser>[0] | null) ?? null;
+      error = res.error;
+    } catch {
+      throw new HttpError(
+        503,
+        "auth_unavailable",
+        "Authentication service is temporarily unavailable. Please retry.",
+      );
+    }
+    if (error && Number(error.status || 0) >= 500) {
+      throw new HttpError(
+        503,
+        "auth_unavailable",
+        "Authentication service is temporarily unavailable. Please retry.",
+      );
+    }
+    if (error || !authUser) throw new HttpError(401, "authentication_required");
+
+    const expMs = readJwtExpMs(token);
+    const cacheUntil = Math.min(
+      now + VERIFIED_JWT_TTL_MS,
+      expMs ? Math.max(now, expMs - 5_000) : now + VERIFIED_JWT_TTL_MS,
     );
+    if (cacheUntil > now + 250) {
+      if (verifiedJwtCache.size >= VERIFIED_JWT_CACHE_MAX) {
+        const oldestKey = verifiedJwtCache.keys().next().value;
+        if (oldestKey) verifiedJwtCache.delete(oldestKey);
+      }
+      verifiedJwtCache.set(tokenHash, { authUser, expiresAt: cacheUntil });
+    }
   }
-  if (error || !authUser) throw new HttpError(401, "authentication_required");
+
   const resolved = await resolveAuthorizedAppUser(authUser);
   if (!resolved) throw new HttpError(403, "account_not_authorized");
   if (roles && !roles.includes(resolved.role)) throw new HttpError(403, "permission_denied");

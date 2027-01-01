@@ -436,13 +436,22 @@ export function extractSpreadsheetMenu(
   const rawLines: string[] = [];
   let rowIndex = 0;
 
+  const sizeColDescriptors: Array<{ pattern: RegExp; label: string }> = [
+    { pattern: /^(?:s|small|sm|صغير|س|ص)$/iu, label: "Small" },
+    { pattern: /^(?:m|med|medium|reg|regular|وسط|عادي|و)$/iu, label: "Medium" },
+    { pattern: /^(?:l|lg|large|كبير|ك)$/iu, label: "Large" },
+    { pattern: /^(?:single|1\s*shot|سينجل|سنجل)$/iu, label: "Single" },
+    { pattern: /^(?:double|dbl|2\s*shot|دبل|دوبل)$/iu, label: "Double" },
+    { pattern: /^(?:xl|extra\s*large|عائلي|جامبو)$/iu, label: "XL" },
+  ];
+
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
     if (!matrix.length) continue;
 
-    // Detect header row in first 5 rows
+    // Detect header row in first 15 rows (handles branded title/banner rows in Excel sheets)
     let headerIdx = -1;
     let colMap = {
       name: -1,
@@ -452,32 +461,88 @@ export function extractSpreadsheetMenu(
       price: -1,
       currency: -1,
       description: -1,
+      sizeCols: [] as Array<{ col: number; label: string }>,
     };
-    for (let r = 0; r < Math.min(5, matrix.length); r++) {
+    for (let r = 0; r < Math.min(15, matrix.length); r++) {
       const cells = (matrix[r] || []).map((c) =>
-        String(c ?? "")
+        normalizeDigits(String(c ?? ""))
+          .replace(/[أإآ]/g, "ا")
           .trim()
           .toLowerCase(),
       );
-      const findCol = (patterns: RegExp[]) =>
-        cells.findIndex((cell) => patterns.some((p) => p.test(cell)));
+      const findCol = (patterns: RegExp[]) => {
+        for (const p of patterns) {
+          const idx = cells.findIndex((cell) => Boolean(cell) && p.test(cell));
+          if (idx >= 0) return idx;
+        }
+        return -1;
+      };
+
       const nameCol = findCol([
-        /^(?:item|product|menu\s*item|dish)?\s*name$/,
-        /^name\s*\(en\)$/,
+        /^(?:item|product|menu\s*item|dish|beverage|drink)?\s*name\s*\(en\)$/,
+        /^الاسم\s*(?:ب)?الانجليز(?:ية|ي)?$/,
+        /^(?:item|product|menu\s*item|dish|beverage|drink)?\s*name$/,
+        /^(?:item|product|dish|title|menu\s*item)$/,
+        /^اسم\s*(?:الصنف|المنتج|المشروب|الوجبة)$/,
         /^الاسم$/,
-        /^اسم\s*الصنف$/,
+        /^(?:الصنف|المنتج)$/,
       ]);
-      const priceCol = findCol([/^price/, /^cost$/, /^amount$/, /^egp$/, /^السعر$/]);
-      if (nameCol >= 0 || priceCol >= 0) {
+      let nameArCol = findCol([
+        /name[_\s]*ar/,
+        /arabic\s*name/,
+        /^ar$/,
+        /بالعرب/,
+        /اسم\s*عرب/,
+        /الاسم\s*(?:بال)?عرب/,
+      ]);
+      if (nameArCol < 0) {
+        const altArCol = findCol([/^(?:الصنف|المنتج)$/, /^اسم\s*(?:الصنف|المنتج)$/]);
+        if (altArCol >= 0 && altArCol !== nameCol) nameArCol = altArCol;
+      }
+      const priceCol = findCol([
+        /^(?:unit\s*)?price\b/,
+        /^selling\s*price$/,
+        /^cost$/,
+        /^amount$/,
+        /^rate$/,
+        /^egp$/,
+        /^(?:ال)?سعر(?:\s*(?:البيع|الوحدة|\(.*\)))?$/,
+        /^(?:القيمة|التكلفة)$/,
+      ]);
+      const sizeCols: Array<{ col: number; label: string }> = [];
+      cells.forEach((cell, cIdx) => {
+        if (!cell) return;
+        const cleanedCell = cell.replace(/^(?:price|سعر)\s*[:\-/]?\s*/i, "").trim();
+        const desc = sizeColDescriptors.find((d) => d.pattern.test(cleanedCell));
+        if (desc) sizeCols.push({ col: cIdx, label: desc.label });
+      });
+
+      if (nameCol >= 0 || priceCol >= 0 || sizeCols.length >= 2) {
         headerIdx = r;
         colMap = {
-          name: nameCol >= 0 ? nameCol : 0,
-          nameAr: findCol([/name[_\s]*ar/, /arabic/, /بالعرب/, /اسم\s*عرب/]),
-          category: findCol([/^cat/, /^section/, /^group/, /^الفئة$/, /^القسم$/]),
-          categoryAr: findCol([/cat.*ar/, /section.*ar/, /القسم\s*عرب/]),
+          name: nameCol >= 0 ? nameCol : nameArCol >= 0 ? nameArCol : 0,
+          nameAr: nameArCol === nameCol ? -1 : nameArCol,
+          category: findCol([
+            /^cat/,
+            /^section/,
+            /^group/,
+            /^dept/,
+            /^department/,
+            /^type$/,
+            /^(?:ال)?فئة$/,
+            /^(?:ال)?قسم$/,
+            /^(?:ال)?تصنيف$/,
+            /^(?:ال)?مجموعة$/,
+          ]),
+          categoryAr: findCol([
+            /cat.*ar/,
+            /section.*ar/,
+            /(?:القسم|الفئة|التصنيف)\s*(?:بال)?عرب/,
+          ]),
           price: priceCol,
           currency: findCol([/^curr/, /^العملة$/]),
-          description: findCol([/^desc/, /^notes/, /^الوصف$/, /^ملاحظات$/]),
+          description: findCol([/^desc/, /^notes/, /^ingredients/, /^(?:ال)?وصف$/, /^ملاحظات$/]),
+          sizeCols,
         };
         break;
       }
@@ -489,7 +554,7 @@ export function extractSpreadsheetMenu(
 
     for (let r = startRow; r < matrix.length; r++) {
       const row = matrix[r] || [];
-      const nonEmpty = row.map((c) => String(c ?? "").trim()).filter(Boolean);
+      const nonEmpty = row.map((c) => normalizeDigits(String(c ?? "")).trim()).filter(Boolean);
       if (!nonEmpty.length) continue;
 
       rowIndex++;
@@ -498,7 +563,8 @@ export function extractSpreadsheetMenu(
         nonEmpty.length === 1 &&
         headerIdx >= 0 &&
         colMap.price >= 0 &&
-        !String(row[colMap.price] ?? "").trim()
+        !String(row[colMap.price] ?? "").trim() &&
+        colMap.sizeCols.every((sc) => !String(row[sc.col] ?? "").trim())
       ) {
         const headingText = cleanName(nonEmpty[0]!);
         if (headingText && headingText.length <= 64) currentCategory = headingText;
@@ -506,68 +572,105 @@ export function extractSpreadsheetMenu(
       }
 
       const rawName = cleanName(
-        String(colMap.name >= 0 ? (row[colMap.name] ?? "") : (row[0] ?? "")),
+        normalizeDigits(String(colMap.name >= 0 ? (row[colMap.name] ?? "") : (row[0] ?? ""))),
       );
       if (!rawName) continue;
+      if (/^(?:total|subtotal|grand\s*total|vat|tax|service|إجمالي|الإجمالي|المجموع|ضريبة|خدمة)$/iu.test(rawName)) {
+        continue;
+      }
 
-      const rawCat = colMap.category >= 0 ? cleanName(String(row[colMap.category] ?? "")) : "";
+      const rawCat =
+        colMap.category >= 0
+          ? cleanName(normalizeDigits(String(row[colMap.category] ?? "")))
+          : "";
       const category = rawCat || currentCategory || "Uncategorized";
       if (rawCat) currentCategory = rawCat;
 
       const nameAr =
-        colMap.nameAr >= 0 ? cleanName(String(row[colMap.nameAr] ?? "")) || null : null;
+        colMap.nameAr >= 0
+          ? cleanName(normalizeDigits(String(row[colMap.nameAr] ?? ""))) || null
+          : null;
       const categoryAr =
-        colMap.categoryAr >= 0 ? cleanName(String(row[colMap.categoryAr] ?? "")) || null : null;
+        colMap.categoryAr >= 0
+          ? cleanName(normalizeDigits(String(row[colMap.categoryAr] ?? ""))) || null
+          : null;
       const description =
-        colMap.description >= 0 ? cleanName(String(row[colMap.description] ?? "")) || null : null;
+        colMap.description >= 0
+          ? cleanName(normalizeDigits(String(row[colMap.description] ?? ""))) || null
+          : null;
       const rawCurrency =
         colMap.currency >= 0
-          ? String(row[colMap.currency] ?? "")
+          ? normalizeDigits(String(row[colMap.currency] ?? ""))
               .trim()
               .toUpperCase()
           : "";
       const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : defaultCurrency;
 
-      let priceCell = colMap.price >= 0 ? row[colMap.price] : row[1];
-      if ((priceCell === undefined || priceCell === "") && row.length >= 2) {
-        for (let c = 1; c < row.length; c++) {
-          if (
-            c !== colMap.name &&
-            c !== colMap.category &&
-            c !== colMap.description &&
-            /^\d+(?:[.,]\d{1,2})?(?:\s*(?:egp|le|ج\.م))?$/i.test(String(row[c] ?? "").trim())
-          ) {
-            priceCell = row[c];
-            break;
-          }
-        }
-      }
-
-      const rawPriceStr = String(priceCell ?? "")
-        .replace(/egp|l\.?e\.?|ج\.?\s*م\.?|جنيه/giu, "")
-        .replace(/,/g, ".")
-        .trim();
       const warnings: string[] = [];
       let priceMinor: number | null = null;
       const variants: MenuCandidateVariant[] = [];
 
-      if (rawPriceStr.includes("/")) {
-        const parts = rawPriceStr
-          .split("/")
-          .map((p) => toMinor(p, currency))
-          .filter((p): p is number => p !== null);
-        if (parts.length >= 2) {
-          priceMinor = parts[0]!;
-          parts.forEach((p, idx) =>
-            variants.push({
-              name: parts.length === 2 ? (idx === 0 ? "Single" : "Double") : `Size ${idx + 1}`,
-              priceMinor: Math.max(0, p - priceMinor!),
-            }),
-          );
-          warnings.push("multiple_prices_or_sizes_require_manual_review");
+      // First try explicit size columns (S / M / L / Single / Double) if present & populated
+      const parsedSizeEntries: Array<{ label: string; minor: number }> = [];
+      for (const sc of colMap.sizeCols) {
+        const cellVal = normalizeDigits(String(row[sc.col] ?? ""))
+          .replace(/egp|l\.?e\.?|ج\.?\s*م\.?|جنيه/giu, "")
+          .replace(/,/g, ".")
+          .trim();
+        if (!cellVal) continue;
+        const m = toMinor(cellVal, currency);
+        if (m !== null) parsedSizeEntries.push({ label: sc.label, minor: m });
+      }
+
+      let rawPriceStr = "";
+      if (parsedSizeEntries.length >= 2) {
+        const minMinor = Math.min(...parsedSizeEntries.map((s) => s.minor));
+        priceMinor = minMinor;
+        for (const s of parsedSizeEntries) {
+          variants.push({ name: s.label, priceMinor: Math.max(0, s.minor - minMinor) });
         }
-      } else if (rawPriceStr) {
-        priceMinor = toMinor(rawPriceStr, currency);
+        rawPriceStr = parsedSizeEntries.map((s) => `${s.label}:${s.minor}`).join("/");
+      } else {
+        let priceCell = colMap.price >= 0 ? row[colMap.price] : parsedSizeEntries.length === 1 ? undefined : row[1];
+        if (parsedSizeEntries.length === 1 && (priceCell === undefined || String(priceCell).trim() === "")) {
+          priceMinor = parsedSizeEntries[0]!.minor;
+          rawPriceStr = String(priceMinor);
+        } else {
+          if ((priceCell === undefined || String(priceCell).trim() === "") && row.length >= 2) {
+            for (let c = 1; c < row.length; c++) {
+              if (c === colMap.name || c === colMap.category || c === colMap.description) continue;
+              const candidateCell = normalizeDigits(String(row[c] ?? "")).trim();
+              if (/^\d+(?:[.,]\d{1,2})?(?:\s*(?:egp|le|ج\.?\s*م\.?|جنيه))?$/iu.test(candidateCell)) {
+                priceCell = candidateCell;
+                break;
+              }
+            }
+          }
+          rawPriceStr = normalizeDigits(String(priceCell ?? ""))
+            .replace(/egp|l\.?e\.?|ج\.?\s*م\.?|جنيه/giu, "")
+            .replace(/,/g, ".")
+            .trim();
+
+          if (rawPriceStr.includes("/")) {
+            const parts = rawPriceStr
+              .split("/")
+              .map((p) => toMinor(p, currency))
+              .filter((p): p is number => p !== null);
+            if (parts.length >= 2) {
+              const minMinor = Math.min(...parts);
+              priceMinor = minMinor;
+              parts.forEach((p, idx) =>
+                variants.push({
+                  name: parts.length === 2 ? (idx === 0 ? "Single" : "Double") : `Size ${idx + 1}`,
+                  priceMinor: Math.max(0, p - minMinor),
+                }),
+              );
+              warnings.push("multiple_prices_or_sizes_require_manual_review");
+            }
+          } else if (rawPriceStr) {
+            priceMinor = toMinor(rawPriceStr, currency);
+          }
+        }
       }
 
       if (priceMinor === null) warnings.push("price_not_reliably_parsed");
@@ -1092,7 +1195,7 @@ async function extractMenuWithGemini(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const interaction = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
+        model: "gemini-helium",
         store: false,
         system_instruction: systemInstruction,
         input: [

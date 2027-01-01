@@ -14,6 +14,8 @@ const SUPABASE_BUNDLE_KEYS = new Set([
   "SUPABASE_PUBLISHABLE_KEY",
   "SUPABASE_ANON_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_SECRET_KEY",
+  "SUPABASE_JWKS_URL",
   "SUPABASE_DB_URL",
   "VITE_SUPABASE_URL",
   "VITE_SUPABASE_PROJECT_ID",
@@ -26,10 +28,13 @@ try {
   if (existsSync(envFile)) {
     const parsed = parseEnv(readFileSync(envFile, "utf8"));
     const runtimeHasCompleteSupabase = Boolean(
-      process.env["SUPABASE_URL"]?.trim() && process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim(),
+      process.env["SUPABASE_URL"]?.trim() &&
+        (process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
+          process.env["SUPABASE_SECRET_KEY"]?.trim()),
     );
     const fileHasCompleteSupabase = Boolean(
-      parsed["SUPABASE_URL"]?.trim() && parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim(),
+      parsed["SUPABASE_URL"]?.trim() &&
+        (parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim()),
     );
     for (const [key, value] of Object.entries(parsed)) {
       if (value === undefined) continue;

@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
+import { consumePendingAiActions, type AiClientActionPayload } from "./backendAdapter.js";
 import { ApprovalsPanel } from "./components/ApprovalsPanel.js";
 import { DataManagementPanel } from "./components/DataManagementPanel.js";
 import {
@@ -706,6 +707,31 @@ export function ReportsView({
   useEffect(() => {
     if (data.report && !report) setReport(data.report);
   }, [data.report, report]);
+
+  useEffect(() => {
+    const applyFilter = (action: AiClientActionPayload) => {
+      if (action.type !== "navigate") return;
+      if (action.reportFrom) setFrom(action.reportFrom);
+      if (action.reportTo) setTo(action.reportTo);
+      if (action.reportDivision) setDivision(action.reportDivision);
+    };
+    const queued = consumePendingAiActions(
+      (a) => a.type === "navigate" && Boolean(a.reportFrom || a.reportTo || a.reportDivision),
+    );
+    for (const q of queued) applyFilter(q);
+
+    const onAiAction = (event: Event) => {
+      const detail = (event as CustomEvent<AiClientActionPayload>).detail;
+      if (!detail || detail.type !== "navigate") return;
+      if (!detail.reportFrom && !detail.reportTo && !detail.reportDivision) return;
+      consumePendingAiActions(
+        (a) => a.type === "navigate" && Boolean(a.reportFrom || a.reportTo || a.reportDivision),
+      );
+      applyFilter(detail);
+    };
+    window.addEventListener("pp:ai-action", onAiAction);
+    return () => window.removeEventListener("pp:ai-action", onAiAction);
+  }, []);
 
   useEffect(() => {
     if (!from || !to) return;

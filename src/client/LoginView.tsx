@@ -1,25 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Eye,
-  EyeOff,
-  Lock,
-  LogOut,
-  Mail,
-  Moon,
-  Pause,
-  Play,
-  Sun,
-  User,
-  UserPlus,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, LogOut, UserPlus } from "lucide-react";
 import { requestPasswordReset } from "./authBridge.js";
 import type { Language } from "./i18n.js";
 import type { NoticeType } from "./types.js";
-import { Alert } from "./components.js";
 import { PWAInstallButton } from "./PWAInstallButton.js";
-import { LiquidLoginCanvas } from "./components/LiquidLoginCanvas.js";
+import {
+  LOGIN_SCENES,
+  PlayPauseLoginScenes,
+  type LoginSceneId,
+  type PlayPauseLoginSceneHandle,
+} from "./components/PlayPauseLoginScenes.js";
 
 type LoginAuthState = "signedout" | "setup" | "unassigned";
 type CardSubMode = "login" | "forgot";
@@ -48,6 +38,299 @@ interface LoginViewProps {
   notify: (message: string, type?: NoticeType) => void;
 }
 
+const LOGIN_SCOPED_CSS = `
+.pp-login-root {
+  --pp-login-bg: #ffe9c9;
+  --pp-login-ink: #211c33;
+  --pp-login-card: #fffdf8f2;
+  --pp-login-line: #211c3330;
+  --pp-login-muted: #211c339c;
+  position: relative;
+  min-height: 100dvh;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  font: 300 14px/1.7 'Alexandria', 'Cairo', system-ui, sans-serif;
+  color: var(--pp-login-ink);
+  background: var(--pp-login-bg);
+  transition: background 0.5s ease, color 0.35s ease;
+}
+.pp-login-root[data-theme="dark"] {
+  color-scheme: dark;
+  --pp-login-bg: #100e0d;
+  --pp-login-ink: #f5efe6;
+  --pp-login-card: #1c1918e8;
+  --pp-login-line: #f5efe630;
+  --pp-login-muted: #f5efe6a8;
+}
+.pp-login-root[data-theme="light"] {
+  color-scheme: light;
+}
+.pp-login-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  z-index: 0;
+}
+.pp-login-corner-tools {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top, 14px));
+  inset-inline-end: 16px;
+  z-index: 20;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  transition: opacity 0.4s;
+}
+.pp-login-lang-pill {
+  font: 600 12px/1 'Alexandria', 'Cairo', system-ui, sans-serif;
+  color: var(--pp-login-ink);
+  background: var(--pp-login-card);
+  border: 1px solid var(--pp-login-line);
+  border-radius: 99px;
+  min-height: 38px;
+  padding: 0 14px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+}
+.pp-login-form {
+  position: fixed;
+  inset-inline-start: 5vw;
+  top: 46%;
+  translate: 0 -50%;
+  width: min(350px, calc(100% - 28px));
+  padding: 28px 24px;
+  border-radius: 30px;
+  background: var(--pp-login-card);
+  border: 1px solid var(--pp-login-line);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: grid;
+  gap: 11px;
+  text-align: center;
+  box-shadow: 0 30px 70px -30px #000a;
+  z-index: 10;
+  transition: opacity 0.6s, scale 0.6s, filter 0.6s;
+}
+.pp-login-name {
+  direction: ltr;
+  font-size: 30px;
+  font-weight: 800;
+  color: #2f66e0;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+}
+.pp-login-name i {
+  font-style: normal;
+  color: #ee8228;
+}
+.pp-login-subtitle {
+  margin: 0;
+  font-weight: 300;
+  font-size: 14px;
+  color: var(--pp-login-ink);
+}
+.pp-login-field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pp-login-input {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--pp-login-line);
+  background: transparent;
+  border-radius: 99px;
+  min-height: 48px;
+  padding: 0 18px;
+  text-align: center;
+  transition: box-shadow 0.3s, border-color 0.3s;
+}
+.pp-login-input.has-eye {
+  padding-inline: 42px;
+}
+.pp-login-input::placeholder {
+  color: var(--pp-login-muted);
+}
+.pp-login-input:focus {
+  outline: 0;
+  border-color: #2f66e0;
+  box-shadow: 0 0 0 4px #2f66e033;
+}
+.pp-login-eye {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  translate: 0 -50%;
+  border: 0;
+  background: transparent;
+  color: var(--pp-login-muted);
+  cursor: pointer;
+  min-height: 34px;
+  min-width: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 99px;
+}
+.pp-login-eye:hover {
+  color: var(--pp-login-ink);
+}
+.pp-login-btn {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--pp-login-line);
+  background: transparent;
+  border-radius: 99px;
+  min-height: 48px;
+  padding: 0 18px;
+  cursor: pointer;
+  transition: translate 0.15s, opacity 0.2s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.pp-login-btn:active {
+  translate: 0 2px;
+}
+.pp-login-btn:focus-visible,
+.pp-login-nav button:focus-visible,
+.pp-login-link:focus-visible {
+  outline: 3px solid #ee8228;
+}
+.pp-login-btn.go {
+  background: linear-gradient(#447be8, #2a5bd4);
+  border: 0;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 10px 24px -10px #2f66e0;
+}
+.pp-login-btn.go:hover:not(:disabled) {
+  translate: 0 -2px;
+}
+.pp-login-btn.go:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+.pp-login-row {
+  display: flex;
+  gap: 6px;
+}
+.pp-login-row button {
+  flex: 1;
+  font-size: 12px;
+  min-height: 44px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.pp-login-row button[aria-pressed="true"] {
+  border-color: #2f66e0;
+  color: #2f66e0;
+  font-weight: 600;
+}
+.pp-login-link {
+  border: 0;
+  background: transparent;
+  color: var(--pp-login-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 99px;
+}
+.pp-login-link:hover {
+  color: var(--pp-login-ink);
+}
+.pp-login-msg {
+  font-size: 12px;
+  min-height: 1.7em;
+  margin: 0;
+  line-height: 1.5;
+}
+.pp-login-msg.is-error {
+  color: #dc2626;
+  font-weight: 600;
+}
+.pp-login-root[data-theme="dark"] .pp-login-msg.is-error {
+  color: #fca5a5;
+}
+.pp-login-msg.is-success {
+  color: #15803d;
+  font-weight: 600;
+}
+.pp-login-root[data-theme="dark"] .pp-login-msg.is-success {
+  color: #86efac;
+}
+.pp-login-nav {
+  position: fixed;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 99px;
+  background: var(--pp-login-card);
+  border: 1px solid var(--pp-login-line);
+  white-space: nowrap;
+  z-index: 12;
+  backdrop-filter: blur(14px);
+  transition: opacity 0.4s;
+}
+.pp-login-nav button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.pp-login-nav [aria-pressed="true"] {
+  background: var(--pp-login-ink);
+  color: var(--pp-login-bg);
+}
+.pp-login-root.is-away .pp-login-form,
+.pp-login-root.is-away .pp-login-corner-tools,
+.pp-login-root.is-away .pp-login-nav {
+  opacity: 0;
+  scale: 0.9;
+  filter: blur(12px);
+  pointer-events: none;
+}
+@media (max-width: 800px) {
+  .pp-login-form {
+    top: auto;
+    translate: none;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    inset-inline-start: 14px;
+    padding: 16px 16px;
+    gap: 8px;
+    border-radius: 24px;
+  }
+  .pp-login-name {
+    font-size: 23px;
+  }
+  .pp-login-input,
+  .pp-login-btn.go {
+    min-height: 44px;
+  }
+  .pp-login-msg:empty {
+    display: none;
+  }
+}
+`;
+
 export function LoginView({
   auth,
   dark,
@@ -70,278 +353,267 @@ export function LoginView({
   onLogout,
   notify,
 }: LoginViewProps) {
+  const isAr = lang === "ar";
   const [subMode, setSubMode] = useState<CardSubMode>("login");
+  const [scene, setScene] = useState<LoginSceneId>(0);
+  const [paused, setPaused] = useState(false);
+  const [sound, setSound] = useState(true);
+  const [secret, setSecret] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [motionHeld, setMotionHeld] = useState(false);
-  const [passwordFocused, setPasswordFocused] = useState(false);
-  const pulseRef = useRef(0);
-  const cardRef = useRef<HTMLDivElement | null>(null);
-
+  const [away, setAway] = useState(false);
+  const [localMsg, setLocalMsg] = useState<{ kind: "error" | "info" | "success"; text: string } | null>(
+    null,
+  );
   const [resetEmail, setResetEmail] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
-  const [resetNotice, setResetNotice] = useState<{
-    kind: "success" | "info" | "error";
-    message: string;
-  } | null>(null);
 
-  const isAr = lang === "ar";
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const sceneRef = useRef<PlayPauseLoginSceneHandle | null>(null);
 
   useEffect(() => {
     if (auth !== "signedout") setSubMode("login");
   }, [auth]);
 
-  const bumpPulse = (value = 0.45) => {
-    pulseRef.current = Math.min(2.6, Math.max(pulseRef.current + value, value));
+  const shakeAndSad = () => {
+    sceneRef.current?.triggerSad();
+    try {
+      formRef.current?.animate?.(
+        [{ transform: "translateX(-10px)" }, { transform: "translateX(10px)" }, { transform: "none" }],
+        350,
+      );
+    } catch {
+      // ignore if Web Animations API unavailable
+    }
   };
 
-  const openForgotMode = () => {
-    setAuthError(null);
-    setResetNotice(null);
-    if (loginEmail.includes("@")) setResetEmail(loginEmail.trim());
-    setSubMode("forgot");
-    bumpPulse(0.7);
+  useEffect(() => {
+    if (authError) {
+      shakeAndSad();
+    }
+  }, [authError]);
+
+  useEffect(() => {
+    const onWarp = () => {
+      setAway(true);
+      sceneRef.current?.triggerWarp();
+    };
+    window.addEventListener("pp:login-warp", onWarp);
+    return () => window.removeEventListener("pp:login-warp", onWarp);
+  }, []);
+
+  const pickScene = (next: LoginSceneId) => {
+    setScene(next);
+    sceneRef.current?.pickScene(next);
   };
 
-  const backToLogin = () => {
+  const handleFormInput = (e: FormEvent<HTMLFormElement>) => {
+    const target = e.target as HTMLInputElement | null;
+    sceneRef.current?.reactToInput(target, target?.value?.length ?? 0);
+  };
+
+  const handleLoginSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setLocalMsg(null);
     setAuthError(null);
-    setResetNotice(null);
-    setSubMode("login");
+    if (!loginEmail.trim() || !localPassword) {
+      setLocalMsg({
+        kind: "error",
+        text: isAr
+          ? "اكتب اسم المستخدم وكلمة المرور الأول."
+          : "Enter your username or email and password first.",
+      });
+      shakeAndSad();
+      return;
+    }
+    await onSignIn(event);
+  };
+
+  const handleSetupSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setLocalMsg(null);
+    setAuthError(null);
+    if (!ownerName.trim() || !loginEmail.trim() || localPassword.length < 8) {
+      setLocalMsg({
+        kind: "error",
+        text: isAr
+          ? "أدخل الاسم واسم المستخدم وكلمة مرور من 8 أحرف على الأقل."
+          : "Enter full name, username, and a password of at least 8 characters.",
+      });
+      shakeAndSad();
+      return;
+    }
+    await onSignUp(event);
   };
 
   const handleForgotSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    bumpPulse(1.4);
+    setLocalMsg(null);
     const trimmed = resetEmail.trim().toLowerCase();
     if (!trimmed.includes("@")) {
-      setResetNotice({
+      setLocalMsg({
         kind: "info",
-        message: isAr
-          ? "الحسابات التي تستخدم اسم مستخدم فقط يرجى التواصل مع الإدارة لإعادة تعيين كلمة المرور."
-          : "Staff accounts using a username only should ask a manager to reset their password in Team & Access.",
+        text: isAr
+          ? "حسابات اسم المستخدم فقط يرجى مراجعة الإدارة لإعادة تعيين كلمة المرور."
+          : "Username-only staff accounts should ask a manager to reset their password.",
       });
+      shakeAndSad();
       return;
     }
     setResetBusy(true);
-    setResetNotice(null);
     try {
       const { error } = await requestPasswordReset(trimmed);
       if (error) throw error;
-      setResetNotice({
-        kind: "success",
-        message: isAr
-          ? `تم إرسال تعليمات إعادة التعيين إلى ${trimmed}.`
-          : `Password reset instructions sent to ${trimmed}.`,
-      });
-      notify(isAr ? "تم إرسال رابط إعادة التعيين." : "Password reset link sent.", "success");
-    } catch (error: unknown) {
+      const okMsg = isAr
+        ? `تم إرسال رابط إعادة التعيين إلى ${trimmed}.`
+        : `Password reset instructions sent to ${trimmed}.`;
+      setLocalMsg({ kind: "success", text: okMsg });
+      notify(okMsg, "success");
+    } catch (err: unknown) {
       const message =
-        error instanceof Error ? error.message : "Could not send password reset email.";
-      setResetNotice({ kind: "error", message });
+        err instanceof Error ? err.message : isAr ? "تعذر إرسال رابط إعادة التعيين." : "Failed to send reset link.";
+      setLocalMsg({ kind: "error", text: message });
+      shakeAndSad();
     } finally {
       setResetBusy(false);
     }
   };
 
-  // Frosted liquid-glass tokens matching Login_dynamic_ece20487.html
-  const ink = dark ? "#f4f1ec" : "#15161a";
-  const bg = dark ? "#101012" : "#eeeae4";
-  const glass = dark ? "rgba(28, 28, 31, 0.56)" : "rgba(255, 255, 255, 0.58)";
-  const line = dark ? "rgba(255, 255, 255, 0.17)" : "rgba(21, 22, 26, 0.17)";
-  const muted = dark ? "rgba(244, 241, 236, 0.68)" : "rgba(21, 22, 26, 0.68)";
-  const inputBg = dark ? "rgba(255, 255, 255, 0.04)" : "rgba(21, 22, 26, 0.03)";
+  const displayedStatus = localMsg
+    ? localMsg
+    : authError
+      ? { kind: "error" as const, text: authError }
+      : signupSent
+        ? { kind: "info" as const, text: text("checkEmail") }
+        : null;
 
   return (
     <main
+      className={`pp-login-root${away ? " is-away" : ""}`}
+      data-theme={dark ? "dark" : "light"}
       dir={isAr ? "rtl" : "ltr"}
-      style={{
-        position: "relative",
-        minHeight: "100dvh",
-        width: "100%",
-        overflow: "hidden",
-        background: bg,
-        color: ink,
-        transition: "background 0.35s ease, color 0.35s ease",
-      }}
     >
-      {/* Fullscreen interactive WebGL liquid glass PlayPause shader */}
-      <LiquidLoginCanvas
+      <style>{LOGIN_SCOPED_CSS}</style>
+
+      <PlayPauseLoginScenes
+        ref={sceneRef}
         dark={dark}
-        held={motionHeld}
-        passwordFocused={passwordFocused}
-        pulseRef={pulseRef}
-        cardRef={cardRef}
-        ariaLabel={isAr ? "شعار PLAYPAUSE كزجاج سائل متحرك" : "PLAYPAUSE liquid glass logo"}
+        scene={scene}
+        paused={paused}
+        sound={sound}
+        secret={secret}
+        formRef={formRef}
+        onSelectScene={pickScene}
+        onTogglePause={() => setPaused((p) => !p)}
+        onToggleTheme={() => setDark((d) => !d)}
       />
 
-      {/* Minimal top-corner controls (PWA Install) */}
-      <div
-        style={{
-          position: "fixed",
-          top: 16,
-          insetInlineEnd: 18,
-          zIndex: 20,
-          display: "flex",
-          gap: 8,
-          alignItems: "center",
-        }}
-      >
+      {/* Minimal top-corner controls (Language + PWA Install) */}
+      <div className="pp-login-corner-tools">
+        {setLang && (
+          <button
+            type="button"
+            className="pp-login-lang-pill"
+            onClick={() => setLang(isAr ? "en" : "ar")}
+          >
+            {isAr ? "EN" : "العربية"}
+          </button>
+        )}
         <PWAInstallButton lang={lang} variant="login" />
       </div>
 
-      {/* Frosted glass login card anchored cleanly opposite the 3D liquid emblem */}
-      <div
-        ref={cardRef}
-        onInput={() => bumpPulse(0.32)}
-        className="fixed inset-x-3.5 bottom-3.5 z-10 mx-auto w-auto max-w-[390px] rounded-[28px] p-5 sm:p-7 md:bottom-auto md:inset-x-auto md:top-1/2 md:start-[clamp(24px,5vw,84px)] md:mx-0 md:w-[min(390px,calc(100vw-48px))] md:-translate-y-1/2"
-        style={{
-          background: glass,
-          backdropFilter: "blur(28px) saturate(1.4)",
-          WebkitBackdropFilter: "blur(28px) saturate(1.4)",
-          border: `1px solid ${line}`,
-          boxShadow: dark
-            ? "0 24px 70px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.12)"
-            : "0 24px 70px rgba(15,23,42,0.16), inset 0 1px 0 rgba(255,255,255,0.7)",
-          display: "grid",
-          gap: 14,
-          color: ink,
+      {/* Frosted glass login / setup / recovery form */}
+      <form
+        ref={formRef}
+        className="pp-login-form"
+        noValidate
+        onInput={handleFormInput}
+        onSubmit={(event) => {
+          if (auth === "setup") {
+            void handleSetupSubmit(event);
+          } else if (subMode === "forgot") {
+            void handleForgotSubmit(event);
+          } else if (auth === "unassigned") {
+            event.preventDefault();
+          } else {
+            void handleLoginSubmit(event);
+          }
         }}
       >
-        <div
-          dir="ltr"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            fontWeight: 700,
-            fontSize: 15,
-            letterSpacing: "0.04em",
-          }}
-        >
-          <span>PLAYPAUSE</span>
-          <span style={{ fontSize: 11, fontWeight: 500, color: muted }}>Operating System</span>
+        <div className="pp-login-name">
+          <i>PLAY</i>PAUSE
         </div>
 
         {auth === "setup" ? (
           <>
-            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 300, lineHeight: 1.25 }}>
-              {text("setupManager")}
-            </h1>
-            <p style={{ margin: 0, fontSize: 13, color: muted }}>{text("ownerSetupCopy")}</p>
-            <form
-              style={{ display: "grid", gap: 12 }}
-              onSubmit={(event) => {
-                bumpPulse(2.4);
-                void onSignUp(event);
-              }}
-            >
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 0", background: inputBg, borderRadius: "10px 10px 0 0", paddingInline: 10 }}>
-                <User size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
-                <input
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "6px 0" }}
-                  autoComplete="name"
-                  placeholder={isAr ? "الاسم الكامل" : "Full Name"}
-                  value={ownerName}
-                  onChange={(e) => setOwnerName(e.target.value)}
-                  required
-                  maxLength={80}
-                />
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 0", background: inputBg, borderRadius: "10px 10px 0 0", paddingInline: 10 }}>
-                <User size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
-                <input
-                  dir="ltr"
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "6px 0" }}
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  placeholder={isAr ? "اسم المستخدم" : "Username"}
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  required
-                  minLength={3}
-                  maxLength={32}
-                  pattern="[A-Za-z0-9._\-]+"
-                />
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 0", background: inputBg, borderRadius: "10px 10px 0 0", paddingInline: 10 }}>
-                <Lock size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
-                <input
-                  dir="ltr"
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "6px 0" }}
-                  autoComplete="new-password"
-                  type={showPassword ? "text" : "password"}
-                  placeholder={isAr ? "كلمة المرور" : "Password"}
-                  value={localPassword}
-                  onChange={(e) => setLocalPassword(e.target.value)}
-                  onFocus={() => setPasswordFocused(true)}
-                  onBlur={() => setPasswordFocused(false)}
-                  required
-                  minLength={8}
-                  maxLength={128}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  style={{ border: 0, background: "transparent", color: ink, cursor: "pointer", padding: 4 }}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </label>
+            <p className="pp-login-subtitle">{text("setupManager")}</p>
+            <input
+              className="pp-login-input"
+              autoComplete="name"
+              placeholder={isAr ? "الاسم الكامل" : "Full Name"}
+              aria-label={isAr ? "الاسم الكامل" : "Full Name"}
+              value={ownerName}
+              onChange={(e) => setOwnerName(e.target.value)}
+              maxLength={80}
+              required
+            />
+            <input
+              dir="ltr"
+              className="pp-login-input"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder={isAr ? "اسم المستخدم" : "Username"}
+              aria-label={isAr ? "اسم المستخدم" : "Username"}
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              minLength={3}
+              maxLength={32}
+              required
+            />
+            <div className="pp-login-field-wrap">
+              <input
+                dir="ltr"
+                className="pp-login-input has-eye"
+                autoComplete="new-password"
+                type={showPassword ? "text" : "password"}
+                placeholder={isAr ? "كلمة المرور" : "Password"}
+                aria-label={isAr ? "كلمة المرور" : "Password"}
+                value={localPassword}
+                onChange={(e) => setLocalPassword(e.target.value)}
+                onFocus={() => setSecret(true)}
+                onBlur={() => setSecret(false)}
+                minLength={8}
+                maxLength={128}
+                required
+              />
               <button
-                type="submit"
-                disabled={busy}
-                style={{
-                  marginTop: 6,
-                  minHeight: 50,
-                  borderRadius: 16,
-                  border: 0,
-                  background: ink,
-                  color: bg,
-                  fontWeight: 700,
-                  fontSize: 14,
-                  cursor: busy ? "wait" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 8,
-                }}
+                type="button"
+                className="pp-login-eye"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
               >
-                <UserPlus size={16} />
-                <span>{busy ? (isAr ? "جاري الإنشاء..." : "Creating...") : text("createOwnerAccount")}</span>
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
-              {signupSent && <Alert kind="info">{text("checkEmail")}</Alert>}
-              {authError && (
-                <Alert kind="error" dir="auto">
-                  {authError}
-                </Alert>
-              )}
-            </form>
+            </div>
+            <button type="submit" disabled={busy} className="pp-login-btn go">
+              <UserPlus size={16} />
+              <span>{busy ? (isAr ? "جاري الإنشاء..." : "Creating...") : text("createOwnerAccount")}</span>
+            </button>
           </>
         ) : auth === "unassigned" ? (
           <>
-            <h1 style={{ margin: 0, fontSize: 26, fontWeight: 300 }}>
-              {isAr ? "الحساب غير مُفعل بعد" : "Account Not Assigned"}
-            </h1>
-            <Alert kind="warning">{text("noAccount")}</Alert>
+            <p className="pp-login-subtitle">
+              {isAr ? "الحساب غير مُفعّل بعد" : "Account Not Assigned"}
+            </p>
+            <p className="pp-login-msg is-error" role="status">
+              {text("noAccount")}
+            </p>
             <button
               type="button"
               disabled={busy}
+              className="pp-login-btn go"
               onClick={() => void onLogout()}
-              style={{
-                minHeight: 48,
-                borderRadius: 16,
-                border: 0,
-                background: ink,
-                color: bg,
-                fontWeight: 700,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 8,
-              }}
             >
               <LogOut size={16} />
               <span>{text("logout")}</span>
@@ -349,225 +621,175 @@ export function LoginView({
           </>
         ) : subMode === "forgot" ? (
           <>
-            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 300 }}>
+            <p className="pp-login-subtitle">
               {isAr ? "إعادة تعيين كلمة المرور" : "Reset Password"}
-            </h1>
-            <p style={{ margin: 0, fontSize: 13, color: muted }}>
-              {isAr ? "أدخل بريدك الإلكتروني أو راجع الإدارة" : "Enter your account email or ask a manager"}
             </p>
-            <form style={{ display: "grid", gap: 12 }} onSubmit={(event) => void handleForgotSubmit(event)}>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "8px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
-                <Mail size={16} style={{ opacity: 0.7 }} />
-                <input
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14 }}
-                  type="text"
-                  autoComplete="email"
-                  autoCapitalize="none"
-                  placeholder={isAr ? "البريد الإلكتروني أو اسم المستخدم" : "Email or Username"}
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  required
-                  maxLength={191}
-                />
-              </label>
-              <button
-                type="submit"
-                disabled={resetBusy}
-                style={{ minHeight: 48, borderRadius: 16, border: 0, background: ink, color: bg, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}
-              >
-                <span>{resetBusy ? (isAr ? "جاري الإرسال..." : "Sending...") : (isAr ? "إرسال رابط التعيين" : "Send Reset Link")}</span>
-                <ArrowRight size={16} />
-              </button>
-              {resetNotice && <Alert kind={resetNotice.kind}>{resetNotice.message}</Alert>}
-              <button
-                type="button"
-                onClick={backToLogin}
-                style={{ border: 0, background: "transparent", color: ink, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13 }}
-              >
-                <ArrowLeft size={14} />
-                <span>{isAr ? "العودة لتسجيل الدخول" : "Back to Login"}</span>
-              </button>
-            </form>
+            <input
+              dir="ltr"
+              className="pp-login-input"
+              type="text"
+              autoComplete="email"
+              autoCapitalize="none"
+              placeholder={isAr ? "البريد الإلكتروني أو اسم المستخدم" : "Email or username"}
+              aria-label={isAr ? "البريد الإلكتروني أو اسم المستخدم" : "Email or username"}
+              value={resetEmail}
+              onChange={(e) => setResetEmail(e.target.value)}
+              maxLength={191}
+              required
+            />
+            <button type="submit" disabled={resetBusy} className="pp-login-btn go">
+              <span>
+                {resetBusy
+                  ? isAr
+                    ? "جاري الإرسال..."
+                    : "Sending..."
+                  : isAr
+                    ? "إرسال رابط التعيين"
+                    : "Send Reset Link"}
+              </span>
+              <ArrowRight size={15} />
+            </button>
+            <button
+              type="button"
+              className="pp-login-link"
+              onClick={() => {
+                setLocalMsg(null);
+                setAuthError(null);
+                setSubMode("login");
+              }}
+            >
+              <ArrowLeft size={14} />
+              <span>{isAr ? "رجوع لتسجيل الدخول" : "Back to Sign in"}</span>
+            </button>
           </>
         ) : (
           <>
-            <h1 style={{ margin: 0, fontSize: 32, fontWeight: 200, lineHeight: 1.2 }}>
-              {isAr ? "أهلاً بعودتك" : "Welcome back"}
-            </h1>
-
-            <form
-              style={{ display: "grid", gap: 12 }}
-              onSubmit={(event) => {
-                bumpPulse(2.5);
-                void onSignIn(event);
+            <p className="pp-login-subtitle">
+              {isAr ? "أهلاً بيك، يلا ندخل" : "Welcome back, let's sign in"}
+            </p>
+            <input
+              dir="ltr"
+              className="pp-login-input"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
+              aria-label={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              maxLength={191}
+              required
+            />
+            <div className="pp-login-field-wrap">
+              <input
+                dir="ltr"
+                className="pp-login-input has-eye"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                placeholder={isAr ? "كلمة المرور" : "Password"}
+                aria-label={isAr ? "كلمة المرور" : "Password"}
+                value={localPassword}
+                onChange={(e) => setLocalPassword(e.target.value)}
+                onFocus={() => setSecret(true)}
+                onBlur={() => setSecret(false)}
+                maxLength={128}
+                required
+              />
+              <button
+                type="button"
+                className="pp-login-eye"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            <button type="submit" disabled={busy} className="pp-login-btn go">
+              <span>
+                {busy
+                  ? isAr
+                    ? "جاري الدخول..."
+                    : "Signing in..."
+                  : isAr
+                    ? "تسجيل الدخول"
+                    : "Sign in"}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="pp-login-link"
+              onClick={() => {
+                setAuthError(null);
+                setLocalMsg(null);
+                if (loginEmail.includes("@")) setResetEmail(loginEmail.trim());
+                setSubMode("forgot");
               }}
             >
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
-                <User size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
-                <input
-                  dir="ltr"
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "8px 0" }}
-                  type="text"
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  placeholder={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
-                  aria-label={isAr ? "البريد أو اسم المستخدم" : "Email or username"}
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  required
-                  maxLength={191}
-                />
-              </label>
-
-              <label style={{ display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${line}`, padding: "6px 10px", background: inputBg, borderRadius: "10px 10px 0 0" }}>
-                <Lock size={16} style={{ opacity: 0.7, flexShrink: 0 }} />
-                <input
-                  dir="ltr"
-                  style={{ width: "100%", border: 0, outline: "none", background: "transparent", color: ink, fontSize: 14, padding: "8px 0" }}
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="current-password"
-                  placeholder={isAr ? "كلمة المرور" : "Password"}
-                  aria-label={isAr ? "كلمة المرور" : "Password"}
-                  value={localPassword}
-                  onChange={(e) => setLocalPassword(e.target.value)}
-                  onFocus={() => setPasswordFocused(true)}
-                  onBlur={() => setPasswordFocused(false)}
-                  required
-                  maxLength={128}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  style={{ border: 0, background: "transparent", color: ink, cursor: "pointer", padding: 4 }}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </label>
-
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  onClick={openForgotMode}
-                  style={{ border: 0, background: "transparent", color: muted, fontSize: 12, cursor: "pointer", padding: "2px 0" }}
-                >
-                  {isAr ? "نسيت كلمة المرور؟" : "Forgot password?"}
-                </button>
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                style={{
-                  minHeight: 52,
-                  borderRadius: 16,
-                  border: 0,
-                  background: ink,
-                  color: bg,
-                  fontWeight: 700,
-                  fontSize: 15,
-                  cursor: busy ? "wait" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 8,
-                  transition: "transform 0.2s ease",
-                }}
-              >
-                <span>{busy ? (isAr ? "جاري الدخول..." : "Signing in...") : (isAr ? "تسجيل الدخول" : "Sign in")}</span>
-                <ArrowRight size={16} />
-              </button>
-            </form>
-
-            {authError && (
-              <Alert kind="error" dir="auto">
-                {authError}
-              </Alert>
-            )}
+              {isAr ? "نسيت كلمة المرور؟" : "Forgot password?"}
+            </button>
           </>
         )}
 
-        {/* Bottom utility row matching Login_dynamic_ece20487.html: pause/play, theme, language */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            borderTop: `1px solid ${line}`,
-            paddingTop: 10,
-            fontSize: 13,
-          }}
-        >
+        {/* Theme / Motion Pause / Sound controls matching HTML design */}
+        <div className="pp-login-row">
           <button
             type="button"
-            onClick={() => setMotionHeld((prev) => !prev)}
-            aria-label={motionHeld ? (isAr ? "تشغيل الحركة" : "Play motion") : (isAr ? "إيقاف الحركة" : "Pause motion")}
-            title={motionHeld ? "Play motion" : "Pause motion"}
-            style={{
-              minHeight: 38,
-              minWidth: 38,
-              borderRadius: 12,
-              border: 0,
-              background: "transparent",
-              color: ink,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
+            className="pp-login-btn"
+            onClick={() => setDark((d) => !d)}
+            aria-label={dark ? (isAr ? "الوضع الفاتح" : "Light mode") : isAr ? "الوضع الداكن" : "Dark mode"}
           >
-            {motionHeld ? <Play size={16} /> : <Pause size={16} />}
+            ☀ / ☾
           </button>
-
           <button
             type="button"
-            onClick={() => {
-              bumpPulse(0.6);
-              setDark((prev) => !prev);
-            }}
-            style={{
-              minHeight: 38,
-              borderRadius: 12,
-              border: 0,
-              background: "transparent",
-              color: ink,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              fontSize: 12,
-              fontWeight: 600,
-            }}
+            className="pp-login-btn"
+            onClick={() => setPaused((p) => !p)}
           >
-            {dark ? <Sun size={15} /> : <Moon size={15} />}
-            <span>{dark ? (isAr ? "فاتح" : "Light") : (isAr ? "داكن" : "Dark")}</span>
+            {paused ? (isAr ? "▶ تشغيل" : "▶ Play") : isAr ? "❙❙ إيقاف" : "❙❙ Pause"}
           </button>
-
-          {setLang && (
-            <button
-              type="button"
-              onClick={() => {
-                bumpPulse(0.5);
-                setLang(isAr ? "en" : "ar");
-              }}
-              style={{
-                minHeight: 38,
-                borderRadius: 12,
-                border: 0,
-                background: "transparent",
-                color: ink,
-                cursor: "pointer",
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              {isAr ? "English" : "العربية"}
-            </button>
-          )}
+          <button
+            type="button"
+            className="pp-login-btn"
+            aria-pressed={sound}
+            onClick={() => setSound((s) => !s)}
+          >
+            {sound ? (isAr ? "♪ الصوت" : "♪ Sound") : isAr ? "♪ صامت" : "♪ Muted"}
+          </button>
         </div>
-      </div>
+
+        <p
+          className={`pp-login-msg${
+            displayedStatus?.kind === "error"
+              ? " is-error"
+              : displayedStatus?.kind === "success"
+                ? " is-success"
+                : ""
+          }`}
+          role="status"
+          dir="auto"
+        >
+          {displayedStatus?.text || ""}
+        </p>
+      </form>
+
+      {/* Bottom Interactive Scene Switcher Pill Nav */}
+      <nav
+        className="pp-login-nav"
+        aria-label={isAr ? "مشاهد شاشة الدخول التفاعلية" : "Interactive login scenes"}
+      >
+        {LOGIN_SCENES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={scene === item.id}
+            onClick={() => pickScene(item.id)}
+          >
+            {isAr ? item.ar : item.en}
+          </button>
+        ))}
+      </nav>
     </main>
   );
 }

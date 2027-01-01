@@ -76,6 +76,10 @@ export function MenuView({
   const [editing, setEditing] = useState<any>(null);
   const [draftSearch, setDraftSearch] = useState("");
   const [draftFilter, setDraftFilter] = useState<"all" | "warnings" | "add" | "update">("all");
+  const [importMode, setImportMode] = useState<"update_matching" | "add_new" | "replace_all">(
+    "update_matching",
+  );
+  const [confirmReplaceAll, setConfirmReplaceAll] = useState(false);
   const [confirmDeactivations, setConfirmDeactivations] = useState(false);
   const [confirmApplyOpen, setConfirmApplyOpen] = useState(false);
   const [deactivateTarget, setDeactivateTarget] = useState<any>(null);
@@ -677,6 +681,13 @@ export function MenuView({
       );
 
       if (applyImmediately && validItems.length > 0) {
+        if (importMode === "replace_all" && !confirmReplaceAll) {
+          throw new Error(
+            lang === "ar"
+              ? "وضع الاستبدال الكامل يحتاج تأكيداً صريحاً أولاً أو استخدم مسودة المراجعة."
+              : "Replace-all mode requires explicit confirmation first, or use Review Draft.",
+          );
+        }
         const applied = await api<any>(`/api/public/menu/imports/${created.id}/confirm`, {
           method: "POST",
           headers: { "Idempotency-Key": idempotencyKey() },
@@ -685,19 +696,23 @@ export function MenuView({
             confirmDeactivations: false,
             autoApproveValid: true,
             ignoreIncomplete: true,
+            importMode,
+            confirmReplaceAll,
           }),
         });
         setDraft(null);
         setFile(null);
         setConfirmDeactivations(false);
+        setConfirmReplaceAll(false);
         setConfirmApplyOpen(false);
         await refresh();
         const added = Number(applied?.summary?.added || 0);
         const updated = Number(applied?.summary?.updated || 0);
+        const deactivated = Number(applied?.summary?.deactivated || 0);
         notify(
           lang === "ar"
-            ? `تم استيراد وتطبيق المنيو بنجاح (${added} صنف جديد · ${updated} محدث).`
-            : `Menu imported & applied (${added} added · ${updated} updated).`,
+            ? `تم استيراد وتطبيق المنيو بنجاح (${added} جديد · ${updated} محدث${deactivated ? ` · ${deactivated} معطّل` : ""}).`
+            : `Menu imported & applied (${added} added · ${updated} updated${deactivated ? ` · ${deactivated} deactivated` : ""}).`,
           "success",
         );
         return;
@@ -706,13 +721,15 @@ export function MenuView({
       setDraft(created);
       setFile(null);
       setConfirmDeactivations(false);
+      setConfirmReplaceAll(false);
       setConfirmApplyOpen(false);
       await refresh();
+      const missingCount = Number(created.summary?.missingPriceCount || 0);
       notify(
         validItems.length > 0
           ? lang === "ar"
-            ? `تم استخراج ${validItems.length} صنف للمراجعة؛ يمكنك تعديلها أو تطبيقها على المنيو الحي.`
-            : `Extracted ${validItems.length} items into review draft; review or apply to live menu.`
+            ? `تم استخراج ${validItems.length} صنف مسعّر${missingCount > 0 ? ` (و${missingCount} بدون سعر للمراجعة)` : ""}؛ يمكنك المراجعة أو التطبيق الآن.`
+            : `Extracted ${validItems.length} priced item(s)${missingCount > 0 ? ` (${missingCount} missing price)` : ""}; review or publish to live menu.`
           : lang === "ar"
             ? "تم إنشاء مسودة الاستيراد؛ راجع البنود المستخرجة قبل التطبيق."
             : "Review draft created; inspect extracted rows before applying.",
@@ -848,6 +865,14 @@ export function MenuView({
   const bulkApproveValid = async (applyImmediately: boolean) => {
     if (!draft) return;
     if (applyImmediately) {
+      if (importMode === "replace_all" && !confirmReplaceAll) {
+        return notify(
+          lang === "ar"
+            ? "فعّل خيار تأكيد استبدال المنيو بالكامل أولاً."
+            : "Confirm replacing the entire active menu first.",
+          "error",
+        );
+      }
       const deactivations = (draft.items || []).filter((x: any) => x.action === "deactivate");
       if (deactivations.length && !confirmDeactivations) {
         return notify(
@@ -867,6 +892,8 @@ export function MenuView({
               confirmDeactivations: confirmDeactivations || deactivations.length === 0,
               autoApproveValid: true,
               ignoreIncomplete: true,
+              importMode,
+              confirmReplaceAll,
             }),
           }),
         lang === "ar"
@@ -877,6 +904,7 @@ export function MenuView({
         setDraft({ ...draft, status: "applied" });
         setConfirmApplyOpen(false);
         setConfirmDeactivations(false);
+        setConfirmReplaceAll(false);
         await refresh();
       }
       return;
@@ -900,12 +928,20 @@ export function MenuView({
 
   const confirmDraft = async () => {
     if (!draft) return;
+    if (importMode === "replace_all" && !confirmReplaceAll) {
+      return notify(
+        lang === "ar"
+          ? "فعّل خيار تأكيد استبدال المنيو بالكامل أولاً."
+          : "Confirm replacing the entire active menu first.",
+        "error",
+      );
+    }
     const pending = (draft.items || []).filter((x: any) => x.action === "review" || !x.reviewed);
     if (pending.length) {
       return notify(
         lang === "ar"
-          ? `تبقى ${pending.length} عناصر للمراجعة.`
-          : `${pending.length} item(s) still need review.`,
+          ? `تبقى ${pending.length} عناصر للمراجعة (بعضها بدون سعر واضح).`
+          : `${pending.length} item(s) still need price/review.`,
         "error",
       );
     }
@@ -926,6 +962,8 @@ export function MenuView({
           body: JSON.stringify({
             expectedVersion: draft.version,
             confirmDeactivations: confirmDeactivations || deactivations.length === 0,
+            importMode,
+            confirmReplaceAll,
           }),
         }),
       lang === "ar" ? "تم تطبيق تحديثات المنيو ذرياً." : "Menu changes applied atomically.",
@@ -933,6 +971,7 @@ export function MenuView({
     if (result) {
       setDraft({ ...draft, status: "applied" });
       setConfirmDeactivations(false);
+      setConfirmReplaceAll(false);
       setConfirmApplyOpen(false);
       await refresh();
     }
@@ -1300,11 +1339,49 @@ export function MenuView({
                 required
               />
             </Field>
+            <Field label={lang === "ar" ? "وضع الاستيراد" : "Import Mode"}>
+              <Select
+                value={importMode}
+                onChange={(e) => {
+                  const next = e.target.value as "update_matching" | "add_new" | "replace_all";
+                  setImportMode(next);
+                  if (next !== "replace_all") setConfirmReplaceAll(false);
+                }}
+              >
+                <option value="update_matching">
+                  {lang === "ar"
+                    ? "تحديث الأصناف المتطابقة وإضافة الجديد"
+                    : "Update matching & add new items"}
+                </option>
+                <option value="add_new">
+                  {lang === "ar" ? "إضافة الأصناف الجديدة فقط" : "Add new items only"}
+                </option>
+                <option value="replace_all">
+                  {lang === "ar"
+                    ? "استبدال المنيو النشط بالكامل (يعطّل غير الموجود)"
+                    : "Replace active menu (deactivate unmatched)"}
+                </option>
+              </Select>
+            </Field>
+            {importMode === "replace_all" && (
+              <label className="check-option warning-check" style={{ gridColumn: "1 / -1" }}>
+                <input
+                  type="checkbox"
+                  checked={confirmReplaceAll}
+                  onChange={(e) => setConfirmReplaceAll(e.target.checked)}
+                />
+                <span>
+                  {lang === "ar"
+                    ? "أؤكد تعطيل الأصناف الحالية غير الموجودة في الملف مع بقاء الفواتير السابقة سليمة"
+                    : "I confirm deactivating existing active items not in this import (historical invoices stay intact)"}
+                </span>
+              </label>
+            )}
             <div className="menu-import-actions">
               <Button
                 type="button"
                 loading={busy}
-                disabled={!file}
+                disabled={!file || (importMode === "replace_all" && !confirmReplaceAll)}
                 className="menu-primary-add-btn"
                 onClick={() => void uploadAndApplyNow()}
               >
@@ -1375,9 +1452,11 @@ export function MenuView({
               </SectionTitle>
               <p className="subtle-note">
                 {text("importSummary")} · {lang === "ar" ? "الصفحات/الأوراق" : "pages/sheets"}{" "}
-                {draft.summary?.pageCount} · {lang === "ar" ? "المرشحات" : "candidates"}{" "}
-                {draft.summary?.candidateCount} · {lang === "ar" ? "غير مؤكدة" : "uncertain"}{" "}
+                {draft.summary?.pageCount} · {lang === "ar" ? "المستخرج" : "candidates"}{" "}
+                {draft.summary?.candidateCount} · {lang === "ar" ? "بسعر مؤكد" : "priced"}{" "}
+                {draft.summary?.pricedCandidates ?? "—"} · {lang === "ar" ? "يحتاج مراجعة" : "uncertain"}{" "}
                 {draft.summary?.uncertainCandidates}
+                {draft.summary?.textExtractor ? ` · (${draft.summary.textExtractor})` : ""}
               </p>
               <small className="subtle-note">
                 {formatDate(draft.createdAt, lang)} · {lang === "ar" ? "أنشأها" : "Created by"}{" "}

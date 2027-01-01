@@ -131,22 +131,22 @@ async function bootstrap(request: Request): Promise<Response> {
   const actor = await requireUser(request);
   const user = actor;
   const role = user.role as Role;
-  const [state] = await rows(
-    "SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1",
-  );
-  const [pr] = await rows(
-    "SELECT currency, timezone, interval_minutes, interval_rates, promotions, custom_packages, free_time_promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1",
-  );
-  const shiftRows = await rows(
-    `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
-            uc.username AS closed_by_username, uc.display_name AS closed_by_name
-     FROM shifts s
-     LEFT JOIN app_users uo ON uo.id = s.opened_by
-     LEFT JOIN app_users uc ON uc.id = s.closed_by
-     ${role === "management" ? "" : "WHERE s.area = ?"}
-     ORDER BY s.opened_at DESC LIMIT ${role === "management" ? 30 : 20}`,
-    role === "management" ? [] : [role === "kids_cashier" ? "kids" : "cafe"],
-  );
+  const [[state], [pr], shiftRows] = await Promise.all([
+    rows("SELECT memberships_enabled, pricing_version FROM app_state WHERE id = 1"),
+    rows(
+      "SELECT currency, timezone, interval_minutes, interval_rates, promotions, custom_packages, free_time_promotions, membership_enabled, membership_discount_percent, sibling_discount_percent, companion_free_count, companion_fee_minor, overtime_grace_minutes, overtime_half_hour_minor, cafe_service_enabled, cafe_service_percent, cafe_vat_enabled, cafe_vat_percent, cafe_charges_version, kids_vat_enabled, kids_vat_percent, version FROM pricing_config WHERE id = 1",
+    ),
+    rows(
+      `SELECT s.*, uo.username AS opened_by_username, uo.display_name AS opened_by_name,
+              uc.username AS closed_by_username, uc.display_name AS closed_by_name
+       FROM shifts s
+       LEFT JOIN app_users uo ON uo.id = s.opened_by
+       LEFT JOIN app_users uc ON uc.id = s.closed_by
+       ${role === "management" ? "" : "WHERE s.area = ?"}
+       ORDER BY s.opened_at DESC LIMIT ${role === "management" ? 30 : 20}`,
+      role === "management" ? [] : [role === "kids_cashier" ? "kids" : "cafe"],
+    ),
+  ]);
   const shifts = (shiftRows as any[]).map((s) => ({
     id: s.id,
     area: s.area,
@@ -218,13 +218,203 @@ async function bootstrap(request: Request): Promise<Response> {
     shifts,
   };
 
-  let activeTicketsRaw: any[] = [];
-  let activeMembershipsRaw: any[] = [];
+  const includeKids = role === "management" || role === "kids_cashier";
+  const includeCafe = role === "management" || role === "cafe_cashier";
+  const includeMgmt = role === "management";
+  const membershipsEnabled = Boolean(state?.memberships_enabled);
 
-  if (role === "management" || role === "kids_cashier") {
-    activeTicketsRaw = await rows(
-      "SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, vat_enabled, vat_percent, vat_minor, total_minor, paid_minor, currency, membership_id, shift_id, notes FROM kids_tickets WHERE status = 'active' ORDER BY started_at DESC LIMIT 250",
+  const timezone = String(pr?.timezone || "Africa/Cairo");
+  const currency = String(pr?.currency || "EGP");
+  const todayWin = businessDayWindow(timezone);
+  const sevenDaysAgoIso = new Date(todayWin.start.getTime() - 6 * 86_400_000).toISOString();
+  const sevenDaysStart = businessDayWindow(
+    timezone,
+    new Date(todayWin.start.getTime() - 6 * 86_400_000),
+  ).start;
+  const yesterdayStart = businessDayWindow(
+    timezone,
+    new Date(todayWin.start.getTime() - 86_400_000),
+  ).start;
+
+  const fetchCategories = async (): Promise<any[]> => {
+    try {
+      return await rows(
+        "SELECT id, name, name_ar, sort_order, image_key, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
+      );
+    } catch {
+      return await rows(
+        "SELECT id, name, name_ar, sort_order, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
+      );
+    }
+  };
+
+  const fetchOpenOrdersWithLines = async (): Promise<{
+    openOrdersRaw: any[];
+    itemsByOrder: Map<string, any[]>;
+  }> => {
+    const ordersRaw = await rows(
+      "SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN ('paid','cancelled','refunded') ORDER BY o.created_at DESC LIMIT 200",
     );
+    const openOrderIds = ordersRaw.map((o: any) => String(o.id));
+    const itemsByOrder = new Map<string, any[]>();
+    if (openOrderIds.length) {
+      const orderLines = await rows(
+        `SELECT * FROM cafe_order_items WHERE order_id IN (${openOrderIds.map(() => "?").join(",")}) ORDER BY created_at, id`,
+        openOrderIds,
+      );
+      for (const line of orderLines as any[]) {
+        const oid = String(line.order_id);
+        const list = itemsByOrder.get(oid) || [];
+        list.push({
+          id: line.id,
+          menuItemId: line.menu_item_id,
+          name: line.name_snapshot,
+          category: line.category_snapshot,
+          quantity: Number(line.quantity),
+          unitMinor: Number(line.unit_minor),
+          lineMinor: Number(line.line_minor),
+          modifiers: jsonValue(line.modifiers_snapshot, []),
+          notes: line.notes ?? null,
+        });
+        itemsByOrder.set(oid, list);
+      }
+    }
+    return { openOrdersRaw: ordersRaw, itemsByOrder };
+  };
+
+  const nonMgmtChannel = role === "kids_cashier" ? "kids" : "cafe";
+
+  const [
+    activeTicketsRaw,
+    customersRaw,
+    plansRaw,
+    activeMembershipsRaw,
+    categoriesRaw,
+    menuItemsRaw,
+    openOrdersBundle,
+    tableRows,
+    usersRaw,
+    inventoryRows,
+    openRecipeLines,
+    mgmtMessagesRaw,
+    todayPaymentsRaw,
+    prevDayPaymentsRaw,
+    recentDailyRaw,
+    completedKidsToday,
+    topCafeRaw,
+    waste7dRaw,
+    staffMessagesRaw,
+  ] = await Promise.all([
+    includeKids
+      ? rows(
+          "SELECT id, code, business_date, daily_number, invoice_number, receipt_snapshot_json, child_name, child_age, parent_name, parent_phone, customer_id, siblings, sibling_names_json, supervisors, companion_count, duration_minutes, started_at, expected_end_at, checked_out_at, expiration_notified_at, overtime_billed_intervals, status, base_minor, discount_minor, vat_enabled, vat_percent, vat_minor, total_minor, paid_minor, currency, membership_id, shift_id, notes FROM kids_tickets WHERE status = 'active' ORDER BY started_at DESC LIMIT 250",
+        )
+      : Promise.resolve([] as any[]),
+    includeKids
+      ? rows("SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200")
+      : Promise.resolve([] as any[]),
+    includeKids && membershipsEnabled
+      ? rows(
+          "SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100",
+        )
+      : Promise.resolve([] as any[]),
+    includeKids && membershipsEnabled
+      ? rows(
+          "SELECT m.id, m.customer_id, c.name AS customer_name, c.phone AS customer_phone, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot, m.child_name, m.child_age, m.member_code, m.photo_key FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200",
+        )
+      : Promise.resolve([] as any[]),
+    includeCafe ? fetchCategories() : Promise.resolve([] as any[]),
+    includeCafe
+      ? rows(
+          "SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name",
+        )
+      : Promise.resolve([] as any[]),
+    includeCafe
+      ? fetchOpenOrdersWithLines()
+      : Promise.resolve({ openOrdersRaw: [] as any[], itemsByOrder: new Map<string, any[]>() }),
+    includeCafe
+      ? rows(
+          `SELECT id, label, sort_order, active, version, created_at, updated_at FROM cafe_tables ${includeMgmt ? "" : "WHERE active=TRUE"} ORDER BY sort_order, id LIMIT 500`,
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT id, email, username, display_name, role, active, is_owner, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name",
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT id, name, unit, quantity, reorder_level, active, version, category, sku, supplier, low_stock_acknowledged_at, low_stock_acknowledged_by, low_stock_acknowledged_version, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300",
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          `SELECT oi.quantity, oi.recipe_snapshot_json
+           FROM cafe_order_items oi
+           JOIN cafe_orders o ON o.id=oi.order_id
+           WHERE o.status IN ('open','sent','preparing','ready','served')
+             AND oi.recipe_deducted_at IS NULL
+             AND oi.recipe_snapshot_json IS NOT NULL`,
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100",
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, method, currency",
+          [todayWin.start, todayWin.end],
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, currency",
+          [yesterdayStart, todayWin.start],
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day, business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
+           FROM payments WHERE created_at >= ? AND created_at < ?
+           GROUP BY day, business_type, kind, currency ORDER BY day, business_type`,
+          [timezone, sevenDaysStart, todayWin.end],
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ? AND status <> 'active'",
+          [todayWin.start, todayWin.end],
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
+           FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
+           WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
+           GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 5`,
+          [todayWin.start, todayWin.end],
+        )
+      : Promise.resolve([] as any[]),
+    includeMgmt
+      ? rows(
+          `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
+           FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
+           WHERE m.created_at >= ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
+           GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 5`,
+          [sevenDaysAgoIso],
+        )
+      : Promise.resolve([] as any[]),
+    !includeMgmt
+      ? rows(
+          "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE (m.channel IN ('team', ?) OR m.recipient_id = ? OR m.sender_id = ?) ORDER BY m.created_at DESC LIMIT 100",
+          [nonMgmtChannel, user.id, user.id],
+        )
+      : Promise.resolve([] as any[]),
+  ]);
+
+  if (includeKids) {
     result.tickets = activeTicketsRaw.map((x: any) => ({
       id: x.id,
       code: Number(x.code),
@@ -260,18 +450,9 @@ async function bootstrap(request: Request): Promise<Response> {
       shiftId: x.shift_id,
       notes: x.notes ?? null,
     }));
-    const customers = await rows(
-      "SELECT id, name, phone, email FROM customers ORDER BY updated_at DESC LIMIT 200",
-    );
-    result.customers = customers;
-    if (state?.memberships_enabled) {
-      const plans = await rows(
-        "SELECT id, name, description, price_minor, currency, validity_days, discount_percent, usage_limit, active FROM membership_plans ORDER BY active DESC, name LIMIT 100",
-      );
-      activeMembershipsRaw = await rows(
-        "SELECT m.id, m.customer_id, c.name AS customer_name, c.phone AS customer_phone, m.plan_id, p.name AS plan_name, m.starts_at, m.expires_at, m.status, m.uses_count, p.usage_limit, m.plan_snapshot, m.child_name, m.child_age, m.member_code, m.photo_key FROM memberships m JOIN customers c ON c.id=m.customer_id JOIN membership_plans p ON p.id=m.plan_id ORDER BY m.created_at DESC LIMIT 200",
-      );
-      result.membershipPlans = plans.map((x: any) => ({
+    result.customers = customersRaw;
+    if (membershipsEnabled) {
+      result.membershipPlans = plansRaw.map((x: any) => ({
         ...x,
         priceMinor: Number(x.price_minor),
         validityDays: Number(x.validity_days),
@@ -300,18 +481,8 @@ async function bootstrap(request: Request): Promise<Response> {
     }
   }
 
-  let openOrdersRaw: any[] = [];
-  if (role === "management" || role === "cafe_cashier") {
-    let categoriesRaw: any[];
-    try {
-      categoriesRaw = await rows(
-        "SELECT id, name, name_ar, sort_order, image_key, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
-      );
-    } catch {
-      categoriesRaw = await rows(
-        "SELECT id, name, name_ar, sort_order, active FROM menu_categories WHERE active=TRUE ORDER BY sort_order, name",
-      );
-    }
+  const openOrdersRaw = openOrdersBundle.openOrdersRaw;
+  if (includeCafe) {
     const categories = categoriesRaw.map((c: any) => ({
       id: c.id,
       name: c.name,
@@ -321,12 +492,9 @@ async function bootstrap(request: Request): Promise<Response> {
       imageKey: c.image_key || null,
       imageUrl: c.image_key ? publicImageUrl(String(c.image_key)) : null,
     }));
-    const items = await rows(
-      "SELECT id, category_id, name, name_ar, description, price_minor, currency, variants_json, addons_json, image_key, active FROM menu_items WHERE active=TRUE ORDER BY name",
-    );
     result.menu = {
       categories,
-      items: items.map((x: any) => ({
+      items: menuItemsRaw.map((x: any) => ({
         id: x.id,
         categoryId: x.category_id,
         name: x.name,
@@ -341,33 +509,6 @@ async function bootstrap(request: Request): Promise<Response> {
         active: Boolean(x.active),
       })),
     };
-    openOrdersRaw = await rows(
-      "SELECT o.*, (SELECT COUNT(*) FROM cafe_order_items i WHERE i.order_id=o.id) AS item_count FROM cafe_orders o WHERE o.status NOT IN ('paid','cancelled','refunded') ORDER BY o.created_at DESC LIMIT 200",
-    );
-    const openOrderIds = openOrdersRaw.map((o: any) => String(o.id));
-    const itemsByOrder = new Map<string, any[]>();
-    if (openOrderIds.length) {
-      const orderLines = await rows(
-        `SELECT * FROM cafe_order_items WHERE order_id IN (${openOrderIds.map(() => "?").join(",")}) ORDER BY created_at, id`,
-        openOrderIds,
-      );
-      for (const line of orderLines as any[]) {
-        const oid = String(line.order_id);
-        const list = itemsByOrder.get(oid) || [];
-        list.push({
-          id: line.id,
-          menuItemId: line.menu_item_id,
-          name: line.name_snapshot,
-          category: line.category_snapshot,
-          quantity: Number(line.quantity),
-          unitMinor: Number(line.unit_minor),
-          lineMinor: Number(line.line_minor),
-          modifiers: jsonValue(line.modifiers_snapshot, []),
-          notes: line.notes ?? null,
-        });
-        itemsByOrder.set(oid, list);
-      }
-    }
     result.orders = openOrdersRaw.map((x: any) => ({
       id: x.id,
       tableId: x.table_id == null ? null : Number(x.table_id),
@@ -391,12 +532,9 @@ async function bootstrap(request: Request): Promise<Response> {
       invoiceNumber: x.invoice_number ?? null,
       notes: x.notes ?? null,
       itemCount: Number(x.item_count),
-      items: itemsByOrder.get(String(x.id)) || [],
+      items: openOrdersBundle.itemsByOrder.get(String(x.id)) || [],
       createdAt: x.created_at,
     }));
-    const tableRows = await rows(
-      `SELECT id, label, sort_order, active, version, created_at, updated_at FROM cafe_tables ${role === "management" ? "" : "WHERE active=TRUE"} ORDER BY sort_order, id LIMIT 500`,
-    );
     const activeByTable = new Map<number, any>();
     for (const o of result.orders) {
       if (o.tableId != null && !activeByTable.has(o.tableId)) activeByTable.set(o.tableId, o);
@@ -419,21 +557,7 @@ async function bootstrap(request: Request): Promise<Response> {
     });
   }
 
-  if (role === "management") {
-    const users = await rows(
-      "SELECT id, email, username, display_name, role, active, is_owner, created_at, updated_at FROM app_users ORDER BY active DESC, role, display_name",
-    );
-    const inventoryRows = await rows(
-      "SELECT id, name, unit, quantity, reorder_level, active, version, category, sku, supplier, low_stock_acknowledged_at, low_stock_acknowledged_by, low_stock_acknowledged_version, updated_at FROM inventory_items ORDER BY active DESC, name LIMIT 300",
-    );
-    const openRecipeLines = await rows(
-      `SELECT oi.quantity, oi.recipe_snapshot_json
-       FROM cafe_order_items oi
-       JOIN cafe_orders o ON o.id=oi.order_id
-       WHERE o.status IN ('open','sent','preparing','ready','served')
-         AND oi.recipe_deducted_at IS NULL
-         AND oi.recipe_snapshot_json IS NOT NULL`,
-    );
+  if (includeMgmt) {
     const reservedByItem = computeReservedByItem(openRecipeLines as any[]);
     const enrichedInventory = (inventoryRows as any[]).map((row) => {
       const qty = Number(row.quantity || 0);
@@ -465,60 +589,10 @@ async function bootstrap(request: Request): Promise<Response> {
       };
     });
 
-    const messages = await rows(
-      "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id ORDER BY m.created_at DESC LIMIT 100",
-    );
-    result.users = users;
+    result.users = usersRaw;
     result.inventory = enrichedInventory;
     result.lowStockItems = enrichedInventory.filter((item) => item.belowReorder);
-    result.messages = messages.map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
-
-    // Live Dashboard Control Center Summary
-    const timezone = String(pr?.timezone || "Africa/Cairo");
-    const currency = String(pr?.currency || "EGP");
-    const todayWin = businessDayWindow(timezone);
-    const sevenDaysAgoIso = new Date(todayWin.start.getTime() - 6 * 86_400_000).toISOString();
-    const sevenDaysStart = businessDayWindow(
-      timezone,
-      new Date(todayWin.start.getTime() - 6 * 86_400_000),
-    ).start;
-    const yesterdayStart = businessDayWindow(
-      timezone,
-      new Date(todayWin.start.getTime() - 86_400_000),
-    ).start;
-
-    const todayPaymentsRaw = await rows(
-      "SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, method, currency",
-      [todayWin.start, todayWin.end],
-    );
-    const prevDayPaymentsRaw = await rows(
-      "SELECT business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count FROM payments WHERE created_at >= ? AND created_at < ? GROUP BY business_type, kind, currency",
-      [yesterdayStart, todayWin.start],
-    );
-    const recentDailyRaw = await rows(
-      `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day, business_type, kind, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
-       FROM payments WHERE created_at >= ? AND created_at < ?
-       GROUP BY day, business_type, kind, currency ORDER BY day, business_type`,
-      [timezone, sevenDaysStart, todayWin.end],
-    );
-    const completedKidsToday = await rows(
-      "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ? AND status <> 'active'",
-      [todayWin.start, todayWin.end],
-    );
-    const topCafeRaw = await rows(
-      `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
-       FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
-       WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
-       GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 5`,
-      [todayWin.start, todayWin.end],
-    );
-    const waste7dRaw = await rows(
-      `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
-       FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
-       WHERE m.created_at >= ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
-       GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 5`,
-      [sevenDaysAgoIso],
-    );
+    result.messages = mgmtMessagesRaw.map((x: any) => ({ ...x, audience: jsonValue(x.audience_json) }));
 
     const todayPayments = (todayPaymentsRaw as any[]).map((x) => ({
       business_type: x.business_type,
@@ -563,7 +637,7 @@ async function bootstrap(request: Request): Promise<Response> {
       return Number.isFinite(exp) && exp > nowMs && exp <= soonThresholdMs;
     }).length;
     const openShiftsCount = (shifts as any[]).filter((s) => s.status === "open").length;
-    const activeStaffCount = (users as any[]).filter((u) => u.active).length;
+    const activeStaffCount = (usersRaw as any[]).filter((u) => u.active).length;
 
     const cafeOverview = {
       openOrders: openOrdersRaw.length,
@@ -619,12 +693,7 @@ async function bootstrap(request: Request): Promise<Response> {
       expandedInsights,
     };
   } else {
-    const channel = role === "kids_cashier" ? "kids" : "cafe";
-    const messages = await rows(
-      "SELECT m.id, m.channel, m.body, m.audience_json, m.sender_id, m.recipient_id, u.display_name AS sender_name, m.created_at FROM team_messages m JOIN app_users u ON u.id=m.sender_id WHERE (m.channel IN ('team', ?) OR m.recipient_id = ? OR m.sender_id = ?) ORDER BY m.created_at DESC LIMIT 100",
-      [channel, user.id, user.id],
-    );
-    result.messages = messages
+    result.messages = staffMessagesRaw
       .filter(
         (x: any) =>
           x.sender_id === user.id ||
@@ -791,53 +860,6 @@ async function dailyReport(request: Request): Promise<Response> {
   const end = endWindow.end;
   const divisionFilter = businessType === "all" ? "" : " AND business_type=?";
   const paymentParams = businessType === "all" ? [start, end] : [start, end, businessType];
-  const payments = await rows(
-    `SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
-     FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
-     GROUP BY business_type, kind, method, currency ORDER BY business_type, kind, method, currency`,
-    paymentParams,
-  );
-  const dailyPayments = await rows(
-    `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,business_type,kind,currency,
-            SUM(amount_minor) AS total_minor,COUNT(*) AS count
-     FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
-     GROUP BY day,business_type,kind,currency ORDER BY day,business_type,kind,currency`,
-    [timezone, ...paymentParams],
-  );
-  const tickets =
-    businessType === "cafe_order"
-      ? []
-      : await rows(
-          "SELECT status, COUNT(*) AS count FROM kids_tickets WHERE started_at >= ? AND started_at < ? GROUP BY status",
-          [start, end],
-        );
-  const orders =
-    businessType === "kids_ticket"
-      ? []
-      : await rows(
-          "SELECT status, COUNT(*) AS count FROM cafe_orders WHERE created_at >= ? AND created_at < ? GROUP BY status",
-          [start, end],
-        );
-  const cashMovements = await rows(
-    `SELECT s.area,m.direction,m.currency,SUM(m.amount_minor) AS total_minor,COUNT(*) AS count
-     FROM cash_movements m JOIN shifts s ON s.id=m.shift_id
-     WHERE m.created_at >= ? AND m.created_at < ?${businessType === "all" ? "" : " AND s.area=?"}
-     GROUP BY s.area,m.direction,m.currency ORDER BY s.area,m.direction,m.currency`,
-    businessType === "all"
-      ? [start, end]
-      : [start, end, businessType === "kids_ticket" ? "kids" : "cafe"],
-  );
-  const inventoryMovements = await rows(
-    `SELECT i.name AS item_name,i.unit,m.movement_type,SUM(m.delta_milli) AS delta_milli,COUNT(*) AS count
-     FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
-     WHERE m.created_at >= ? AND m.created_at < ?
-     GROUP BY i.name,i.unit,m.movement_type ORDER BY i.name,m.movement_type`,
-    [start, end],
-  );
-  const stockRows = await rows(
-    "SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock, COUNT(*) FILTER (WHERE low_stock_acknowledged_at IS NULL) AS unack_low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level",
-  );
-  const stock = stockRows[0] || {};
 
   const dayCount =
     Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
@@ -850,7 +872,79 @@ async function dailyReport(request: Request): Promise<Response> {
   const trendStart = businessDateWindow(trendFrom, timezone).start;
   const trendEnd = endWindow.end;
 
-  const [trendDailyPayments, trendDailyKids, trendDailyCafeOrders] = await Promise.all([
+  const priorToDate = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const priorFromDate = new Date(Date.parse(`${from}T00:00:00Z`) - dayCount * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const priorStart = businessDateWindow(priorFromDate, timezone).start;
+  const priorEnd = businessDateWindow(priorToDate, timezone).end;
+
+  const [
+    payments,
+    dailyPayments,
+    tickets,
+    orders,
+    cashMovements,
+    inventoryMovements,
+    stockRows,
+    trendDailyPayments,
+    trendDailyKids,
+    trendDailyCafeOrders,
+    previousPayments,
+    activeTickets,
+    rangeTickets,
+    openOrdersSummary,
+    topCafeRaw,
+    wasteRaw,
+    membershipRows,
+    staffRows,
+  ] = await Promise.all([
+    rows(
+      `SELECT business_type, kind, method, currency, SUM(amount_minor) AS total_minor, COUNT(*) AS count
+       FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
+       GROUP BY business_type, kind, method, currency ORDER BY business_type, kind, method, currency`,
+      paymentParams,
+    ),
+    rows(
+      `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,business_type,kind,currency,
+              SUM(amount_minor) AS total_minor,COUNT(*) AS count
+       FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
+       GROUP BY day,business_type,kind,currency ORDER BY day,business_type,kind,currency`,
+      [timezone, ...paymentParams],
+    ),
+    businessType === "cafe_order"
+      ? Promise.resolve([] as any[])
+      : rows(
+          "SELECT status, COUNT(*) AS count FROM kids_tickets WHERE started_at >= ? AND started_at < ? GROUP BY status",
+          [start, end],
+        ),
+    businessType === "kids_ticket"
+      ? Promise.resolve([] as any[])
+      : rows(
+          "SELECT status, COUNT(*) AS count FROM cafe_orders WHERE created_at >= ? AND created_at < ? GROUP BY status",
+          [start, end],
+        ),
+    rows(
+      `SELECT s.area,m.direction,m.currency,SUM(m.amount_minor) AS total_minor,COUNT(*) AS count
+       FROM cash_movements m JOIN shifts s ON s.id=m.shift_id
+       WHERE m.created_at >= ? AND m.created_at < ?${businessType === "all" ? "" : " AND s.area=?"}
+       GROUP BY s.area,m.direction,m.currency ORDER BY s.area,m.direction,m.currency`,
+      businessType === "all"
+        ? [start, end]
+        : [start, end, businessType === "kids_ticket" ? "kids" : "cafe"],
+    ),
+    rows(
+      `SELECT i.name AS item_name,i.unit,m.movement_type,SUM(m.delta_milli) AS delta_milli,COUNT(*) AS count
+       FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
+       WHERE m.created_at >= ? AND m.created_at < ?
+       GROUP BY i.name,i.unit,m.movement_type ORDER BY i.name,m.movement_type`,
+      [start, end],
+    ),
+    rows(
+      "SELECT COUNT(*) FILTER (WHERE quantity <= 0) AS out_of_stock, COUNT(*) FILTER (WHERE quantity > 0) AS low_stock, COUNT(*) FILTER (WHERE low_stock_acknowledged_at IS NULL) AS unack_low_stock FROM inventory_items WHERE active=TRUE AND reorder_level IS NOT NULL AND quantity <= reorder_level",
+    ),
     rows(
       `SELECT to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD') AS day,
               business_type,
@@ -880,8 +974,48 @@ async function dailyReport(request: Request): Promise<Response> {
        ORDER BY day`,
       [timezone, trendStart, trendEnd],
     ),
+    rows(
+      `SELECT business_type,kind,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
+       FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
+       GROUP BY business_type,kind,currency ORDER BY kind,currency`,
+      businessType === "all" ? [priorStart, priorEnd] : [priorStart, priorEnd, businessType],
+    ),
+    rows(
+      "SELECT siblings, expected_end_at, duration_minutes, total_minor, paid_minor FROM kids_tickets WHERE status='active'",
+    ),
+    rows(
+      "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ?",
+      [start, end],
+    ),
+    rows(
+      "SELECT COUNT(*) AS count, COALESCE(SUM(total_minor), 0) AS open_revenue_minor FROM cafe_orders WHERE status IN ('open','sent','preparing','ready','served')",
+    ),
+    rows(
+      `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
+       FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
+       WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
+       GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 8`,
+      [start, end],
+    ),
+    rows(
+      `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
+       FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
+       WHERE m.created_at >= ? AND m.created_at < ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
+       GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 8`,
+      [start, end],
+    ),
+    rows(
+      `SELECT COUNT(*) FILTER (WHERE status='active') AS active_count,
+          COUNT(*) FILTER (WHERE status='active' AND expires_at > NOW() AND expires_at <= NOW() + INTERVAL '7 days') AS expiring_soon_count
+       FROM memberships`,
+    ),
+    rows(
+      `SELECT (SELECT COUNT(*) FROM app_users WHERE active=TRUE) AS active_staff,
+          (SELECT COUNT(*) FROM shifts WHERE status='open') AS open_shifts`,
+    ),
   ]);
 
+  const stock = stockRows[0] || {};
   const trendByDay = new Map<
     string,
     {
@@ -927,63 +1061,9 @@ async function dailyReport(request: Request): Promise<Response> {
     }
   }
   const dailyTrends = Array.from(trendByDay.values());
-
-  const priorToDate = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  const priorFromDate = new Date(Date.parse(`${from}T00:00:00Z`) - dayCount * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  const priorStart = businessDateWindow(priorFromDate, timezone).start;
-  const priorEnd = businessDateWindow(priorToDate, timezone).end;
-  const previousPayments = await rows(
-    `SELECT business_type,kind,currency,SUM(amount_minor) AS total_minor,COUNT(*) AS count
-     FROM payments WHERE created_at >= ? AND created_at < ?${divisionFilter}
-     GROUP BY business_type,kind,currency ORDER BY kind,currency`,
-    businessType === "all" ? [priorStart, priorEnd] : [priorStart, priorEnd, businessType],
-  );
-
-  // Expanded operational & analytical slices
-  const activeTickets = await rows(
-    "SELECT siblings, expected_end_at, duration_minutes, total_minor, paid_minor FROM kids_tickets WHERE status='active'",
-  );
-  const rangeTickets = await rows(
-    "SELECT duration_minutes FROM kids_tickets WHERE started_at >= ? AND started_at < ?",
-    [start, end],
-  );
   const kidsOverview = computeKidsLiveMetrics(activeTickets as any[], rangeTickets as any[]);
-  const openOrdersSummary = await rows(
-    "SELECT COUNT(*) AS count, COALESCE(SUM(total_minor), 0) AS open_revenue_minor FROM cafe_orders WHERE status IN ('open','sent','preparing','ready','served')",
-  );
-  const topCafeRaw = await rows(
-    `SELECT oi.name_snapshot AS name, SUM(oi.quantity)::int AS qty, SUM(oi.line_minor)::bigint AS revenue_minor
-     FROM cafe_order_items oi JOIN cafe_orders o ON o.id=oi.order_id
-     WHERE o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid','open','sent','preparing','ready','served')
-     GROUP BY oi.name_snapshot ORDER BY qty DESC, revenue_minor DESC LIMIT 8`,
-    [start, end],
-  );
-  const wasteRaw = await rows(
-    `SELECT i.name AS item_name, i.unit, ABS(SUM(m.delta_milli)) AS waste_milli
-     FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
-     WHERE m.created_at >= ? AND m.created_at < ? AND m.movement_type IN ('waste','damage') AND m.delta_milli < 0
-     GROUP BY i.id, i.name, i.unit ORDER BY waste_milli DESC LIMIT 8`,
-    [start, end],
-  );
-  const membershipRow =
-    (
-      await rows(
-        `SELECT COUNT(*) FILTER (WHERE status='active') AS active_count,
-            COUNT(*) FILTER (WHERE status='active' AND expires_at > NOW() AND expires_at <= NOW() + INTERVAL '7 days') AS expiring_soon_count
-     FROM memberships`,
-      )
-    )[0] || {};
-  const staffRow =
-    (
-      await rows(
-        `SELECT (SELECT COUNT(*) FROM app_users WHERE active=TRUE) AS active_staff,
-            (SELECT COUNT(*) FROM shifts WHERE status='open') AS open_shifts`,
-      )
-    )[0] || {};
+  const membershipRow = membershipRows[0] || {};
+  const staffRow = staffRows[0] || {};
 
   const paymentResult = payments.map((x: any) => ({
     ...x,
