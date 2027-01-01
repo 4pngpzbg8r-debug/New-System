@@ -168,6 +168,14 @@ export function getSupabaseAdmin(): SupabaseClient {
           error: new Error("Supabase not configured"),
         }),
         admin: {
+          getUserById: async () => ({
+            data: { user: null },
+            error: new Error("Supabase not configured"),
+          }),
+          listUsers: async () => ({
+            data: { users: [] },
+            error: new Error("Supabase not configured"),
+          }),
           createUser: async () => ({
             data: { user: null },
             error: new Error("Supabase not configured"),

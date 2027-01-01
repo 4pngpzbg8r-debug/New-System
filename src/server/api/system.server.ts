@@ -16,7 +16,7 @@ import {
   writeAudit,
   type Role,
 } from "@/server/http.server";
-import { isGeminiConfigured } from "@/server/domain/playpauseAi.server";
+import { isGeminiConfigured } from "@/server/geminiConfig.server";
 import type { ApiRoute } from "./router.server";
 
 // Keys whose values must never be recorded inside audit logs or telemetry payloads.

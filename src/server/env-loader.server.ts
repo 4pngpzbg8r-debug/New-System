@@ -84,6 +84,33 @@ export async function probeSupabaseRpc(
   }
 }
 
+export async function probeSupabaseAuthKey(
+  url: string,
+  publishableKey: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<"ok" | "invalid_key" | "unreachable"> {
+  try {
+    const headers = new Headers({
+      apikey: publishableKey,
+    });
+    if (!publishableKey.startsWith("sb_secret_") && !publishableKey.startsWith("sb_publishable_")) {
+      headers.set("Authorization", `Bearer ${publishableKey}`);
+    }
+    const response = await fetch(`${url.replace(/\/+$/, "")}/auth/v1/settings`, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.ok) return "ok";
+    if (response.status === 401 || response.status === 403) return "invalid_key";
+    const bodyText = await response.text().catch(() => "");
+    if (/invalid api key|no api key/i.test(bodyText)) return "invalid_key";
+    return "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
 async function resetCachedSupabaseClients(): Promise<void> {
   const [{ resetSupabaseAdminCache }, { resetSupabaseServerClientCache }] = await Promise.all([
     import("./supabase.server"),
@@ -153,13 +180,12 @@ async function readLocalEnvFile(): Promise<Record<string, string | undefined> | 
 async function applyParsedEnv(
   parsed: Record<string, string | undefined>,
   useFileSupabaseBundle: boolean,
-  runtimeHasCompleteSupabase: boolean,
 ): Promise<boolean> {
   let updated = false;
   for (const [key, value] of Object.entries(parsed)) {
     if (value === undefined) continue;
     if (SUPABASE_BUNDLE_KEYS.has(key)) {
-      if (useFileSupabaseBundle || (!runtimeHasCompleteSupabase && !process.env[key]?.trim())) {
+      if (useFileSupabaseBundle || !process.env[key]?.trim()) {
         if (process.env[key] !== value) {
           process.env[key] = value;
           updated = true;
@@ -220,6 +246,17 @@ async function runEnsureLocalEnvLoaded(): Promise<void> {
     parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim();
   const fileHasCompleteSupabase = Boolean(fileUrl && fileServiceKey);
 
+  const runtimePublishableKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["SUPABASE_ANON_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_ANON_KEY"]?.trim();
+  const filePublishableKey =
+    parsed["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    parsed["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    parsed["SUPABASE_ANON_KEY"]?.trim() ||
+    parsed["VITE_SUPABASE_ANON_KEY"]?.trim();
+
   let useFileSupabaseBundle = !runtimeHasCompleteSupabase && fileHasCompleteSupabase;
   let shouldRetryLater = false;
 
@@ -263,9 +300,28 @@ async function runEnsureLocalEnvLoaded(): Promise<void> {
         }
       }
     }
+  } else if (
+    runtimeHasCompleteSupabase &&
+    fileHasCompleteSupabase &&
+    runtimePublishableKey &&
+    filePublishableKey &&
+    runtimePublishableKey !== filePublishableKey
+  ) {
+    const runtimeAuthHealth = await probeSupabaseAuthKey(runtimeUrl!, runtimePublishableKey);
+    if (runtimeAuthHealth === "invalid_key") {
+      const fileAuthHealth = await probeSupabaseAuthKey(fileUrl!, filePublishableKey);
+      if (fileAuthHealth === "ok") {
+        useFileSupabaseBundle = true;
+        console.warn(
+          `[playpause-env] Runtime Supabase publishable key for ${getSanitizedHost(runtimeUrl)} was rejected; switching to local .env bundle.`,
+        );
+      }
+    } else if (runtimeAuthHealth === "unreachable") {
+      shouldRetryLater = true;
+    }
   }
 
-  await applyParsedEnv(parsed, useFileSupabaseBundle, runtimeHasCompleteSupabase);
+  await applyParsedEnv(parsed, useFileSupabaseBundle);
 
   if (shouldRetryLater) {
     localEnvRetryAfter = Date.now() + TRANSIENT_RETRY_COOLDOWN_MS;
@@ -316,19 +372,36 @@ export async function tryRecoverLocalSupabaseEnv(
   const runtimeUrl = process.env["SUPABASE_URL"]?.trim();
   const runtimeServiceKey =
     process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || process.env["SUPABASE_SECRET_KEY"]?.trim();
+  const runtimePublishableKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["SUPABASE_ANON_KEY"]?.trim() ||
+    process.env["VITE_SUPABASE_ANON_KEY"]?.trim();
   const fileUrl = parsed["SUPABASE_URL"]?.trim();
   const fileServiceKey =
     parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim();
+  const filePublishableKey =
+    parsed["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    parsed["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    parsed["SUPABASE_ANON_KEY"]?.trim() ||
+    parsed["VITE_SUPABASE_ANON_KEY"]?.trim();
   if (!fileUrl || !fileServiceKey) return false;
-  if (runtimeUrl === fileUrl && runtimeServiceKey === fileServiceKey) return false;
+  const sameUrlAndService = runtimeUrl === fileUrl && runtimeServiceKey === fileServiceKey;
+  const samePublishable =
+    !filePublishableKey || runtimePublishableKey === filePublishableKey;
+  if (sameUrlAndService && (reason !== "invalid_key" || samePublishable)) return false;
 
   const fileHealth = await probeSupabaseRpc(fileUrl, fileServiceKey);
   if (fileHealth !== "ok") return false;
+  if (reason === "invalid_key" && filePublishableKey && !samePublishable) {
+    const fileAuthHealth = await probeSupabaseAuthKey(fileUrl, filePublishableKey);
+    if (fileAuthHealth !== "ok") return false;
+  }
 
   console.warn(
     `[playpause-env] Runtime Supabase target (${getSanitizedHost(runtimeUrl)} -> ${reason}) failed; switched to local .env target (${getSanitizedHost(fileUrl)}).`,
   );
-  await applyParsedEnv(parsed, true, Boolean(runtimeUrl && runtimeServiceKey));
+  await applyParsedEnv(parsed, true);
   localEnvLoaded = true;
   localEnvRetryAfter = 0;
   return true;

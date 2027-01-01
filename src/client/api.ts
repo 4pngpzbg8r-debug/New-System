@@ -244,8 +244,6 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
       path.startsWith("/api/public/") &&
       !["GET", "HEAD", "OPTIONS"].includes(method) &&
       !path.startsWith("/api/public/audit/event") &&
-      !path.startsWith("/api/public/ai/tts") &&
-      !path.startsWith("/api/public/ai/transcribe") &&
       !path.startsWith("/api/public/auth/") &&
       !path.startsWith("/api/public/logout")
     ) {

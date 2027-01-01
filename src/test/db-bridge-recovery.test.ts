@@ -308,4 +308,40 @@ describe("Supabase RPC env loader and pp_exec_sql recovery", () => {
     expect(process.env["SUPABASE_SERVICE_ROLE_KEY"]).toBe("sb_secret_canon");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("recovers a stale publishable key from .env even when URL and service key match", async () => {
+    const { ensureLocalEnvLoaded } = await import("../server/env-loader.server");
+    writeFileSync(
+      join(tempDir, ".env"),
+      [
+        "SUPABASE_URL=https://same.supabase.co",
+        "SUPABASE_SERVICE_ROLE_KEY=sb_secret_same",
+        "SUPABASE_PUBLISHABLE_KEY=sb_publishable_good",
+        "VITE_SUPABASE_URL=https://same.supabase.co",
+        "VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_good",
+        "PLAYPAUSE_DB_MODE=rpc",
+      ].join("\n"),
+      "utf8",
+    );
+    process.chdir(tempDir);
+    process.env["SUPABASE_URL"] = "https://same.supabase.co";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_same";
+    process.env["SUPABASE_PUBLISHABLE_KEY"] = "sb_publishable_stale";
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] = "sb_publishable_stale";
+
+    const fetchSpy = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const apiKey = new Headers(init?.headers).get("apikey");
+      if (apiKey === "sb_publishable_stale") {
+        return new Response(JSON.stringify({ message: "Invalid API key" }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ external: {} }), { status: 200 });
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    await ensureLocalEnvLoaded();
+
+    expect(process.env["SUPABASE_PUBLISHABLE_KEY"]).toBe("sb_publishable_good");
+    expect(process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]).toBe("sb_publishable_good");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
 });

@@ -81,6 +81,23 @@ export function errorResponse(error: unknown): Response {
       { status: 503 },
     );
   }
+  const errCode = String(errObj?.code || "").toUpperCase();
+  const errMsg = typeof errObj?.message === "string" ? errObj.message : "";
+  if (
+    ["ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"].includes(
+      errCode,
+    ) ||
+    /fetch failed|network error|timeout|timed out|abort/i.test(errMsg)
+  ) {
+    console.warn("[playpause-api] upstream transient error:", errCode || errMsg);
+    return Response.json(
+      {
+        error: "upstream_unavailable",
+        message: "Service is temporarily unavailable due to a network error. Please retry.",
+      },
+      { status: 503 },
+    );
+  }
   console.error("[playpause-api]", error);
   return Response.json(
     { error: "internal_error", message: "Unexpected server error." },

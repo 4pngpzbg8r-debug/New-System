@@ -44,7 +44,6 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
-import { consumePendingAiActions, type AiClientActionPayload } from "./backendAdapter.js";
 import { playOrderSubmitSound, playTableSelectSound } from "./cafeSounds.js";
 import {
   brandAssets,
@@ -402,44 +401,6 @@ export function CafeView(props: CafeViewProps) {
   selectedTableIdRef.current = selectedTableId;
   const refreshTimerRef = useRef<number | null>(null);
   const [optTick, setOptTick] = useState(0);
-
-  useEffect(() => {
-    const openOrderInvoice = async (orderId: string) => {
-      const existing = ((data.orders || []) as ServerOrder[]).find(
-        (o) => String(o.id) === String(orderId),
-      );
-      if (existing) {
-        setReceiptPreviewOrder(receiptPreview(existing, user.name || ""));
-        return;
-      }
-      try {
-        const res = await api<{ order?: ServerOrder }>(
-          `/api/public/cafe/orders/${encodeURIComponent(orderId)}`,
-        );
-        const found = res?.order || (res as unknown as ServerOrder);
-        if (found?.id) {
-          setReceiptPreviewOrder(receiptPreview(found, user.name || ""));
-        }
-      } catch {
-        // ignore if unavailable
-      }
-    };
-
-    const queued = consumePendingAiActions((a) => a.type === "print_invoice");
-    const lastQueued = queued[queued.length - 1];
-    if (lastQueued && lastQueued.type === "print_invoice") {
-      void openOrderInvoice(lastQueued.orderId);
-    }
-
-    const onAiAction = (event: Event) => {
-      const detail = (event as CustomEvent<AiClientActionPayload>).detail;
-      if (!detail || detail.type !== "print_invoice") return;
-      consumePendingAiActions((a) => a.type === "print_invoice");
-      void openOrderInvoice(detail.orderId);
-    };
-    window.addEventListener("pp:ai-action", onAiAction);
-    return () => window.removeEventListener("pp:ai-action", onAiAction);
-  }, [data.orders, user.name]);
 
   const selectedShift = useMemo<ShiftRecord | null>(
     () =>
@@ -2923,7 +2884,7 @@ export function CafeView(props: CafeViewProps) {
         open={invoicePopupOpen && activePopup === "none"}
         onClose={() => setInvoicePopupOpen(false)}
         dir={isAr ? "rtl" : "ltr"}
-        size="xl"
+        size="invoice"
         icon={
           invoiceMode === "takeaway" || (selectedExistingOrder?.orderType === "takeaway") ? (
             <ShoppingBag size={20} />

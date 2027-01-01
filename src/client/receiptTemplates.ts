@@ -542,15 +542,171 @@ function detectPaper(markup: string, explicit?: ReceiptPaper): ReceiptPaper | nu
 
 function dynamicPageRule(paper: ReceiptPaper | null): string {
   if (paper === "roll") {
-    return "@page { size: 80mm auto; margin: 0mm; } html, body { width: 80mm; margin: 0; padding: 0; background: #fff; }";
+    return "@page { size: 80mm auto; margin: 0mm; } html, body { width: 80mm; max-width: 80mm; margin: 0; padding: 0; background: #fff; }";
   }
   if (paper === "roll58") {
-    return "@page { size: 58mm auto; margin: 0mm; } html, body { width: 58mm; margin: 0; padding: 0; background: #fff; }";
+    return "@page { size: 58mm auto; margin: 0mm; } html, body { width: 58mm; max-width: 58mm; margin: 0; padding: 0; background: #fff; }";
   }
   if (paper === "a4") {
     return "@page { size: A4 portrait; margin: 8mm; } html, body { margin: 0; padding: 0; background: #fff; }";
   }
-  return "";
+  return "@page { margin: 6mm; } html, body { margin: 0; padding: 0; background: #fff; }";
+}
+
+const CORE_PRINT_CSS_FALLBACK = `
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { background: #fff !important; color: #111 !important; font-family: "Cairo", "Noto Sans Arabic", Arial, sans-serif; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .receipt-sheet { margin: 0 auto; background: #fff; color: #111; line-height: 1.38; box-shadow: none !important; }
+  .kids-v2[data-paper="roll"], .kitchen-receipt[data-paper="roll"], .cafe-inv-v2[data-paper="roll"], .shift-summary-receipt[data-paper="roll"] { width: 72mm; padding: 2.5mm 2mm 4mm; font-size: 11px; }
+  .kids-v2[data-paper="roll58"], .kitchen-receipt[data-paper="roll58"], .cafe-inv-v2[data-paper="roll58"], .shift-summary-receipt[data-paper="roll58"] { width: 48mm; padding: 1.5mm 1mm 3mm; font-size: 9.5px; }
+  .kids-v2[data-paper="a4"], .kitchen-receipt[data-paper="a4"], .cafe-inv-v2[data-paper="a4"], .shift-summary-receipt[data-paper="a4"] { width: 100%; max-width: 190mm; padding: 6mm; font-size: 13px; }
+  .shift-summary-receipt table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  .shift-summary-receipt th, .shift-summary-receipt td { padding: 4px 2px; border-bottom: 1px dotted #94a3b8; font-size: 0.92em; }
+  .shift-summary-receipt td:last-child, .shift-summary-receipt th:last-child { text-align: end; font-weight: 800; font-variant-numeric: tabular-nums; }
+  @media print { html, body { background: #fff !important; } .receipt-sheet { box-shadow: none !important; margin: 0 auto !important; } }
+`;
+
+let cachedReceiptCssText: string | null = null;
+let receiptCssFetchPromise: Promise<string> | null = null;
+
+function warmReceiptPrintCss(): Promise<string> {
+  if (cachedReceiptCssText !== null) return Promise.resolve(cachedReceiptCssText);
+  if (typeof window === "undefined" || typeof fetch !== "function") {
+    return Promise.resolve(CORE_PRINT_CSS_FALLBACK);
+  }
+  if (!receiptCssFetchPromise) {
+    receiptCssFetchPromise = fetch("/assets/receipt-print.css", { cache: "force-cache" })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((txt) => {
+        cachedReceiptCssText = txt ? `${CORE_PRINT_CSS_FALLBACK}\n${txt}` : CORE_PRINT_CSS_FALLBACK;
+        return cachedReceiptCssText;
+      })
+      .catch(() => {
+        cachedReceiptCssText = CORE_PRINT_CSS_FALLBACK;
+        return cachedReceiptCssText;
+      });
+  }
+  return receiptCssFetchPromise;
+}
+
+function shouldPreferInDocumentPrint(): boolean {
+  if (typeof window === "undefined") return false;
+  const ua = (window.navigator?.userAgent || "").toLowerCase();
+  const isIOS = /iphone|ipad|ipod/.test(ua) || (ua.includes("macintosh") && "ontouchend" in document);
+  const isAndroid = /android/.test(ua);
+  const isStandalone =
+    Boolean(window.matchMedia?.("(display-mode: standalone)").matches) ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+  // iOS Safari, Android WebViews/Chrome, and standalone mobile PWAs reliably print the active document
+  // but frequently ignore or blank out hidden iframe.contentWindow.print() jobs.
+  return isIOS || (isAndroid && isStandalone);
+}
+
+function printViaInDocumentRoot(markup: string, paper: ReceiptPaper | null, cssText: string): boolean {
+  try {
+    const existingRoot = document.getElementById("pp-direct-print-root");
+    if (existingRoot) existingRoot.remove();
+    const existingStyle = document.getElementById("pp-direct-print-style");
+    if (existingStyle) existingStyle.remove();
+
+    const styleEl = document.createElement("style");
+    styleEl.id = "pp-direct-print-style";
+    styleEl.textContent = `
+      #pp-direct-print-root { display: none; }
+      @media print {
+        ${dynamicPageRule(paper)}
+        ${cssText}
+        html.pp-direct-printing body > *:not(#pp-direct-print-root) { display: none !important; }
+        html.pp-direct-printing #pp-direct-print-root {
+          display: block !important;
+          width: 100% !important;
+          margin: 0 auto !important;
+          padding: 0 !important;
+          background: #fff !important;
+          color: #111 !important;
+        }
+      }
+    `;
+
+    const printRoot = document.createElement("div");
+    printRoot.id = "pp-direct-print-root";
+    printRoot.setAttribute("data-paper", paper || "auto");
+    printRoot.innerHTML = markup;
+
+    document.head.appendChild(styleEl);
+    document.body.appendChild(printRoot);
+    document.documentElement.classList.add("pp-direct-printing");
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.documentElement.classList.remove("pp-direct-printing");
+      if (printRoot.isConnected) printRoot.remove();
+      if (styleEl.isConnected) styleEl.remove();
+    };
+
+    window.addEventListener(
+      "afterprint",
+      () => {
+        window.setTimeout(cleanup, 1500);
+      },
+      { once: true },
+    );
+    window.setTimeout(cleanup, 60_000);
+
+    window.setTimeout(() => {
+      try {
+        window.focus();
+        window.print();
+      } catch {
+        cleanup();
+      }
+    }, 60);
+
+    return true;
+  } catch {
+    document.documentElement.classList.remove("pp-direct-printing");
+    return false;
+  }
+}
+
+export function shiftSummaryReceiptMarkup(
+  data: {
+    title: string;
+    shiftId: string;
+    cashier: string;
+    openedAt: string;
+    duration: string;
+    currency: string;
+    rows: Array<{ label: string; value: string }>;
+  },
+  lang: "ar" | "en" = "ar",
+  paper: ReceiptPaper = "roll",
+): string {
+  const dir = lang === "ar" ? "rtl" : "ltr";
+  const rowsHtml = data.rows
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.label)}</td><td dir="ltr">${escapeHtml(r.value)}</td></tr>`,
+    )
+    .join("");
+  return `
+    <article class="receipt-sheet shift-summary-receipt" data-paper="${escapeHtml(paper)}" dir="${dir}">
+      <div style="text-align:center;border-bottom:2px solid #0c3c94;padding-bottom:6px;margin-bottom:6px">
+        <div style="font-size:1.35em;font-weight:900;color:#0c3c94">PLAYPAUSE</div>
+        <div style="font-size:0.95em;font-weight:800">${escapeHtml(data.title)}</div>
+        <div style="font-size:0.78em;color:#475569">${escapeHtml(data.cashier)} · ${escapeHtml(data.duration)}</div>
+        <div style="font-size:0.72em;color:#64748b" dir="ltr">${escapeHtml(data.openedAt)} · #${escapeHtml(data.shiftId.slice(0, 8))}</div>
+      </div>
+      <table>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="text-align:center;margin-top:10px;padding-top:6px;border-top:1px dashed #64748b;font-size:0.76em;font-weight:700">
+        ${escapeHtml(lang === "ar" ? "تمت الطباعة من نظام PLAYPAUSE" : "Printed from PLAYPAUSE OS")}
+      </div>
+    </article>
+  `;
 }
 
 export function openReceiptPrint(
@@ -559,54 +715,109 @@ export function openReceiptPrint(
   existingWindow?: Window | null,
   paper?: ReceiptPaper,
 ) {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
   const cssUrl = new URL("/assets/receipt-print.css", window.location.href).href;
   const resolvedPaper = detectPaper(markup, paper);
   const pageStyle = dynamicPageRule(resolvedPaper);
   const docLang = markup.includes('dir="ltr"') && !markup.includes('dir="rtl"') ? "en" : "ar";
-  const htmlDoc = `<!doctype html><html lang="${docLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap"><link rel="stylesheet" href="${escapeHtml(cssUrl)}" id="pp-receipt-css"><style>${pageStyle}</style></head><body class="receipt-print-page" data-paper="${escapeHtml(resolvedPaper || "auto")}">${markup}</body></html>`;
+  const inlineCss = cachedReceiptCssText || CORE_PRINT_CSS_FALLBACK;
+  const shouldLinkExternalCss = !cachedReceiptCssText;
+  const htmlDoc = `<!doctype html><html lang="${docLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>${inlineCss}\n${pageStyle}</style>${shouldLinkExternalCss ? `<link rel="stylesheet" href="${escapeHtml(cssUrl)}" id="pp-receipt-css">` : ""}</head><body class="receipt-print-page" data-paper="${escapeHtml(resolvedPaper || "auto")}">${markup}</body></html>`;
 
-  const triggerWhenReady = (win: Window, onDone?: () => void) => {
+  // Pre-warm CSS cache in background for instant offline/next-print reliability.
+  if (!cachedReceiptCssText) {
+    void warmReceiptPrintCss();
+  }
+
+  const triggerWhenReady = (win: Window, onDone?: () => void, onFailure?: () => void) => {
     let fired = false;
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       if (onDone) onDone();
+    };
+    const scheduleCleanup = () => {
+      // Keep the iframe alive long enough for OS thermal spoolers to finish reading the job.
+      window.setTimeout(cleanup, 15_000);
     };
     const fire = () => {
       if (fired) return;
       fired = true;
       try {
         if (onDone) {
-          win.addEventListener("afterprint", cleanup, { once: true });
+          win.addEventListener("afterprint", scheduleCleanup, { once: true });
           window.setTimeout(cleanup, 60_000);
         }
         win.focus();
         win.print();
       } catch {
         cleanup();
+        if (onFailure) onFailure();
       }
     };
+
     const cssLink = win.document.getElementById("pp-receipt-css");
-    const waitAndFire = () => {
+    let cssReady = !cssLink;
+    let imgsReady = false;
+    let fontsReady = false;
+
+    const maybeFire = () => {
+      if (cssReady && imgsReady && fontsReady) {
+        window.setTimeout(fire, 60);
+      }
+    };
+
+    const checkImages = () => {
       const imgs = Array.from(win.document.images || []);
       const pending = imgs.filter((img) => !img.complete);
       if (pending.length === 0) {
-        window.setTimeout(fire, 100);
+        imgsReady = true;
+        maybeFire();
         return;
       }
       let settled = 0;
       const bump = () => {
         settled += 1;
-        if (settled >= pending.length) window.setTimeout(fire, 80);
+        if (settled >= pending.length) {
+          imgsReady = true;
+          maybeFire();
+        }
       };
       pending.forEach((img) => {
         img.addEventListener("load", bump, { once: true });
         img.addEventListener("error", bump, { once: true });
       });
     };
+
     if (cssLink) {
-      cssLink.addEventListener("load", waitAndFire, { once: true });
-      cssLink.addEventListener("error", waitAndFire, { once: true });
+      const markCss = () => {
+        cssReady = true;
+        checkImages();
+      };
+      cssLink.addEventListener("load", markCss, { once: true });
+      cssLink.addEventListener("error", markCss, { once: true });
+    } else {
+      checkImages();
     }
-    window.setTimeout(fire, 900);
+
+    const fonts = (win.document as Document & { fonts?: FontFaceSet }).fonts;
+    if (fonts && typeof fonts.ready?.then === "function") {
+      let fontDone = false;
+      const markFonts = () => {
+        if (fontDone) return;
+        fontDone = true;
+        fontsReady = true;
+        maybeFire();
+      };
+      fonts.ready.then(markFonts).catch(markFonts);
+      window.setTimeout(markFonts, 500);
+    } else {
+      fontsReady = true;
+    }
+
+    // Hard cap so print dialog always opens promptly even if an external asset stalls.
+    window.setTimeout(fire, 1200);
   };
 
   if (existingWindow && !existingWindow.closed) {
@@ -622,36 +833,58 @@ export function openReceiptPrint(
     return true;
   }
 
+  // On iOS Safari / Android installed PWAs, prefer active-document @media print.
+  if (shouldPreferInDocumentPrint()) {
+    return printViaInDocumentRoot(markup, resolvedPaper, inlineCss);
+  }
+
   try {
     const existingFrame = document.getElementById("pp-thermal-print-frame");
     if (existingFrame) existingFrame.remove();
 
+    const frameWidth =
+      resolvedPaper === "roll58" ? "58mm" : resolvedPaper === "a4" ? "210mm" : "80mm";
     const iframe = document.createElement("iframe");
     iframe.id = "pp-thermal-print-frame";
+    iframe.title = title;
     iframe.setAttribute("aria-hidden", "true");
+    // Size the print frame to the actual paper dimensions off-screen (never 1px / opacity:0),
+    // which prevents blank/cancelled jobs in Chrome, Edge, and Windows thermal spoolers.
     iframe.style.position = "fixed";
-    iframe.style.width = "1px";
-    iframe.style.height = "1px";
-    iframe.style.right = "0";
-    iframe.style.bottom = "0";
+    iframe.style.left = "-10000px";
+    iframe.style.top = "0";
+    iframe.style.width = frameWidth;
+    iframe.style.minHeight = "220mm";
+    iframe.style.height = "240mm";
     iframe.style.border = "0";
-    iframe.style.opacity = "0";
+    iframe.style.margin = "0";
+    iframe.style.padding = "0";
+    iframe.style.background = "#ffffff";
+    iframe.style.opacity = "1";
+    iframe.style.visibility = "visible";
     iframe.style.pointerEvents = "none";
     document.body.appendChild(iframe);
+
     const frameWin = iframe.contentWindow;
     const doc = frameWin?.document;
     if (!frameWin || !doc) {
       iframe.remove();
-      return false;
+      return printViaInDocumentRoot(markup, resolvedPaper, inlineCss);
     }
     doc.open();
     doc.write(htmlDoc);
     doc.close();
-    triggerWhenReady(frameWin, () => {
-      if (iframe.isConnected) iframe.remove();
-    });
+    triggerWhenReady(
+      frameWin,
+      () => {
+        if (iframe.isConnected) iframe.remove();
+      },
+      () => {
+        printViaInDocumentRoot(markup, resolvedPaper, inlineCss);
+      },
+    );
     return true;
   } catch {
-    return false;
+    return printViaInDocumentRoot(markup, resolvedPaper, inlineCss);
   }
 }

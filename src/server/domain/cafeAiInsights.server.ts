@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
-import { isGeminiConfigured } from "./playpauseAi.server";
+import { isGeminiConfigured } from "../geminiConfig.server";
 
 export interface CafeAiInsightsSnapshot {
   lang: "en" | "ar";

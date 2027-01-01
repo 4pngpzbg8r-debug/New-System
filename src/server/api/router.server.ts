@@ -43,6 +43,8 @@ export async function handleApiRequest(
   const segments = path.split("/").filter(Boolean); // ['api', ...rest] matches pattern segments directly
   const method = request.method.toUpperCase();
   try {
+    const { ensureLocalEnvLoaded } = await import("@/server/env-loader.server");
+    await ensureLocalEnvLoaded();
     const { getDatabaseStatus, getMissingDatabaseEnvKeys } = await import("@/server/db.server");
     const dbStatus = getDatabaseStatus();
     if (!dbStatus.configured) {

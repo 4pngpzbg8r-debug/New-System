@@ -8,7 +8,7 @@ export interface CafeGlassPopupProps {
   subtitle?: React.ReactNode;
   icon?: React.ReactNode;
   headerExtra?: React.ReactNode;
-  size?: "sm" | "md" | "lg" | "xl" | "full";
+  size?: "invoice" | "sm" | "md" | "lg" | "xl" | "full";
   zIndex?: number;
   dir?: "rtl" | "ltr";
   ariaLabel?: string;
@@ -20,6 +20,7 @@ export interface CafeGlassPopupProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<CafeGlassPopupProps["size"]>, string> = {
+  invoice: "pp-glass-popup-invoice",
   sm: "pp-glass-popup-sm",
   md: "pp-glass-popup-md",
   lg: "pp-glass-popup-lg",

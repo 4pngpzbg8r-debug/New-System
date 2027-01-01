@@ -36,7 +36,6 @@ const iconTeam = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__3__4
 const iconChat = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__4__3e44e84b.png";
 const iconReports = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__5__ea5a186f.png";
 const iconCafe = "/assets/aistudio/759008ED-AF47-4E81-8EBE-2D2C88B86800_364ecced.png";
-const drSollyAvatar = "/assets/aistudio/0061822C-2065-4466-AEEE-1096F61A3731_3c34779f.png";
 const iconShifts = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__8__e3a01dfd.png";
 const iconInventory = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc__9__20e6fe91.png";
 const iconMemberships = "/assets/aistudio/Gemini_Generated_Image_gclczwgclczwgclc_6f7c2488.png";
@@ -44,7 +43,6 @@ const iconSettings = "/assets/aistudio/Gemini_Generated_Image_h0u8e6h0u8e6h0u8_6
 
 export const brandAssets = {
   robot,
-  drSollyAvatar,
   cafeIcon: iconCafe,
   logoSymbol,
   introLogoSymbol,

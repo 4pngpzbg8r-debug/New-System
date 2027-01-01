@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { inflateRawSync, inflateSync } from "node:zlib";
 import { GoogleGenAI } from "@google/genai";
 import * as XLSX from "xlsx";
-import { isGeminiConfigured } from "./playpauseAi.server";
+import { isGeminiConfigured } from "../geminiConfig.server";
 
 const execFileAsync = promisify(execFile);
 
@@ -1191,31 +1191,66 @@ async function extractMenuWithGemini(
     "- Strip currency symbols (EGP, L.E., ج.م, $, SAR, etc.) so `price` is a plain JSON number.",
   ].join("\n");
 
+  const parseJsonItems = (raw: string): GeminiExtractedItem[] => {
+    const cleaned = raw
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    if (!cleaned) return [];
+    const parsed = JSON.parse(cleaned) as { items?: GeminiExtractedItem[] } | GeminiExtractedItem[];
+    if (Array.isArray(parsed)) return parsed;
+    return Array.isArray(parsed?.items) ? parsed.items : [];
+  };
+
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const interaction = await ai.interactions.create({
-        model: "gemini-helium",
-        store: false,
-        system_instruction: systemInstruction,
-        input: [
-          { type: "document", mime_type: "application/pdf", data: base64 },
-          {
+      let rawText = "";
+      try {
+        const interaction = await ai.interactions.create({
+          model: "gemini-helium",
+          store: false,
+          system_instruction: systemInstruction,
+          input: [
+            { type: "document", mime_type: "application/pdf", data: base64 },
+            {
+              type: "text",
+              text: `Extract all café menu items, their exact categories, descriptions, size variants, and numeric prices (currency: ${currency}) into JSON.`,
+            },
+          ],
+          response_format: {
             type: "text",
-            text: `Extract all café menu items, their exact categories, descriptions, size variants, and numeric prices (currency: ${currency}) into JSON.`,
+            mime_type: "application/json",
+            schema: MENU_EXTRACTION_SCHEMA,
           },
-        ],
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: MENU_EXTRACTION_SCHEMA,
-        },
-      });
+        });
+        rawText = interaction.output_text?.trim() || "";
+      } catch (interactionErr) {
+        lastError = interactionErr;
+        // Fallback to standard generateContent endpoint with inline PDF data.
+        const gen = await ai.models.generateContent({
+          model: "gemini-2.5-flash",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { inlineData: { mimeType: "application/pdf", data: base64 } },
+                {
+                  text: `${systemInstruction}\n\nReturn ONLY a valid JSON object matching {"items":[{"category":"...","categoryAr":null,"name":"...","nameAr":null,"description":null,"price":0,"variants":[]}]}. Extract all café menu items, categories, variants, and numeric prices (currency: ${currency}).`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: "application/json",
+          },
+        });
+        rawText = (gen.text || "").trim();
+      }
 
-      const rawText = interaction.output_text?.trim() || "";
       if (!rawText) throw new Error("Empty extraction response from menu vision service.");
-      const parsed = JSON.parse(rawText) as { items?: GeminiExtractedItem[] };
-      const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      const rawItems = parseJsonItems(rawText);
       const candidates = buildCandidatesFromGemini(rawItems, currency);
       if (!candidates.length) {
         return null;
@@ -1276,14 +1311,38 @@ export async function extractMenuDocument(
       page.trim().length < 10 ? [index + 1] : [],
     );
     const nativeCandidates = source.trim() ? parseMenuText(source, currency) : [];
-    const needsVisionOcr = nativeCandidates.length === 0 || genuinelyEmptyPages.length > 0;
+    const nativePricedCount = nativeCandidates.filter((c) => c.priceMinor !== null).length;
+    const nativeMissingRatio =
+      nativeCandidates.length > 0
+        ? (nativeCandidates.length - nativePricedCount) / nativeCandidates.length
+        : 1;
+    const nativeUncatCount = nativeCandidates.filter(
+      (c) => !c.category || c.category === "Uncategorized",
+    ).length;
+    const nativeUncatRatio =
+      nativeCandidates.length > 0 ? nativeUncatCount / nativeCandidates.length : 1;
+    const isSparseNative =
+      nativeCandidates.length < Math.max(4, Math.min(20, pageTexts.length * 2));
+    const needsVisionOcr =
+      nativeCandidates.length === 0 ||
+      genuinelyEmptyPages.length > 0 ||
+      isSparseNative ||
+      nativeMissingRatio > 0.25 ||
+      nativeUncatRatio > 0.4;
 
     if (needsVisionOcr && pageTexts.length <= 40) {
       // 1) Primary: AI Vision extraction (handles Canva/scanned/multi-column Arabic & English PDFs).
       if (isGeminiConfigured()) {
         try {
           const vision = await extractMenuWithGemini(bytes, currency);
-          if (vision && vision.candidates.length > 0) {
+          const visionPricedCount = vision
+            ? vision.candidates.filter((c) => c.priceMinor !== null).length
+            : 0;
+          if (
+            vision &&
+            vision.candidates.length > 0 &&
+            (visionPricedCount >= nativePricedCount || vision.candidates.length > nativeCandidates.length)
+          ) {
             candidates = vision.candidates;
             source = vision.text;
             ocrUsed = true;
@@ -1320,7 +1379,7 @@ export async function extractMenuDocument(
       }
     }
 
-    if (geminiError && !source.trim()) {
+    if (geminiError && !source.trim() && nativeCandidates.length === 0) {
       throw new Error(geminiError);
     }
   }

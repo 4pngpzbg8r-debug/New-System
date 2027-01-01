@@ -7,20 +7,9 @@ import {
   kidsReceiptMarkup,
 } from "../client/receiptTemplates";
 import { computeKitchenDeltaItems, sanitizeAuditPayload } from "../server/api/system.server";
-import {
-  DAKTARA_NAME,
-  DAKTARA_NAME_AR,
-  executeAiTool,
-  getVoiceProfiles,
-  resolveVoiceProfile,
-  signConfirmationToken,
-  verifyConfirmationToken,
-} from "../server/domain/playpauseAi.server";
 import { extractSpreadsheetMenu } from "../server/domain/menuParser.server";
 import { LOGIN_SCENES, clampSceneValue } from "../client/components/PlayPauseLoginScenes";
 import { enqueueSafeOperation, flushOfflineQueue } from "../client/offlineQueue";
-import { DEFAULT_ROLE_PERMISSIONS } from "../shared/permissions";
-import type { AppUser } from "../server/http.server";
 
 describe("Master OS Upgrade — Receipt Templates", () => {
   it("renders Kids Area Admission Ticket with blue header, totals, terms, safety pill, tear line, and pickup stub", () => {
@@ -153,7 +142,7 @@ describe("Kitchen Delta Engine", () => {
   });
 });
 
-describe("Audit Secret Stripping & DAKTORA Confirmation / RBAC", () => {
+describe("Audit Secret Stripping", () => {
   it("redacts sensitive credentials from audit details", () => {
     const out = sanitizeAuditPayload({
       username: "admin",
@@ -165,90 +154,6 @@ describe("Audit Secret Stripping & DAKTORA Confirmation / RBAC", () => {
     expect(out.nested.apiKey).toBe("[REDACTED]");
     expect(out.nested.access_token).toBe("[REDACTED]");
     expect(out.nested.safeField).toBe("ok");
-  });
-
-  it("signs and verifies HMAC confirmation tokens scoped to user", () => {
-    const token = signConfirmationToken({
-      userId: "user-123",
-      toolName: "update_product_price",
-      args: { itemName: "Espresso", newPriceEgp: 50 },
-      exp: Date.now() + 60_000,
-    });
-    expect(verifyConfirmationToken(token, "user-123")?.toolName).toBe("update_product_price");
-    expect(verifyConfirmationToken(token, "other-user")).toBeNull();
-    expect(verifyConfirmationToken(`${token}tampered`, "user-123")).toBeNull();
-  });
-
-  it("exposes unified Daktara / دكترة identity with male (Puck) and female (Kore) voices", () => {
-    expect(DAKTARA_NAME).toBe("Daktara");
-    expect(DAKTARA_NAME_AR).toBe("دكترة");
-    expect(resolveVoiceProfile("male")).toBe("male");
-    expect(resolveVoiceProfile("female")).toBe("female");
-    const profiles = getVoiceProfiles();
-    expect(profiles.map((p) => p.id)).toEqual(["male", "female"]);
-    expect(profiles.find((p) => p.id === "male")?.voice).toBe("Puck");
-    expect(profiles.find((p) => p.id === "female")?.voice).toBe("Kore");
-  });
-
-  it("enforces role boundaries and gates sensitive operations cleanly", async () => {
-    const makeActor = (
-      role: "kids_cashier" | "cafe_cashier" | "management",
-      username: string,
-    ): AppUser => ({
-      id: `${role}-1`,
-      email: `${username}@users.playpause.app`,
-      username,
-      display_name: username,
-      role,
-      active: true,
-      is_owner: role === "management",
-      permissions_json: null,
-      custom_permissions: {},
-      permissions: [...DEFAULT_ROLE_PERMISSIONS[role]],
-    });
-
-    const kidsCashier = makeActor("kids_cashier", "kids1");
-    const cafeCashier = makeActor("cafe_cashier", "cafe1");
-    const manager = makeActor("management", "WaelYoussef");
-
-    const kidsBlocked = await executeAiTool(kidsCashier, "create_cafe_order", {
-      items: [{ itemName: "Espresso", quantity: 1 }],
-    });
-    expect(kidsBlocked.result.status).toBe("denied");
-
-    const cafeBlocked = await executeAiTool(cafeCashier, "create_kids_ticket", {
-      childName: "Solly",
-      parentName: "Wael",
-    });
-    expect(cafeBlocked.result.status).toBe("denied");
-
-    const mgmtPriceGate = await executeAiTool(
-      manager,
-      "update_product_price",
-      { itemName: "Espresso", newPriceEgp: 75 },
-      false,
-    );
-    expect(mgmtPriceGate.result.status).toBe("awaiting_confirmation");
-    expect(mgmtPriceGate.pendingConfirmation?.toolName).toBe("update_product_price");
-
-    const mgmtShiftGate = await executeAiTool(manager, "close_shift", { area: "kids" }, false);
-    expect(mgmtShiftGate.result.status).toBe("awaiting_confirmation");
-    expect(mgmtShiftGate.pendingConfirmation?.toolName).toBe("close_shift");
-
-    const navOut = await executeAiTool(manager, "navigate_ui", {
-      page: "reports",
-      reportDivision: "cafe",
-      reportFrom: "2027-01-01",
-      reportTo: "2027-01-01",
-    });
-    expect(navOut.result.status).toBe("success");
-    expect(navOut.clientAction).toEqual({
-      type: "navigate",
-      page: "reports",
-      reportDivision: "cafe",
-      reportFrom: "2027-01-01",
-      reportTo: "2027-01-01",
-    });
   });
 });
 

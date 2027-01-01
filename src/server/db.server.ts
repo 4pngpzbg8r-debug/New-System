@@ -229,15 +229,30 @@ async function bridge<T>(
     return [];
   }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await (supabaseAdmin as any).rpc("pp_exec_sql", {
-    query: inline(query, values),
+  const sqlText = inline(query, values);
+  const isReadOnlySelect = /^\s*(select|with|values|table)\b/i.test(sqlText);
+  let { data, error } = await (supabaseAdmin as any).rpc("pp_exec_sql", {
+    query: sqlText,
   });
+  if (error && isReadOnlySelect) {
+    const firstMsg = String(error.message || "");
+    if (/fetch failed|timeout|timed out|econnreset|etimedout|enotfound|eai_again|bad gateway|gateway timeout|service unavailable|socket/i.test(firstMsg)) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const retry = await (supabaseAdmin as any).rpc("pp_exec_sql", { query: sqlText });
+      data = retry.data;
+      error = retry.error;
+    }
+  }
   if (error) {
     const rawMsg = String(error.message || "Database query failed");
     const errCode = String(error.code || "").toUpperCase();
-    const isInvalidKey = /invalid api key/i.test(rawMsg);
+    const isInvalidKey = /invalid api key|no api key/i.test(rawMsg);
+    const isPermissionDenied =
+      errCode === "42501" || /permission denied for function pp_exec_sql/i.test(rawMsg);
     const isMissingSchema =
       errCode === "PGRST202" ||
+      errCode === "42P01" ||
+      errCode === "PGRST205" ||
       (errCode === "42883" && /pp_exec_sql/i.test(rawMsg)) ||
       /could not find the function public\.pp_exec_sql/i.test(rawMsg) ||
       /pp_exec_sql.*does not exist/i.test(rawMsg);
@@ -245,12 +260,16 @@ async function bridge<T>(
       /<!doctype|<html/i.test(rawMsg) ||
       error.code === "upstream_unavailable" ||
       rawMsg.startsWith("Upstream service temporarily unavailable");
+    const isNetworkOrConfig =
+      /supabase not configured|fetch failed|timeout|timed out|abort|econnreset|etimedout|enotfound|eai_again|epipe|socket|network|bad gateway|gateway timeout|service unavailable/i.test(
+        rawMsg,
+      );
 
-    if (allowEnvRecovery && (isInvalidKey || isMissingSchema)) {
+    if (allowEnvRecovery && (isInvalidKey || isPermissionDenied || isMissingSchema)) {
       const { tryRecoverLocalSupabaseEnv } = await import("./env-loader.server");
       const recovered = await tryRecoverLocalSupabaseEnv(
         currentUrl,
-        isInvalidKey ? "invalid_key" : "no_schema",
+        isInvalidKey || isPermissionDenied ? "invalid_key" : "no_schema",
       );
       if (recovered) {
         return bridge<T>(query, values, false, allowSchemaAutoInit);
@@ -278,10 +297,12 @@ async function bridge<T>(
     const { getSanitizedHost, readExpectedSupabaseProjectId } = await import("./env-loader.server");
     const host = getSanitizedHost(currentUrl);
 
-    if (isInvalidKey) {
+    if (isInvalidKey || isPermissionDenied) {
       throw Object.assign(
         new Error(
-          `Database API key rejected (Invalid API key) for ${host}. Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY match the same Supabase project.`,
+          isPermissionDenied
+            ? `Database RPC permission denied on ${host}. Ensure SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) uses the server secret key, not the publishable key.`
+            : `Database API key rejected (Invalid API key) for ${host}. Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY match the same Supabase project.`,
         ),
         { status: 503, code: "database_unavailable" },
       );
@@ -299,12 +320,12 @@ async function bridge<T>(
         { status: 503, code: "database_unavailable" },
       );
     }
-    if (isHtmlOrUpstream) {
+    if (isHtmlOrUpstream || isNetworkOrConfig) {
       throw Object.assign(
         new Error(
           rawMsg.startsWith("Upstream service")
             ? rawMsg
-            : "Database service is temporarily unavailable. Please retry.",
+            : `Database service on ${host} is temporarily unavailable. Please retry.`,
         ),
         { status: 503, code: "database_unavailable" },
       );

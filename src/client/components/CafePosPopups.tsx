@@ -44,7 +44,12 @@ import {
 import { hasPermission } from "../../shared/permissions.js";
 import type { CafeStockStatusResponse, MenuItemStockInfo } from "../../shared/recipeStock.js";
 import type { User } from "../types.js";
-import { receiptPaperOptions, type ReceiptPaper } from "../receiptTemplates.js";
+import {
+  openReceiptPrint,
+  receiptPaperOptions,
+  shiftSummaryReceiptMarkup,
+  type ReceiptPaper,
+} from "../receiptTemplates.js";
 import CafeGlassPopup from "./CafeGlassPopup.js";
 import { getCafeTableCropStyle } from "./CafePosStage.js";
 import ReportsTrendsChart, { type DailyTrendPoint } from "./ReportsTrendsChart.js";
@@ -2065,7 +2070,38 @@ export const CafeShiftSummaryPopup: React.FC<CafeShiftSummaryPopupProps> = ({
               <Download size={14} />
               <span>CSV</span>
             </button>
-            <button type="button" className="pp-popup-action-btn" onClick={() => window.print()}>
+            <button
+              type="button"
+              className="pp-popup-action-btn"
+              onClick={() => {
+                const markup = shiftSummaryReceiptMarkup(
+                  {
+                    title: isAr ? "ملخص وردية الكافيه" : "Café Shift Summary",
+                    shiftId: activeShift.id,
+                    cashier: String(summary?.["openedByName"] || activeShift.openedByName || user.name),
+                    openedAt: activeShift.openedAt
+                      ? new Date(activeShift.openedAt).toLocaleString(isAr ? "ar-EG" : "en-GB")
+                      : "—",
+                    duration: shiftDuration,
+                    currency: sc,
+                    rows: [
+                      { label: isAr ? "إجمالي المبيعات" : "Gross Sales", value: fmt(Number(summary?.["grossSalesMinor"] ?? 0), sc) },
+                      { label: isAr ? "صافي المبيعات" : "Net Sales", value: fmt(Number(summary?.["netSalesMinor"] ?? 0), sc) },
+                      { label: isAr ? "الفواتير المسددة" : "Invoices", value: String(summary?.["invoiceCount"] ?? 0) },
+                      { label: isAr ? "مدفوعات كاش" : "Cash Payments", value: fmt(Number(summary?.["cashPaymentsMinor"] ?? 0), sc) },
+                      { label: isAr ? "مدفوعات إنستاباي" : "InstaPay", value: fmt(Number(summary?.["instapayPaymentsMinor"] ?? 0), sc) },
+                      { label: isAr ? "مدفوعات بطاقة/فيزا" : "Visa/Card", value: fmt(Number(summary?.["cardPaymentsMinor"] ?? 0), sc) },
+                      { label: isAr ? "المرتجعات" : "Refunds", value: fmt(Number(summary?.["totalRefundsMinor"] ?? 0), sc) },
+                      { label: isAr ? "العهدة الافتتاحية" : "Opening Float", value: fmt(Number(summary?.["openingFloatMinor"] ?? 0), sc) },
+                      { label: isAr ? "الكاش المتوقع" : "Expected Cash", value: fmt(Number(summary?.["expectedMinor"] ?? 0), sc) },
+                    ],
+                  },
+                  isAr ? "ar" : "en",
+                  "roll",
+                );
+                openReceiptPrint(markup, isAr ? "ملخص وردية الكافيه" : "Café Shift Summary", undefined, "roll");
+              }}
+            >
               <Printer size={14} />
               <span>{isAr ? "طباعة" : "Print"}</span>
             </button>

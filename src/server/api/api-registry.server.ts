@@ -14,7 +14,6 @@ import { routes as inventoryRoutes } from "./inventory.server";
 import { routes as uploadRoutes } from "./uploads.server";
 import { routes as approvalRoutes } from "./approvals.server";
 import { routes as systemRoutes } from "./system.server";
-import { routes as aiRoutes } from "./ai.server";
 
 export const routes: ApiRoute[] = [
   ...authRoutes,
@@ -30,5 +29,4 @@ export const routes: ApiRoute[] = [
   ...teamRoutes,
   ...approvalRoutes,
   ...systemRoutes,
-  ...aiRoutes,
 ];

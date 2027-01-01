@@ -1,7 +1,14 @@
+import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { withTransaction } from "../db.server";
+import { execute, first, rows, withTransaction } from "../db.server";
 import { readJson, requireUser, resolveAuthorizedAppUser, writeAudit } from "../http.server";
-import { getSupabasePublishableKey, getSupabaseUrl } from "../supabase.server";
+import {
+  createOpaqueKeyFetch,
+  getSupabaseAdmin,
+  getSupabasePublishableKey,
+  getSupabaseUrl,
+} from "../supabase.server";
+import { tryRecoverLocalSupabaseEnv } from "../env-loader.server";
 import type { ApiRoute } from "./router.server";
 
 const credentials = z
@@ -57,13 +64,10 @@ function publicAuthClient() {
       { status: 503, code: "auth_not_configured" },
     );
   }
-  return Promise.all([import("@supabase/supabase-js"), import("../supabase.server")]).then(
-    ([{ createClient }, { createOpaqueKeyFetch }]) =>
-      createClient(url, key, {
-        global: { fetch: createOpaqueKeyFetch(key) },
-        auth: { persistSession: false, autoRefreshToken: false },
-      }),
-  );
+  return createClient(url, key, {
+    global: { fetch: createOpaqueKeyFetch(key) },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 function publicSupabaseRuntimeConfig(): { url: string; publishableKey: string } | undefined {
@@ -90,7 +94,6 @@ export const routes: ApiRoute[] = [
       const { login, password } = parsed.data;
       const normalized = login.trim().toLowerCase();
       const compact = normalized.replace(/\s+/g, "");
-      const { rows } = await import("../db.server");
 
       const candidateEmails: string[] = [];
       const addCandidate = (value: string | null | undefined) => {
@@ -113,7 +116,6 @@ export const routes: ApiRoute[] = [
       const resolveAuthoritativeAuthEmails = async (ids: string[]) => {
         if (ids.length === 0) return;
         try {
-          const { getSupabaseAdmin } = await import("../supabase.server");
           const admin = getSupabaseAdmin();
           const records = await Promise.all(
             ids
@@ -136,7 +138,6 @@ export const routes: ApiRoute[] = [
           "SELECT u.id, u.email FROM app_users u INNER JOIN user_roles r ON r.user_id = u.id WHERE u.active = TRUE AND (u.is_owner = TRUE OR r.role = 'management') ORDER BY u.is_owner DESC LIMIT 20",
         );
         try {
-          const { getSupabaseAdmin } = await import("../supabase.server");
           const admin = getSupabaseAdmin();
           const managerRecords = await Promise.all(
             managers
@@ -173,8 +174,9 @@ export const routes: ApiRoute[] = [
       }
       if (candidateEmails.length === 0) return denied();
 
-      const client = await publicAuthClient();
-      const supabaseConfig = publicSupabaseRuntimeConfig();
+      let client = publicAuthClient();
+      let supabaseConfig = publicSupabaseRuntimeConfig();
+      let authRecoveryAttempted = false;
       let transientError: { status: number; code: string; message: string } | null = null;
       const trySignIn = async (emails: string[]): Promise<Response | null> => {
         for (const email of emails) {
@@ -188,9 +190,34 @@ export const routes: ApiRoute[] = [
                 ...(supabaseConfig ? { supabaseConfig } : {}),
               });
             }
-            const errStatus = Number((error as { status?: number } | null)?.status || 0);
-            const errMsg = String(error?.message || "");
-            if (/invalid api key|no api key/i.test(errMsg)) {
+            const errObj = error as { status?: number; code?: string; message?: string } | null;
+            const errStatus = Number(errObj?.status || 0);
+            const errCode = String(errObj?.code || "").toLowerCase();
+            const errMsg = String(errObj?.message || "");
+            if (
+              /invalid api key|no api key/i.test(errMsg) ||
+              ((errStatus === 401 || errStatus === 403) && errCode !== "invalid_credentials")
+            ) {
+              if (!authRecoveryAttempted) {
+                authRecoveryAttempted = true;
+                const recovered = await tryRecoverLocalSupabaseEnv(
+                  getSupabaseUrl(),
+                  "invalid_key",
+                );
+                if (recovered) {
+                  client = publicAuthClient();
+                  supabaseConfig = publicSupabaseRuntimeConfig();
+                  const retryRes = await client.auth.signInWithPassword({ email, password });
+                  if (!retryRes.error && retryRes.data.session) {
+                    return Response.json({
+                      access_token: retryRes.data.session.access_token,
+                      refresh_token: retryRes.data.session.refresh_token,
+                      mode: "supabase",
+                      ...(supabaseConfig ? { supabaseConfig } : {}),
+                    });
+                  }
+                }
+              }
               return Response.json(
                 {
                   error: "auth_unavailable",
@@ -209,7 +236,11 @@ export const routes: ApiRoute[] = [
                 { status: 429 },
               );
             }
-            if (errStatus >= 500) {
+            if (
+              errStatus >= 500 ||
+              errStatus === 0 ||
+              /fetch failed|network|timeout|timed out|econnreset|enotfound/i.test(errMsg)
+            ) {
               transientError = {
                 status: 503,
                 code: "auth_unavailable",
@@ -261,7 +292,7 @@ export const routes: ApiRoute[] = [
         );
       }
       try {
-        const client = await publicAuthClient();
+        const client = publicAuthClient();
         const { data, error } = await client.auth.refreshSession({
           refresh_token: parsed.data.refresh_token,
         });
@@ -310,7 +341,7 @@ export const routes: ApiRoute[] = [
           { status: 401 },
         );
       if (!parsed.success || !actor.email) return denied();
-      const verification = await publicAuthClient();
+      const verification = publicAuthClient();
       try {
         const verified = await verification.auth.signInWithPassword({
           email: actor.email.trim().toLowerCase(),
@@ -359,7 +390,6 @@ export const routes: ApiRoute[] = [
           },
           { status: 400 },
         );
-      const { first, execute } = await import("../db.server");
       const state = await first<{ setup_complete: boolean }>(
         "SELECT setup_complete FROM app_state WHERE id = 1",
       );
@@ -371,7 +401,6 @@ export const routes: ApiRoute[] = [
         );
       const ownerEmail = parsed.data.email?.toLowerCase();
       const authEmail = ownerEmail || syntheticEmail(parsed.data.username);
-      const { getSupabaseAdmin } = await import("../supabase.server");
       const created = await getSupabaseAdmin().auth.admin.createUser({
         email: authEmail,
         password: parsed.data.password,
@@ -414,10 +443,14 @@ export const routes: ApiRoute[] = [
       const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
       if (token && token.length <= 4096) {
         try {
-          const { getSupabaseAdmin } = await import("@/server/supabase.server");
           const { data, error: authErr } = await getSupabaseAdmin().auth.getUser(token);
           const authErrStatus = Number((authErr as { status?: number } | null)?.status || 0);
-          if (authErr && authErrStatus >= 500) {
+          const authErrMsg = String(authErr?.message || "");
+          if (
+            authErr &&
+            (authErrStatus >= 500 ||
+              /fetch failed|network|timeout|timed out|econnreset|enotfound/i.test(authErrMsg))
+          ) {
             return Response.json(
               {
                 error: "auth_unavailable",
@@ -449,7 +482,6 @@ export const routes: ApiRoute[] = [
                 },
               });
             }
-            const { rows } = await import("../db.server");
             const [state] = await rows<{ setup_complete: boolean }>(
               "SELECT setup_complete FROM app_state WHERE id = 1",
             );
@@ -482,19 +514,34 @@ export const routes: ApiRoute[] = [
           );
         }
       }
-      const { first } = await import("../db.server");
-      const state = await first<{ setup_complete: boolean }>(
-        "SELECT setup_complete FROM app_state WHERE id = 1",
-      );
-      const owners = await first<{ total: string }>(
-        "SELECT COUNT(*) AS total FROM app_users WHERE active = TRUE",
-      );
-      if (state && !state.setup_complete && Number(owners?.total || 0) === 0)
-        return Response.json({
-          authenticated: false,
-          setupRequired: true,
-          ...(supabaseConfig ? { supabaseConfig } : {}),
-        });
+      try {
+        const state = await first<{ setup_complete: boolean }>(
+          "SELECT setup_complete FROM app_state WHERE id = 1",
+        );
+        const owners = await first<{ total: string }>(
+          "SELECT COUNT(*) AS total FROM app_users WHERE active = TRUE",
+        );
+        if (state && !state.setup_complete && Number(owners?.total || 0) === 0)
+          return Response.json({
+            authenticated: false,
+            setupRequired: true,
+            ...(supabaseConfig ? { supabaseConfig } : {}),
+          });
+      } catch (error) {
+        const errObj = error as { status?: number; code?: string; message?: string } | null;
+        console.warn("[playpause-api] /api/me unauthenticated DB probe failed:", errObj?.message || error);
+        if (errObj?.status === 503) {
+          return Response.json(
+            {
+              error: errObj.code || "database_unavailable",
+              transient: true,
+              message: errObj.message || "Database service is temporarily unavailable. Please retry.",
+              ...(supabaseConfig ? { supabaseConfig } : {}),
+            },
+            { status: 503 },
+          );
+        }
+      }
       return Response.json({
         authenticated: false,
         ...(supabaseConfig ? { supabaseConfig } : {}),
@@ -526,7 +573,7 @@ export const routes: ApiRoute[] = [
           },
           { status: 403 },
         );
-      const verification = await publicAuthClient();
+      const verification = publicAuthClient();
       const verified = await verification.auth.signInWithPassword({
         email: actor.email!,
         password: currentPassword,
@@ -551,7 +598,6 @@ export const routes: ApiRoute[] = [
               code: "inactive_account",
             });
           if (password !== undefined) {
-            const { getSupabaseAdmin } = await import("../supabase.server");
             const result = await getSupabaseAdmin().auth.admin.updateUserById(actor.id, {
               password,
             });

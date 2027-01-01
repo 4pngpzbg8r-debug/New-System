@@ -27,7 +27,6 @@ import {
 } from "lucide-react";
 import { api, formatMoney, idempotencyKey, moneyMajorString, moneyMinor } from "./api.js";
 import { brandAssets } from "./assets.js";
-import { consumePendingAiActions, type AiClientActionPayload } from "./backendAdapter.js";
 import { enqueueSafeOperation, isOfflineTransportError } from "./offlineQueue.js";
 
 function WhatsAppIcon({ size = 15 }: { size?: number }) {
@@ -210,42 +209,6 @@ export function KidsView({ user, data, lang, text, network, refresh, notify }: V
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [expandedView, receiptTarget, postIssueTicket]);
-
-  useEffect(() => {
-    const openTicketPrint = async (ticketId: string) => {
-      const existing = (data.tickets || []).find((t: any) => String(t.id) === String(ticketId));
-      if (existing) {
-        setReceiptTarget(existing);
-        return;
-      }
-      try {
-        const res = await api<any>(`/api/public/kids/tickets/${encodeURIComponent(ticketId)}`);
-        const found = res?.ticket || res;
-        if (found?.id) {
-          setReceiptTarget(found);
-          return;
-        }
-      } catch {
-        // fallback below
-      }
-      await refresh();
-    };
-
-    const queued = consumePendingAiActions((a) => a.type === "print_ticket");
-    const lastQueued = queued[queued.length - 1];
-    if (lastQueued && lastQueued.type === "print_ticket") {
-      void openTicketPrint(lastQueued.ticketId);
-    }
-
-    const onAiAction = (event: Event) => {
-      const detail = (event as CustomEvent<AiClientActionPayload>).detail;
-      if (!detail || detail.type !== "print_ticket") return;
-      consumePendingAiActions((a) => a.type === "print_ticket");
-      void openTicketPrint(detail.ticketId);
-    };
-    window.addEventListener("pp:ai-action", onAiAction);
-    return () => window.removeEventListener("pp:ai-action", onAiAction);
-  }, [data.tickets, refresh]);
 
   const customers = data.customers || [];
   const members = data.memberships?.memberships || [];

@@ -65,10 +65,16 @@ describe("menu parser", () => {
   });
 
   it("extracts PDF text with a DOMMatrix shim when the runtime has no browser geometry APIs", async () => {
-    const result = await extractMenuDocument(textPdf("Coffee 50 EGP"), false);
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const result = await extractMenuDocument(textPdf("Coffee 50 EGP"), false);
 
-    expect(result.text).toContain("Coffee 50 EGP");
-    expect(result.textExtractor).toBe("pdf-parse");
-    expect(result.pageCount).toBe(1);
+      expect(result.text).toContain("Coffee 50 EGP");
+      expect(result.textExtractor).toBe("pdf-parse");
+      expect(result.pageCount).toBe(1);
+    } finally {
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+    }
   });
 });

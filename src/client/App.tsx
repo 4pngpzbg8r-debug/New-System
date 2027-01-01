@@ -9,11 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { configureSupabaseClient, supabase } from "@/integrations/supabase/client";
-import {
-  ensureSupabasePrimaryClient,
-  publishAiClientAction,
-  type AiClientActionPayload,
-} from "./backendAdapter.js";
+import { ensureSupabasePrimaryClient } from "./backendAdapter.js";
+import { useDeviceProfile } from "./useDeviceProfile.js";
 import {
   AlertTriangle,
   Bell,
@@ -72,7 +69,6 @@ import type {
   User,
 } from "./types.js";
 import { LoginView } from "./LoginView.js";
-import { PlayPauseAiWidget } from "./components/PlayPauseAiWidget.js";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton.js";
 import { registerPlayPauseServiceWorker } from "./usePWAInstall.js";
 import {
@@ -247,6 +243,7 @@ export function App() {
   const [network, setNetwork] = useState<NetworkState>("connecting");
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  useDeviceProfile();
   const [supabaseConfigEpoch, setSupabaseConfigEpoch] = useState(0);
   const [, setClock] = useState(0);
   useEffect(() => {
@@ -2063,48 +2060,11 @@ export function App() {
           </div>
         </main>
 
-        <div
-          className={`pp-floating-dock${page === "cafe" ? " is-cafe-page" : ""}`}
-          aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
-        >
-          <PlayPauseAiWidget
-            lang={lang}
-            context={{
-              userName: me?.name,
-              userRole: me?.role,
-              currentPage: page,
-            }}
-            onActionExecuted={() => void refresh()}
-            onClientActions={(actions: AiClientActionPayload[]) => {
-              for (const action of actions) {
-                if (action.type === "navigate") {
-                  const target = (
-                    action.page === "reports" && canAccessPage(me, "dashboard")
-                      ? "dashboard"
-                      : action.page
-                  ) as Page;
-                  if (canAccessPage(me, target)) {
-                    navTo(target);
-                  }
-                  if (action.reportFrom || action.reportTo || action.reportDivision) {
-                    publishAiClientAction(action);
-                  }
-                } else if (action.type === "print_ticket") {
-                  if (page !== "kids" && canAccessPage(me, "kids")) {
-                    navTo("kids");
-                  }
-                  publishAiClientAction(action);
-                } else if (action.type === "print_invoice") {
-                  if (page !== "cafe" && canAccessPage(me, "cafe")) {
-                    navTo("cafe");
-                  }
-                  publishAiClientAction(action);
-                }
-              }
-            }}
-          />
-          {page !== "cafe" && (
-            <>
+        {page !== "cafe" && (
+          <div
+            className="pp-floating-dock"
+            aria-label={lang === "ar" ? "أزرار الوصول السريع" : "Quick floating actions"}
+          >
               <button
                 type="button"
                 className={`floating-home-glass-btn floating-icon-only${launcherOpen ? " is-current" : ""}`}
@@ -2157,9 +2117,8 @@ export function App() {
                 </svg>
               </button>
               <MessengerWidget {...props} />
-            </>
-          )}
-        </div>
+          </div>
+        )}
 
         {launcherOpen ? (
           <div
