@@ -100,15 +100,34 @@ export const routes: ApiRoute[] = [
         if (clean && !candidateEmails.includes(clean)) candidateEmails.push(clean);
       };
 
-      const matches = await rows<{ email: string | null }>(
-        "SELECT email FROM app_users WHERE active = TRUE AND (" +
-          "lower(username) = ? OR lower(username) = ? OR lower(email) = ? OR lower(split_part(COALESCE(email, ''), '@', 1)) = ? OR lower(display_name) = ? OR lower(replace(display_name, ' ', '')) = ?" +
+      const matches = await rows<{ id: string; email: string | null }>(
+        "SELECT id, email FROM app_users WHERE active = TRUE AND (" +
+          "lower(trim(username)) = ? OR lower(trim(username)) = ? OR lower(trim(email)) = ? OR lower(split_part(COALESCE(trim(email), ''), '@', 1)) = ? OR lower(trim(display_name)) = ? OR lower(replace(trim(display_name), ' ', '')) = ?" +
           ") ORDER BY is_owner DESC",
         [normalized, compact, normalized, compact, normalized, compact],
       );
       for (const row of matches) {
         if (row.email) addCandidate(row.email);
       }
+
+      const resolveAuthoritativeAuthEmails = async (ids: string[]) => {
+        if (ids.length === 0) return;
+        try {
+          const { getSupabaseAdmin } = await import("../supabase.server");
+          const admin = getSupabaseAdmin();
+          const records = await Promise.all(
+            ids
+              .filter(Boolean)
+              .map(async (id) => admin.auth.admin.getUserById(id).catch(() => null)),
+          );
+          for (const authRec of records) {
+            const authEmail = authRec?.data?.user?.email;
+            if (authEmail) addCandidate(authEmail);
+          }
+        } catch {
+          /* ignore admin lookup errors */
+        }
+      };
 
       // If the user typed their linked contact/Google email (stored in management/owner auth
       // metadata while app_users uses a synthetic login email), resolve it too.
@@ -149,53 +168,83 @@ export const routes: ApiRoute[] = [
         addCandidate(normalized);
       }
 
+      if (candidateEmails.length === 0 && matches.length > 0) {
+        await resolveAuthoritativeAuthEmails(matches.map((m) => m.id));
+      }
       if (candidateEmails.length === 0) return denied();
 
       const client = await publicAuthClient();
       const supabaseConfig = publicSupabaseRuntimeConfig();
       let transientError: { status: number; code: string; message: string } | null = null;
-      for (const email of candidateEmails) {
-        try {
-          const { data, error } = await client.auth.signInWithPassword({ email, password });
-          if (!error && data.session) {
-            return Response.json({
-              access_token: data.session.access_token,
-              refresh_token: data.session.refresh_token,
-              mode: "supabase",
-              ...(supabaseConfig ? { supabaseConfig } : {}),
-            });
-          }
-          const errStatus = Number((error as { status?: number } | null)?.status || 0);
-          if (errStatus === 429) {
-            return Response.json(
-              {
-                error: "auth_rate_limited",
-                message: "Too many sign-in attempts. Please wait a minute and try again.",
-              },
-              { status: 429 },
-            );
-          }
-          if (errStatus >= 500) {
+      const trySignIn = async (emails: string[]): Promise<Response | null> => {
+        for (const email of emails) {
+          try {
+            const { data, error } = await client.auth.signInWithPassword({ email, password });
+            if (!error && data.session) {
+              return Response.json({
+                access_token: data.session.access_token,
+                refresh_token: data.session.refresh_token,
+                mode: "supabase",
+                ...(supabaseConfig ? { supabaseConfig } : {}),
+              });
+            }
+            const errStatus = Number((error as { status?: number } | null)?.status || 0);
+            const errMsg = String(error?.message || "");
+            if (/invalid api key|no api key/i.test(errMsg)) {
+              return Response.json(
+                {
+                  error: "auth_unavailable",
+                  message:
+                    "Authentication API key does not match the configured Supabase project. Update Settings → Secrets and republish.",
+                },
+                { status: 503 },
+              );
+            }
+            if (errStatus === 429) {
+              return Response.json(
+                {
+                  error: "auth_rate_limited",
+                  message: "Too many sign-in attempts. Please wait a minute and try again.",
+                },
+                { status: 429 },
+              );
+            }
+            if (errStatus >= 500) {
+              transientError = {
+                status: 503,
+                code: "auth_unavailable",
+                message: "Authentication service is temporarily unavailable. Please retry.",
+              };
+            }
+          } catch (err) {
+            console.warn("[playpause-auth] login upstream error:", err);
             transientError = {
               status: 503,
               code: "auth_unavailable",
               message: "Authentication service is temporarily unavailable. Please retry.",
             };
           }
-        } catch (err) {
-          console.warn("[playpause-auth] login upstream error:", err);
-          transientError = {
-            status: 503,
-            code: "auth_unavailable",
-            message: "Authentication service is temporarily unavailable. Please retry.",
-          };
+        }
+        return null;
+      };
+
+      const directHit = await trySignIn(candidateEmails);
+      if (directHit) return directHit;
+
+      // Retry with authoritative auth.users emails in case app_users.email drifted.
+      if (!transientError && matches.length > 0) {
+        const tried = new Set(candidateEmails);
+        await resolveAuthoritativeAuthEmails(matches.map((m) => m.id));
+        const extraEmails = candidateEmails.filter((e) => !tried.has(e));
+        if (extraEmails.length > 0) {
+          const fallbackHit = await trySignIn(extraEmails);
+          if (fallbackHit) return fallbackHit;
         }
       }
+
       if (transientError) {
-        return Response.json(
-          { error: transientError.code, message: transientError.message },
-          { status: transientError.status },
-        );
+        const err = transientError as { status: number; code: string; message: string };
+        return Response.json({ error: err.code, message: err.message }, { status: err.status });
       }
       return denied();
     },

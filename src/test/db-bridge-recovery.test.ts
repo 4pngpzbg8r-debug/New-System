@@ -277,4 +277,35 @@ describe("Supabase RPC env loader and pp_exec_sql recovery", () => {
       delete (globalThis as Record<string, unknown>).__playpauseDirectFallbackWarned;
     }
   });
+
+  it("prefers local .env matching supabase/config.toml over a stale different runtime project", async () => {
+    const { mkdirSync } = await import("node:fs");
+    const { ensureLocalEnvLoaded } = await import("../server/env-loader.server");
+    mkdirSync(join(tempDir, "supabase"), { recursive: true });
+    writeFileSync(join(tempDir, "supabase", "config.toml"), 'project_id = "canonref"\n', "utf8");
+    writeFileSync(
+      join(tempDir, ".env"),
+      [
+        "SUPABASE_URL=https://canonref.supabase.co",
+        "SUPABASE_SERVICE_ROLE_KEY=sb_secret_canon",
+        "PLAYPAUSE_DB_MODE=rpc",
+      ].join("\n"),
+      "utf8",
+    );
+    process.chdir(tempDir);
+    process.env["SUPABASE_URL"] = "https://stale-other.lovable.cloud";
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_stale";
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toContain("canonref.supabase.co");
+      return new Response(JSON.stringify([{ ok: 1 }]), { status: 200 });
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    await ensureLocalEnvLoaded();
+
+    expect(process.env["SUPABASE_URL"]).toBe("https://canonref.supabase.co");
+    expect(process.env["SUPABASE_SERVICE_ROLE_KEY"]).toBe("sb_secret_canon");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });

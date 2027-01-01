@@ -23,7 +23,24 @@ const SUPABASE_BUNDLE_KEYS = new Set([
   "VITE_SUPABASE_ANON_KEY",
 ]);
 
+function extractProjectRefFromUrl(url: string | undefined): string | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    const match = host.match(/^([a-z0-9-]+)\.supabase\.co$/i);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 try {
+  const cfgFile = resolve(process.cwd(), "supabase", "config.toml");
+  const expectedProjectId = existsSync(cfgFile)
+    ? (readFileSync(cfgFile, "utf8").match(/^\s*project_id\s*=\s*"([a-z0-9-]+)"/im)?.[1]?.trim() ??
+      null)
+    : null;
   const envFile = resolve(process.cwd(), ".env");
   if (existsSync(envFile)) {
     const parsed = parseEnv(readFileSync(envFile, "utf8"));
@@ -36,12 +53,33 @@ try {
       parsed["SUPABASE_URL"]?.trim() &&
         (parsed["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || parsed["SUPABASE_SECRET_KEY"]?.trim()),
     );
+    const runtimeRef =
+      process.env["SUPABASE_PROJECT_ID"]?.trim() ||
+      process.env["VITE_SUPABASE_PROJECT_ID"]?.trim() ||
+      extractProjectRefFromUrl(process.env["SUPABASE_URL"]) ||
+      extractProjectRefFromUrl(process.env["VITE_SUPABASE_URL"]);
+    const fileRef =
+      parsed["SUPABASE_PROJECT_ID"]?.trim() ||
+      parsed["VITE_SUPABASE_PROJECT_ID"]?.trim() ||
+      extractProjectRefFromUrl(parsed["SUPABASE_URL"]) ||
+      extractProjectRefFromUrl(parsed["VITE_SUPABASE_URL"]);
+    const preferFileBundle =
+      fileHasCompleteSupabase &&
+      Boolean(
+        expectedProjectId &&
+          fileRef === expectedProjectId &&
+          runtimeRef &&
+          runtimeRef !== expectedProjectId,
+      );
     for (const [key, value] of Object.entries(parsed)) {
       if (value === undefined) continue;
       if (SUPABASE_BUNDLE_KEYS.has(key)) {
-        // Platform Secrets win when complete; otherwise apply .env's complete Supabase bundle atomically
-        // so partial sandbox env vars (e.g. URL without service key) never mix across projects.
-        if (!runtimeHasCompleteSupabase && (fileHasCompleteSupabase || !process.env[key]?.trim())) {
+        // Align to supabase/config.toml when the build container injects a stale project bundle.
+        // Otherwise platform Secrets win when complete; else apply .env's complete bundle atomically.
+        if (
+          preferFileBundle ||
+          (!runtimeHasCompleteSupabase && (fileHasCompleteSupabase || !process.env[key]?.trim()))
+        ) {
           process.env[key] = value;
         }
       } else if (!process.env[key]?.trim()) {

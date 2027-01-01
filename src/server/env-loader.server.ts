@@ -228,16 +228,39 @@ async function runEnsureLocalEnvLoaded(): Promise<void> {
     fileHasCompleteSupabase &&
     (runtimeUrl !== fileUrl || runtimeServiceKey !== fileServiceKey)
   ) {
-    const runtimeHealth = await probeSupabaseRpc(runtimeUrl!, runtimeServiceKey!);
-    if (runtimeHealth === "invalid_key" || runtimeHealth === "no_schema" || runtimeHealth === "unreachable") {
+    const expectedRef = await readExpectedSupabaseProjectId();
+    const runtimeHost = getSanitizedHost(runtimeUrl);
+    const fileHost = getSanitizedHost(fileUrl);
+    const runtimeMismatchesCanonical = Boolean(
+      expectedRef && fileHost.startsWith(`${expectedRef}.`) && !runtimeHost.startsWith(`${expectedRef}.`),
+    );
+
+    if (runtimeMismatchesCanonical) {
       const fileHealth = await probeSupabaseRpc(fileUrl!, fileServiceKey!);
       if (fileHealth === "ok") {
         useFileSupabaseBundle = true;
         console.warn(
-          `[playpause-env] Runtime Supabase target (${getSanitizedHost(runtimeUrl)} -> ${runtimeHealth}) is not usable; falling back to local .env target (${getSanitizedHost(fileUrl)}).`,
+          `[playpause-env] Runtime Supabase target (${runtimeHost}) does not match configured project (${expectedRef}); using local .env target (${fileHost}).`,
         );
-      } else if (runtimeHealth === "unreachable" || fileHealth === "unreachable") {
+      } else if (fileHealth === "unreachable") {
         shouldRetryLater = true;
+      }
+    } else {
+      const runtimeHealth = await probeSupabaseRpc(runtimeUrl!, runtimeServiceKey!);
+      if (
+        runtimeHealth === "invalid_key" ||
+        runtimeHealth === "no_schema" ||
+        runtimeHealth === "unreachable"
+      ) {
+        const fileHealth = await probeSupabaseRpc(fileUrl!, fileServiceKey!);
+        if (fileHealth === "ok") {
+          useFileSupabaseBundle = true;
+          console.warn(
+            `[playpause-env] Runtime Supabase target (${runtimeHost} -> ${runtimeHealth}) is not usable; falling back to local .env target (${fileHost}).`,
+          );
+        } else if (runtimeHealth === "unreachable" || fileHealth === "unreachable") {
+          shouldRetryLater = true;
+        }
       }
     }
   }

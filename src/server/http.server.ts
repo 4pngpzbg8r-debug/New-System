@@ -56,12 +56,17 @@ export function errorResponse(error: unknown): Response {
     );
   }
   const errObj = error as { status?: number; code?: string; message?: string } | null;
-  if (errObj?.status === 503 && errObj?.code === "database_unavailable") {
-    console.warn("[playpause-api] database_unavailable:", errObj.message || "Upstream unavailable");
+  if (
+    errObj?.status === 503 &&
+    (errObj?.code === "database_unavailable" ||
+      errObj?.code === "auth_not_configured" ||
+      errObj?.code === "auth_unavailable")
+  ) {
+    console.warn(`[playpause-api] ${errObj.code}:`, errObj.message || "Upstream unavailable");
     return Response.json(
       {
-        error: "database_unavailable",
-        message: errObj.message || "Database service is temporarily unavailable. Please retry.",
+        error: errObj.code,
+        message: errObj.message || "Authentication or database service is temporarily unavailable. Please retry.",
       },
       { status: 503 },
     );

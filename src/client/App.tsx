@@ -344,13 +344,14 @@ export function App() {
     window.setTimeout(() => setNotices((previous) => previous.filter((x) => x.id !== id)), 5500);
   }, []);
 
-  const identityInFlightRef = useRef<Promise<void> | null>(null);
+  type IdentityLoadResult = { ok: boolean; state: AuthState; error?: string | null };
+  const identityInFlightRef = useRef<Promise<IdentityLoadResult> | null>(null);
   const authRef = useRef(auth);
   authRef.current = auth;
 
-  const loadIdentity = useCallback(async () => {
+  const loadIdentity = useCallback(async (): Promise<IdentityLoadResult> => {
     if (identityInFlightRef.current) return identityInFlightRef.current;
-    const run = (async () => {
+    const run = (async (): Promise<IdentityLoadResult> => {
       try {
         let result = await api<any>("/api/public/me");
         const configuredNow =
@@ -385,15 +386,19 @@ export function App() {
             }
             return allowed.includes(prev) ? prev : roleHome[nextUser.role as Role];
           });
+          return { ok: true, state: "ready" };
         } else if (result?.setupRequired) {
           setMe(null);
           setAuth("setup");
+          return { ok: false, state: "setup" };
         } else if (result?.accountNotAssigned) {
           setMe(null);
           setAuth("unassigned");
+          return { ok: false, state: "unassigned" };
         } else {
           setMe(null);
           setAuth("signedout");
+          return { ok: false, state: "signedout" };
         }
       } catch (err: any) {
         const status = Number(err?.status || 0);
@@ -406,13 +411,15 @@ export function App() {
         // Preserve already active session across transient network/server blips instead of logging staff out.
         if (isTransient && authRef.current === "ready") {
           setNetwork("connecting");
-          return;
+          return { ok: true, state: "ready" };
         }
-        if (err?.code === "database_unavailable" && err?.message) {
-          setAuthError(String(err.message));
+        const message = err?.message ? String(err.message) : null;
+        if (err?.code === "database_unavailable" && message) {
+          setAuthError(message);
         }
         setMe(null);
         setAuth("signedout");
+        return { ok: false, state: "signedout", error: message };
       }
     })().finally(() => {
       identityInFlightRef.current = null;
@@ -1245,18 +1252,24 @@ export function App() {
     try {
       await signInWithUsername(cleanedLogin, localPassword);
       setLocalPassword("");
+      const identity = await loadIdentity();
+      if (!identity.ok) {
+        const msg =
+          identity.error ||
+          (identity.state === "unassigned"
+            ? text("noAccount")
+            : lang === "ar"
+              ? "تعذر التحقق من الجلسة بعد تسجيل الدخول. يرجى المحاولة مرة أخرى."
+              : "Could not verify your session after sign-in. Please try again.");
+        setAuthError(msg);
+        notify(msg, "error");
+        return;
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("pp:login-warp"));
-        const reduced =
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (!reduced) {
-          await new Promise((resolve) => window.setTimeout(resolve, 680));
-        }
       }
       playIntroSplash();
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
-      await loadIdentity();
     } catch (error: any) {
       const msg = error?.message || text("error");
       setAuthError(msg);
@@ -1273,18 +1286,22 @@ export function App() {
     try {
       await setupOwnerAccount(loginEmail.trim().toLowerCase(), ownerName.trim(), localPassword);
       setLocalPassword("");
+      const identity = await loadIdentity();
+      if (!identity.ok) {
+        const msg =
+          identity.error ||
+          (lang === "ar"
+            ? "تم إنشاء الحساب لكن تعذر تحميل الجلسة. حاول تسجيل الدخول الآن."
+            : "Account created, but session could not be loaded. Please sign in.");
+        setAuthError(msg);
+        notify(msg, "error");
+        return;
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("pp:login-warp"));
-        const reduced =
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (!reduced) {
-          await new Promise((resolve) => window.setTimeout(resolve, 680));
-        }
       }
       playIntroSplash();
       notify(lang === "ar" ? "تم إنشاء الحساب." : "Account created.", "success");
-      await loadIdentity();
     } catch (error: any) {
       const msg = error?.message || text("error");
       setAuthError(msg);
@@ -1556,7 +1573,9 @@ export function App() {
           onSignIn={signIn}
           onSignUp={signUp}
           onLogout={logout}
-          onIdentityLoaded={loadIdentity}
+          onIdentityLoaded={async () => {
+            await loadIdentity();
+          }}
           notify={notify}
         />
         <OfflineIndicator lang={lang} />
