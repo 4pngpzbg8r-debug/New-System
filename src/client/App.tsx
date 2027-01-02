@@ -232,14 +232,21 @@ export function App() {
   const [localPassword, setLocalPassword] = useState("");
   const [lang, setLang] = useState<Language>("ar");
   const theme = "claymorphism" as const;
-  // Intro animation, login page, and workspace system default to Light theme.
-  const [loginDark, setLoginDark] = useState(false);
+  // Login page defaults to Dark theme; workspace system defaults to Light theme.
+  const [loginDark, setLoginDark] = useState(true);
   const [dark, setDark] = useState(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const [page, setPage] = useState<Page>("dashboard");
   const [data, setData] = useState<AppData>(emptyData);
   const [onlineStaff, setOnlineStaff] = useState<OnlineMember[]>([]);
-  const [notices, setNotices] = useState<Notice[]>([]);
+  const [notices, setNotices] = useState<Array<Notice & { createdAt: number; seq: number }>>([]);
+  const [activeToast, setActiveToast] = useState<(Notice & { createdAt: number; seq: number }) | null>(null);
+  const [toastLeaving, setToastLeaving] = useState(false);
+  const [unreadLogCount, setUnreadLogCount] = useState(0);
+  const noticeSeqRef = useRef(0);
+  const toastHideTimerRef = useRef<number | null>(null);
+  const toastClearTimerRef = useRef<number | null>(null);
+  const startupAlertsAnnouncedRef = useRef(false);
   const [network, setNetwork] = useState<NetworkState>("connecting");
   const [lastSynced, setLastSynced] = useState<number | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
@@ -260,8 +267,7 @@ export function App() {
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [liveDateTime, setLiveDateTime] = useState<{ date: string; time: string } | null>(null);
-  const [splashPhase, setSplashPhase] = useState<"show" | "out" | "gone">("show");
-  const splashTimersRef = useRef<number[]>([]);
+  const [loginTransitioning, setLoginTransitioning] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const channelRef = useRef<any>(null);
   const presenceRef = useRef<any>(null);
@@ -275,29 +281,9 @@ export function App() {
   const seenEvents = useRef(new Set<string>());
   const text = useCallback((key: string) => translate(lang, key), [lang]);
 
-  const playIntroSplash = useCallback(() => {
-    for (const timer of splashTimersRef.current) window.clearTimeout(timer);
-    splashTimersRef.current = [];
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const holdMs = prefersReduced ? 160 : 1320;
-    const fadeMs = prefersReduced ? 160 : 460;
-    setSplashPhase("show");
-    const outTimer = window.setTimeout(() => setSplashPhase("out"), holdMs);
-    const goneTimer = window.setTimeout(() => setSplashPhase("gone"), holdMs + fadeMs);
-    splashTimersRef.current = [outTimer, goneTimer];
+  const handleLoginEnterComplete = useCallback(() => {
+    setLoginTransitioning(false);
   }, []);
-
-  // Play enhanced startup splash once on genuine app open/reload; never blocks auth/API
-  useEffect(() => {
-    playIntroSplash();
-    return () => {
-      for (const timer of splashTimersRef.current) window.clearTimeout(timer);
-      splashTimersRef.current = [];
-    };
-  }, [playIntroSplash]);
 
   // Ensure Supabase primary client is configured from env vars on mount
   useEffect(() => {
@@ -335,11 +321,49 @@ export function App() {
     };
   }, [notifOpen]);
 
-  const notify = useCallback((message: string, type: NoticeType = "info") => {
-    const id = idempotencyKey();
-    setNotices((previous) => [...previous.slice(-3), { id, message, type }]);
-    window.setTimeout(() => setNotices((previous) => previous.filter((x) => x.id !== id)), 5500);
+  const showBriefToast = useCallback((entry: Notice & { createdAt: number; seq: number }) => {
+    if (toastHideTimerRef.current) window.clearTimeout(toastHideTimerRef.current);
+    if (toastClearTimerRef.current) window.clearTimeout(toastClearTimerRef.current);
+    setToastLeaving(false);
+    setActiveToast(entry);
+    toastHideTimerRef.current = window.setTimeout(() => {
+      setToastLeaving(true);
+      toastClearTimerRef.current = window.setTimeout(() => {
+        setActiveToast(null);
+        setToastLeaving(false);
+      }, 320);
+    }, 4500);
   }, []);
+
+  const dismissBriefToast = useCallback(() => {
+    if (toastHideTimerRef.current) window.clearTimeout(toastHideTimerRef.current);
+    if (toastClearTimerRef.current) window.clearTimeout(toastClearTimerRef.current);
+    setToastLeaving(true);
+    toastClearTimerRef.current = window.setTimeout(() => {
+      setActiveToast(null);
+      setToastLeaving(false);
+    }, 240);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastHideTimerRef.current) window.clearTimeout(toastHideTimerRef.current);
+      if (toastClearTimerRef.current) window.clearTimeout(toastClearTimerRef.current);
+    };
+  }, []);
+
+  const notify = useCallback(
+    (message: string, type: NoticeType = "info") => {
+      const id = idempotencyKey();
+      const seq = ++noticeSeqRef.current;
+      const entry = { id, message, type, createdAt: Date.now(), seq };
+      // Gather all notifications in exact chronological arrival order (never dropped on toast fade)
+      setNotices((previous) => [...previous.slice(-49), entry]);
+      setUnreadLogCount((count) => (notifOpen ? 0 : count + 1));
+      showBriefToast(entry);
+    },
+    [notifOpen, showBriefToast],
+  );
 
   type IdentityLoadResult = { ok: boolean; state: AuthState; error?: string | null };
   const identityInFlightRef = useRef<Promise<IdentityLoadResult> | null>(null);
@@ -588,7 +612,7 @@ export function App() {
   }, [launcherOpen]);
 
   // Document language / RTL / unified theme / light-dark sync
-  // Keep <html> light during intro splash & unauthenticated login (LoginView manages its own auth-dark/auth-light).
+  // Keep <html> light during unauthenticated login & transition (LoginView manages its own dark/light surface).
   useEffect(() => {
     if (!prefsReady) return;
     document.documentElement.lang = lang;
@@ -1262,10 +1286,7 @@ export function App() {
         notify(msg, "error");
         return;
       }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("pp:login-warp"));
-      }
-      playIntroSplash();
+      setLoginTransitioning(true);
       notify(lang === "ar" ? "تم تسجيل الدخول بأمان." : "Signed in securely.", "success");
     } catch (error: any) {
       const msg = error?.message || text("error");
@@ -1294,10 +1315,7 @@ export function App() {
         notify(msg, "error");
         return;
       }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("pp:login-warp"));
-      }
-      playIntroSplash();
+      setLoginTransitioning(true);
       notify(lang === "ar" ? "تم إنشاء الحساب." : "Account created.", "success");
     } catch (error: any) {
       const msg = error?.message || text("error");
@@ -1462,6 +1480,31 @@ export function App() {
     return items.slice(0, 14);
   }, [data.tickets, data.inventory, data.messages, me, text]);
 
+  // Reset startup alert announcement when signing out so the next login announces fresh gathered alerts
+  useEffect(() => {
+    if (auth !== "ready") {
+      startupAlertsAnnouncedRef.current = false;
+    }
+  }, [auth]);
+
+  // Announce active startup alerts once via a single compact gathered toast after login transition clears
+  useEffect(() => {
+    if (auth !== "ready" || !me || loginTransitioning || locked) return;
+    if (startupAlertsAnnouncedRef.current) return;
+    if (alertItems.length === 0) return;
+    startupAlertsAnnouncedRef.current = true;
+    const msg =
+      lang === "ar"
+        ? `لديك ${alertItems.length} تنبيه في النظام — انقر لعرض الكل بالترتيب`
+        : `${alertItems.length} system alert${alertItems.length === 1 ? "" : "s"} — click to view all`;
+    const timer = window.setTimeout(() => {
+      const id = idempotencyKey();
+      const seq = ++noticeSeqRef.current;
+      showBriefToast({ id, message: msg, type: "warning", createdAt: Date.now(), seq });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [auth, me, loginTransitioning, locked, alertItems.length, lang, showBriefToast]);
+
   const userInitials = useMemo(() => {
     const parts = (me?.name || me?.username || "U").trim().split(/\s+/);
     return (
@@ -1490,66 +1533,18 @@ export function App() {
     }
   };
 
-  const splashOverlay =
-    splashPhase !== "gone" ? (
-      <div
-        id="pp-splash"
-        className={`pp-intro-splash${splashPhase === "out" ? " is-out" : ""}`}
-        role="status"
-        aria-label="PLAYPAUSE — Where kids play and parents pause."
-      >
-        <div className="pp-intro-ambient" aria-hidden="true">
-          <span className="pp-intro-orb orb-play" />
-          <span className="pp-intro-orb orb-pause" />
-        </div>
-        <div className="pp-intro-inner">
-          <div className="pp-intro-glow" aria-hidden="true" />
-          <div className="pp-intro-ring" aria-hidden="true" />
-          <div className="pp-intro-logo-wrap">
-            <div className="pp-intro-emblem-shell">
-              <img
-                className="pp-intro-logo"
-                src={brandAssets.introLogoSymbol}
-                alt="PLAYPAUSE"
-                decoding="async"
-                fetchPriority="high"
-              />
-              <span className="pp-intro-sheen" aria-hidden="true" />
-            </div>
-            <div className="pp-intro-wordmark" dir="ltr">
-              <span className="word-play">PLAY</span>
-              <span className="word-pause">PAUSE</span>
-              <span className="word-os">OS</span>
-            </div>
-          </div>
-          <div className="pp-intro-divider" aria-hidden="true" />
-          <p className="pp-intro-slogan" dir="ltr">
-            WHERE KIDS PLAY AND PARENTS PAUSE.
-          </p>
-          <div className="pp-intro-progress" aria-hidden="true">
-            <span className="pp-intro-progress-fill" />
-          </div>
-        </div>
-      </div>
-    ) : null;
-
   if (auth === "loading") {
     return (
-      <>
-        {splashOverlay}
-        <div className="splash">
-          <img src={brandAssets.logoSymbol} alt="PLAYPAUSE" />
-          <div className="loading-orbit" />
-          <span>{text("loading")}…</span>
-        </div>
-      </>
+      <div className="splash" role="status" aria-live="polite">
+        <div className="loading-orbit" />
+        <span>{text("loading")}…</span>
+      </div>
     );
   }
 
-  if (auth !== "ready" || !me) {
-    return (
+  const loginOverlay =
+    auth !== "ready" || !me || loginTransitioning ? (
       <>
-        {splashOverlay}
         <LoginView
           auth={auth === "ready" ? "signedout" : auth}
           dark={loginDark}
@@ -1567,6 +1562,8 @@ export function App() {
           localPassword={localPassword}
           setLocalPassword={setLocalPassword}
           signupSent={signupSent}
+          entering={loginTransitioning}
+          onEnterComplete={handleLoginEnterComplete}
           onSignIn={signIn}
           onSignUp={signUp}
           onLogout={logout}
@@ -1575,15 +1572,17 @@ export function App() {
           }}
           notify={notify}
         />
-        <OfflineIndicator lang={lang} />
+        {!loginTransitioning && <OfflineIndicator lang={lang} />}
       </>
-    );
+    ) : null;
+
+  if (auth !== "ready" || !me) {
+    return loginOverlay;
   }
 
   if (locked) {
     return (
       <>
-        {splashOverlay}
         <div className="pp-lock-screen" dir={lang === "ar" ? "rtl" : "ltr"}>
           <section
             className="pp-lock-card"
@@ -1812,7 +1811,6 @@ export function App() {
 
   return (
     <>
-      {splashOverlay}
       <OfflineIndicator lang={lang} />
       <div
         className={`app-shell${page === "cafe" ? " is-cafe-fullscreen" : ""}`}
@@ -1916,11 +1914,20 @@ export function App() {
                     aria-label={text("notifications")}
                     title={text("notifications")}
                     aria-expanded={notifOpen}
-                    onClick={() => setNotifOpen((open) => !open)}
+                    onClick={() => {
+                      setNotifOpen((open) => {
+                        const next = !open;
+                        if (next) {
+                          setUnreadLogCount(0);
+                          dismissBriefToast();
+                        }
+                        return next;
+                      });
+                    }}
                   >
                     <Bell size={16} />
-                    {alertItems.length > 0 ? (
-                      <span className="pp-notif-badge">{alertItems.length}</span>
+                    {alertItems.length + unreadLogCount > 0 ? (
+                      <span className="pp-notif-badge">{alertItems.length + unreadLogCount}</span>
                     ) : null}
                   </button>
                   {notifOpen ? (
@@ -1931,37 +1938,99 @@ export function App() {
                     >
                       <div className="pp-notif-head">
                         <span>{text("notifications")}</span>
-                        <span className="badge badge-neutral">{alertItems.length}</span>
-                      </div>
-                      {alertItems.length === 0 ? (
-                        <div className="subtle-note" style={{ padding: "10px 4px" }}>
-                          {text("noNotifications")}
+                        <div className="pp-notif-head-actions">
+                          <span className="badge badge-neutral">
+                            {alertItems.length + notices.length}
+                          </span>
+                          {notices.length > 0 && (
+                            <button
+                              type="button"
+                              className="pp-notif-clear"
+                              onClick={() => {
+                                setNotices([]);
+                                setUnreadLogCount(0);
+                              }}
+                            >
+                              {lang === "ar" ? "مسح السجل" : "Clear"}
+                            </button>
+                          )}
                         </div>
-                      ) : (
-                        alertItems.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`pp-notif-item ${item.tone}`}
-                            onClick={() => {
-                              setNotifOpen(false);
-                              navTo(item.target);
-                            }}
-                          >
-                            {item.tone === "danger" ? (
-                              <AlertTriangle size={16} style={{ color: "var(--danger)" }} />
-                            ) : item.tone === "warning" ? (
-                              <Boxes size={16} style={{ color: "var(--warning)" }} />
-                            ) : (
-                              <MessageSquare size={16} style={{ color: "var(--primary)" }} />
+                      </div>
+                      <div className="pp-notif-scroll">
+                        {alertItems.length === 0 && notices.length === 0 ? (
+                          <div className="subtle-note" style={{ padding: "10px 4px" }}>
+                            {text("noNotifications")}
+                          </div>
+                        ) : (
+                          <>
+                            {alertItems.map((item, idx) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className={`pp-notif-item ${item.tone}`}
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  navTo(item.target);
+                                }}
+                              >
+                                <span className="pp-notif-order" aria-hidden="true">
+                                  {idx + 1}
+                                </span>
+                                {item.tone === "danger" ? (
+                                  <AlertTriangle size={15} style={{ color: "var(--danger)", flexShrink: 0 }} />
+                                ) : item.tone === "warning" ? (
+                                  <Boxes size={15} style={{ color: "var(--warning)", flexShrink: 0 }} />
+                                ) : (
+                                  <MessageSquare size={15} style={{ color: "var(--primary)", flexShrink: 0 }} />
+                                )}
+                                <div className="pp-notif-item-body">
+                                  <strong>{item.title}</strong>
+                                  <small>{item.sub}</small>
+                                </div>
+                              </button>
+                            ))}
+                            {notices.length > 0 && alertItems.length > 0 && (
+                              <div className="pp-notif-divider">
+                                <span>{lang === "ar" ? "إشعارات النظام بالترتيب" : "Recent notifications"}</span>
+                              </div>
                             )}
-                            <div>
-                              <strong>{item.title}</strong>
-                              <small>{item.sub}</small>
-                            </div>
-                          </button>
-                        ))
-                      )}
+                            {notices.map((entry, idx) => {
+                              const timeLabel = new Date(entry.createdAt).toLocaleTimeString(
+                                lang === "ar" ? "ar-EG" : "en-US",
+                                { hour: "2-digit", minute: "2-digit" },
+                              );
+                              return (
+                                <div
+                                  key={entry.id}
+                                  className={`pp-notif-item is-log tone-${entry.type}`}
+                                >
+                                  <span className="pp-notif-order" aria-hidden="true">
+                                    {alertItems.length + idx + 1}
+                                  </span>
+                                  <Bell
+                                    size={14}
+                                    style={{
+                                      flexShrink: 0,
+                                      color:
+                                        entry.type === "error"
+                                          ? "var(--danger)"
+                                          : entry.type === "warning"
+                                            ? "var(--warning)"
+                                            : entry.type === "success"
+                                              ? "var(--success)"
+                                              : "var(--primary)",
+                                    }}
+                                  />
+                                  <div className="pp-notif-item-body">
+                                    <strong>{entry.message}</strong>
+                                    <small>{timeLabel}</small>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </>
+                        )}
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -2182,21 +2251,54 @@ export function App() {
           </div>
         ) : null}
 
-        <div className="notice-stack" aria-live="polite">
-          {notices.map((notice) => (
-            <div key={notice.id} className={`notice notice-${notice.type}`}>
-              <Bell size={15} />
-              <span>{notice.message}</span>
+        {!loginTransitioning && !notifOpen && activeToast ? (
+          <div className="notice-stack" aria-live="polite">
+            <div
+              role="button"
+              tabIndex={0}
+              className={`notice notice-compact notice-${activeToast.type}${toastLeaving ? " is-leaving" : ""}`}
+              onClick={() => {
+                dismissBriefToast();
+                setUnreadLogCount(0);
+                setNotifOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  dismissBriefToast();
+                  setUnreadLogCount(0);
+                  setNotifOpen(true);
+                }
+              }}
+              title={
+                lang === "ar"
+                  ? "انقر لعرض جميع الإشعارات بالترتيب"
+                  : "Click to view all notifications in order"
+              }
+            >
+              <Bell size={15} className="notice-bell-icon" />
+              <span className="notice-text">{activeToast.message}</span>
+              {alertItems.length + notices.length > 1 ? (
+                <span className="notice-count-chip">
+                  {alertItems.length + notices.length}
+                </span>
+              ) : null}
               <button
-                onClick={() => setNotices((items) => items.filter((x) => x.id !== notice.id))}
+                type="button"
+                className="notice-close-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismissBriefToast();
+                }}
                 aria-label={text("close")}
               >
                 ×
               </button>
             </div>
-          ))}
-        </div>
+          </div>
+        ) : null}
       </div>
+      {loginOverlay}
     </>
   );
 }

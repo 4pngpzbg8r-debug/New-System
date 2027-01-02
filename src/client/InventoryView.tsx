@@ -155,10 +155,24 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
     if (data.inventory?.length) setItems((current) => (current.length ? current : data.inventory));
   }, [data.inventory]);
 
+  const isOutOfStockItem = (item: any) => Number(item.quantity ?? 0) <= 0;
+  const getReorderThreshold = (item: any): number | null => {
+    const raw = item.reorderLevel;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  };
+  const isBelowReorderLevel = (item: any) => {
+    if (isOutOfStockItem(item)) return false;
+    if (item.belowReorder) return true;
+    const threshold = getReorderThreshold(item);
+    return threshold !== null && Number(item.quantity ?? 0) < threshold;
+  };
+
   const activeItems = useMemo(() => items.filter((item) => item.active), [items]);
-  const lowStock = activeItems.filter((item) => item.belowReorder).length;
+  const outOfStock = activeItems.filter(isOutOfStockItem).length;
+  const lowStock = activeItems.filter(isBelowReorderLevel).length;
   const unacknowledgedLow = activeItems.filter((item) => item.alertUnacknowledged).length;
-  const outOfStock = activeItems.filter((item) => Number(item.quantity) === 0).length;
 
   // Dynamic Reference-5 Inventory Aging & Stock Movement Analysis from REAL records
   const agingAnalysis = useMemo(
@@ -177,7 +191,8 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
           `${item.name} ${row.itemCode} ${item.sku || ""} ${item.category || ""} ${item.supplier || ""}`.toLocaleLowerCase();
         if (!hay.includes(effectiveSearch)) return false;
       }
-      if (agingFilter === "low") return Boolean(item.belowReorder || Number(item.quantity) <= 0);
+      if (agingFilter === "low")
+        return item.active !== false && (isBelowReorderLevel(item) || isOutOfStockItem(item));
       if (agingFilter !== "all") return item.active !== false && row.agingClass === agingFilter;
       return true;
     });
@@ -816,6 +831,50 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
         </button>
       </section>
 
+      {(lowStock > 0 || outOfStock > 0) && (
+        <div
+          className={`inv-low-stock-banner${outOfStock > 0 ? " has-out" : ""}`}
+          role="alert"
+        >
+          <div className="inv-low-stock-banner-main">
+            <span className="inv-low-stock-banner-icon" aria-hidden="true">
+              {outOfStock > 0 ? <AlertOctagon size={20} /> : <AlertTriangle size={20} />}
+            </span>
+            <div className="inv-low-stock-banner-text">
+              <strong>
+                {outOfStock > 0
+                  ? txt(
+                      lang,
+                      `Reorder Alert: ${outOfStock} out of stock & ${lowStock} below reorder level`,
+                      `تنبيه إعادة الطلب: ${outOfStock} نفد مخزونه و${lowStock} تحت حد إعادة الطلب`,
+                    )
+                  : txt(
+                      lang,
+                      `Low Stock Warning: ${lowStock} item${lowStock === 1 ? "" : "s"} below reorder level`,
+                      `تحذير انخفاض المخزون: ${lowStock} أصناف تحت حد إعادة الطلب`,
+                    )}
+              </strong>
+              <span>
+                {txt(
+                  lang,
+                  "Highlighted items need restocking soon to prevent service interruptions.",
+                  "الأصناف المميّزة بالتحذير تحتاج إلى إعادة توريد قريباً لتجنب نفاد الخدمة.",
+                )}
+              </span>
+            </div>
+          </div>
+          <Button
+            kind={agingFilter === "low" ? "secondary" : "primary"}
+            onClick={() => setAgingFilter((cur) => (cur === "low" ? "all" : "low"))}
+          >
+            <AlertTriangle size={14} />
+            {agingFilter === "low"
+              ? txt(lang, "Show All Items", "عرض جميع الأصناف")
+              : txt(lang, "View Low / Out Stock", "عرض المنخفض والمنتهي")}
+          </Button>
+        </div>
+      )}
+
       {showAddForm && (
         <Card className="form-card">
           <SectionTitle
@@ -1007,8 +1066,25 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
                     const { item } = row;
                     const isExpanded = expandedItemId === item.id;
                     const edit = editing[item.id];
+                    const itemOut = item.active !== false && isOutOfStockItem(item);
+                    const itemLow = item.active !== false && isBelowReorderLevel(item);
+                    const reorderThreshold = getReorderThreshold(item);
+                    const qtyNum = Number(item.quantity ?? 0);
+                    const shortfall =
+                      reorderThreshold !== null && qtyNum < reorderThreshold
+                        ? Math.round((reorderThreshold - qtyNum) * 100) / 100
+                        : null;
+                    const rowClass = itemOut
+                      ? "inv-row-out-of-stock"
+                      : itemLow
+                        ? "inv-row-low-stock"
+                        : undefined;
                     return [
-                      <tr key={item.id} style={!item.active ? { opacity: 0.58 } : undefined}>
+                      <tr
+                        key={item.id}
+                        className={rowClass}
+                        style={!item.active ? { opacity: 0.58 } : undefined}
+                      >
                         <td style={{ fontWeight: 800, whiteSpace: "nowrap" }}>{row.itemCode}</td>
                         <td>
                           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1028,24 +1104,15 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
                             ) : null}
                             <div>
                               <strong style={{ display: "block" }}>{item.name}</strong>
-                              {item.belowReorder ? (
-                                <span
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 4,
-                                    fontSize: "0.7rem",
-                                    color:
-                                      Number(item.quantity) <= 0
-                                        ? "var(--danger)"
-                                        : "var(--warning)",
-                                    fontWeight: 800,
-                                  }}
-                                >
-                                  <AlertTriangle size={11} />
-                                  {Number(item.quantity) <= 0
-                                    ? txt(lang, "Out of stock", "نفد")
-                                    : txt(lang, "Low stock", "مخزون منخفض")}
+                              {itemOut ? (
+                                <span className="inv-stock-warn-tag is-out" role="status">
+                                  <AlertOctagon size={12} />
+                                  {txt(lang, "Out of stock — Restock now", "نفد المخزون — اطلب فوراً")}
+                                </span>
+                              ) : itemLow ? (
+                                <span className="inv-stock-warn-tag is-low" role="status">
+                                  <AlertTriangle size={12} />
+                                  {txt(lang, "Below reorder level", "تحت حد إعادة الطلب")}
                                 </span>
                               ) : null}
                             </div>
@@ -1053,7 +1120,20 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
                         </td>
                         <td>{item.category || "—"}</td>
                         <td style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                          <strong>{item.quantity}</strong> <small>{item.unit}</small>
+                          <strong>{item.quantity}</strong>
+                          {reorderThreshold !== null ? (
+                            <small style={{ color: "var(--muted)" }}> / {reorderThreshold}</small>
+                          ) : null}{" "}
+                          <small>{item.unit}</small>
+                          {shortfall !== null && item.active !== false && (
+                            <span className="inv-reorder-readout">
+                              <span
+                                className={`inv-reorder-delta${itemOut ? " is-out" : ""}`}
+                              >
+                                {txt(lang, "Short", "نقص")}: -{shortfall} {item.unit}
+                              </span>
+                            </span>
+                          )}
                           {Number(item.reserved || 0) > 0 && (
                             <small style={{ display: "block", color: "var(--muted)" }}>
                               {txt(lang, "Avail", "متاح")}: {item.available ?? item.quantity}
@@ -1994,6 +2074,8 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
                   bar.currentQty > 0 ? 5 : 0,
                   Math.min(100, Math.round(bar.ratioPct / 2)),
                 );
+                const isBarOut = bar.currentQty <= 0;
+                const isBarBelow = bar.currentQty < bar.reorderLevel;
                 return (
                   <div
                     key={bar.itemId}
@@ -2001,7 +2083,19 @@ export function InventoryView({ data, lang, text, refresh, notify, globalSearch 
                     style={{ animationDelay: `${idx * 40}ms` }}
                   >
                     <div className="inv-bar-row-meta">
-                      <span className="inv-bar-row-name">{bar.name}</span>
+                      <span className="inv-bar-row-name">
+                        {bar.name}
+                        {(isBarOut || isBarBelow) && (
+                          <span
+                            className={`inv-bar-warn-flag${isBarOut ? " is-out" : ""}`}
+                          >
+                            {isBarOut ? <AlertOctagon size={10} /> : <AlertTriangle size={10} />}
+                            {isBarOut
+                              ? txt(lang, "Out", "نفد")
+                              : txt(lang, "Reorder", "إعادة طلب")}
+                          </span>
+                        )}
+                      </span>
                       <span className="inv-bar-row-nums">
                         <b>{bar.currentQty}</b> / {bar.reorderLevel} {bar.unit}
                         <small className={`inv-ratio-chip is-${bar.status}`}>{bar.ratioPct}%</small>
